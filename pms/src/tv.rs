@@ -1172,7 +1172,7 @@ fn state_file() -> PathBuf {
 fn open_settings(config: &Path, page: &str) {
     use windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
     let Ok(me) = std::env::current_exe() else { return };
-    match std::process::Command::new(me.with_file_name("pms-gui.exe")).arg(format!("--page={page}")).arg(config).spawn() {
+    match pms_spawn::apart(|| std::process::Command::new(me.with_file_name("pms-gui.exe")).arg(format!("--page={page}")).arg(config).spawn()) {
         Ok(gui) => {
             let _ = unsafe { AllowSetForegroundWindow(gui.id()) };
         }
@@ -1846,7 +1846,8 @@ impl Screens {
             self.falls.retain(|t| now.duration_since(*t) < Duration::from_secs(120));
             self.falls.push(now);
         }
-        let wad = crate::wads::chosen().filter(|_| self.falls.len() < 3 && !names.is_empty());
+        // Looked for only with a TV to play it on: it's a listing of the folder and a read of a file, every second.
+        let wad = (self.falls.len() < 3 && !names.is_empty()).then(crate::wads::chosen).flatten();
         self.shared.has_game.store(wad.is_some(), Ordering::Relaxed);
         let title = wad.as_ref().and_then(|w| w.file_name()).map(|n| crate::wads::title(&n.to_string_lossy())).unwrap_or_default();
         if let Ok(mut known) = self.shared.game_title.lock()

@@ -143,6 +143,15 @@ struct Daemon {
     /// `tap=.. taskbar=..` of the TAP state our config was last applied to.
     applied: Option<String>,
     retry_apply: Instant,
+    /// The microphone's consent store, watched for changes: None until it opens (it isn't there before an app has used
+    /// the mic, and then it's tried again once a second, while hot-mic is on).
+    mic: Option<MicWatch>,
+    mic_unopened_said: bool,
+    /// Whether `hot` may be out of date: the store is read only then, at the start and when its watch says it changed,
+    /// as each read walks every app that ever used the mic. Unwatched: the watch couldn't be armed, so it's read once a
+    /// second instead.
+    mic_stale: bool,
+    mic_unwatched: bool,
     /// Apps holding the mic (minus ignored ones).
     hot: Vec<String>,
     hot_since: Option<Instant>,
@@ -589,6 +598,10 @@ impl Daemon {
                 if self.applied.is_none() {
                     return;
                 }
+                // Read again, for what it now ignores.
+                if old.hotmic != new.hotmic {
+                    self.mic_stale = true;
+                }
                 let plan = reload_plan(&old, new, self.light, same_meters && !self.strip.is_empty(), self.mic_state.is_some());
                 let mut cmds = plan.cmds;
                 if plan.mic_again {
@@ -894,7 +907,7 @@ impl Daemon {
             if !self.drilled {
                 self.drilled = true;
                 use std::os::windows::process::CommandExt as _;
-                match std::process::Command::new(&exe).arg("8").creation_flags(CREATE_DEFAULT_ERROR_MODE.0).spawn() {
+                match pms_spawn::apart(|| std::process::Command::new(&exe).arg("8").creation_flags(CREATE_DEFAULT_ERROR_MODE.0).spawn()) {
                     Ok(c) => {
                         let app = exe.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                         log(format!("watchdog drill: watching {app} (pid {}) in place of Explorer; it crashes in 8 s", c.id()));
@@ -1159,7 +1172,9 @@ impl Daemon {
         waiting.store(true, Ordering::Release);
         log(if first { "first run: the welcome" } else { "what's new, for somebody who's been here before" });
         std::thread::spawn(move || {
-            if let Err(e) = std::process::Command::new(exe).arg(if first { "--welcome" } else { "--whats-new" }).arg(config).status() {
+            // Started apart from the helpers (pms_spawn::apart), and waited for after.
+            let started = pms_spawn::apart(|| std::process::Command::new(exe).arg(if first { "--welcome" } else { "--whats-new" }).arg(config).spawn());
+            if let Err(e) = started.and_then(|mut gui| gui.wait()) {
                 log(format!("no welcome: {e}"));
             }
             let _ = std::fs::write(&mark, "");
@@ -1494,9 +1509,39 @@ impl Daemon {
         }
     }
 
-    fn update_mic(&mut self, mic: &MicWatch) {
+    /// `tick`: the once-a-second wake, when a watch that isn't open yet is tried again, and an unwatched store read.
+    fn update_mic(&mut self, tick: bool) {
+        if self.config.hotmic.is_none() {
+            // Nobody's watching for it: nothing's read, and what was is forgotten, so that turning it on reads afresh.
+            self.mic_stale = true;
+            if !self.hot.is_empty() || !self.mic_closed.is_empty() {
+                (self.hot, self.hot_since, self.settle_early) = (Vec::new(), None, false);
+                self.mic_closed.clear();
+            }
+            return;
+        }
+        if self.mic.is_none() && (tick || !self.mic_unopened_said) {
+            match MicWatch::new() {
+                Ok(m) => {
+                    if self.mic_unopened_said {
+                        log("mic watch: the consent store's there now");
+                    }
+                    (self.mic, self.mic_stale) = (Some(m), true);
+                }
+                Err(e) if !self.mic_unopened_said => {
+                    log(format!("mic watch: {e}; trying again once a second"));
+                    self.mic_unopened_said = true;
+                }
+                Err(_) => {}
+            }
+        }
+        let Some(mic) = &self.mic else { return };
+        if !(self.mic_stale || (self.mic_unwatched && tick)) {
+            return self.sync_mic();
+        }
+        let (mut hot, armed) = mic.poll();
+        (self.mic_stale, self.mic_unwatched) = (false, !armed);
         let ignore: Vec<String> = self.config.hotmic.iter().flat_map(|h| &h.ignore).map(|s| s.to_lowercase()).collect();
-        let mut hot = mic.poll();
         hot.retain(|app| !ignore.iter().any(|i| app.to_lowercase().contains(i)));
         if hot != self.hot {
             for key in &hot {
@@ -1943,6 +1988,13 @@ impl Drop for Marked {
     }
 }
 
+/// How long the loop waits for `left`, in the whole milliseconds the wait takes: rounded up, as rounding down would wake it
+/// early and, under a millisecond from a deadline, have it spin until then.
+fn wait_ms(left: Duration) -> u32 {
+    // Never INFINITE, which is u32::MAX.
+    u32::try_from(left.as_micros().div_ceil(1000)).unwrap_or(u32::MAX - 1).min(u32::MAX - 1)
+}
+
 pub fn run(path: &Path) -> Result<(), String> {
     pms_tap::logfile::move_old();
     let path = std::path::absolute(path).map_err(|e| e.to_string())?;
@@ -1988,7 +2040,6 @@ pub fn run(path: &Path) -> Result<(), String> {
     let _ = unsafe { SetConsoleCtrlHandler(Some(on_ctrl), true) };
     // Shell item APIs (toast icons) need COM on this thread.
     let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-    let mic = MicWatch::new()?;
 
     // This run's SOCKS logins, before anything goes out.
     crate::net::begin();
@@ -2006,6 +2057,10 @@ pub fn run(path: &Path) -> Result<(), String> {
         sampler,
         applied: None,
         retry_apply: Instant::now(),
+        mic: None,
+        mic_unopened_said: false,
+        mic_stale: true,
+        mic_unwatched: false,
         hot: Vec::new(),
         hot_since: None,
         mic_closed: Vec::new(),
@@ -2110,7 +2165,7 @@ pub fn run(path: &Path) -> Result<(), String> {
         }
         let tick = Instant::now() >= next_status;
         d.reload_if_changed();
-        d.update_mic(&mic);
+        d.update_mic(tick);
         if tick && let Some(why) = d.watchdog.poll() {
             d.bench(why);
         }
@@ -2187,11 +2242,16 @@ pub fn run(path: &Path) -> Result<(), String> {
                 deadline = deadline.min(f.next_events);
             }
         }
-        let wait = deadline.saturating_duration_since(Instant::now()).as_millis() as u32;
-        let mut events = vec![stop, mic.event()];
+        let wait = wait_ms(deadline.saturating_duration_since(Instant::now()));
+        let mut events = vec![stop];
+        events.extend(d.mic.as_ref().map(MicWatch::event));
         events.extend(d.tray.as_ref().map(Tray::event));
-        if unsafe { WaitForMultipleObjects(&events, false, wait) } == WAIT_OBJECT_0 {
+        let woke = unsafe { WaitForMultipleObjects(&events, false, wait) };
+        if woke == WAIT_OBJECT_0 {
             break;
+        }
+        if d.mic.is_some() && woke.0 == WAIT_OBJECT_0.0 + 1 {
+            d.mic_stale = true;
         }
     }
 
@@ -2502,6 +2562,16 @@ mod tests {
         assert_eq!(reload_plan(&before, &settings("shuffle_seconds = 77"), false, true, true), Plan::default());
         let moved = settings("[hotmic]\nposition = \"start\"");
         assert!(!reload_plan(&before, &moved, false, false, false).cmds.iter().any(|c| c.starts_with("meters micat")), "no strip, no label to move");
+    }
+
+    #[test]
+    fn the_wait_rounds_up() {
+        assert_eq!(wait_ms(Duration::ZERO), 0);
+        // Under a millisecond left is a millisecond's wait, not none, which would spin.
+        assert_eq!(wait_ms(Duration::from_micros(300)), 1);
+        assert_eq!(wait_ms(Duration::from_micros(1000)), 1);
+        assert_eq!(wait_ms(Duration::from_micros(1001)), 2);
+        assert_eq!(wait_ms(Duration::from_secs(u64::MAX)), u32::MAX - 1);
     }
 
     #[test]

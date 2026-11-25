@@ -343,7 +343,7 @@ impl Watchdog {
                 log(format!("watchdog: no shell came back after the crash; starting {}", self.shell.display()));
                 // Windows' own error mode, not ours: a daemon started from a shell that turns crash reporting off (Git
                 // Bash does) would pass that on, and a crash of the explorer we started would go unrecorded.
-                if let Err(e) = std::process::Command::new(&self.shell).creation_flags(CREATE_DEFAULT_ERROR_MODE.0).spawn() {
+                if let Err(e) = pms_spawn::apart(|| std::process::Command::new(&self.shell).creation_flags(CREATE_DEFAULT_ERROR_MODE.0).spawn()) {
                     log(format!("watchdog: couldn't start Explorer: {e}"));
                 }
             }

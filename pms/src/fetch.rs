@@ -62,7 +62,30 @@ enum Heard {
     Done(Result<Got, String>),
 }
 
-type Waiting = HashMap<u64, Sender<Heard>>;
+/// A fetch asked for and not yet answered: who's waiting for it (None once they've given up: what comes is read and dropped),
+/// and the most bytes its answer may bring.
+struct Asked {
+    back: Option<Sender<Heard>>,
+    most: usize,
+}
+
+type Waiting = HashMap<u64, Asked>;
+
+/// The most bytes a picture can come back as: pms-fetch decodes none bigger than 1920 by 1920 (its MOST_SIDE), as 8-bit RGB.
+const PICTURE_MOST: usize = 1920 * 1920 * 3;
+/// The most a redirect that wasn't followed brings: where it goes (pms-fetch cuts it there).
+const REDIRECT_MOST: usize = 4096;
+
+/// The most bytes an answer to a fetch of `kind` for no more than `most` may bring. The helper's word for how many follow is
+/// taken no further than this: sandboxed, it's what's handling what came from the internet, and one that had been taken over
+/// mustn't be able to have the daemon set aside all the memory it likes.
+fn most_back(kind: Kind, most: usize) -> usize {
+    match kind {
+        Kind::Jpeg => PICTURE_MOST,
+        _ => most,
+    }
+    .max(REDIRECT_MOST)
+}
 
 /// A helper that's running.
 struct Running {
@@ -71,10 +94,16 @@ struct Running {
     waiting: Arc<Mutex<Waiting>>,
     /// Whether it was started sandboxed.
     sandboxed: bool,
+    /// Its answers are no longer read (it said something it shouldn't have, or ended): it's to be started again.
+    unheard: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// The two: [without a proxy, through one].
 static RUNNING: Mutex<[Option<Running>; 2]> = Mutex::new([None, None]);
+/// Held while one of the two is being started, which can take a while (its sandbox is set up first): by whoever's starting it,
+/// and whoever else wants that one meanwhile. RUNNING isn't held then, so fetches by way of the other, or of this one once it's
+/// up, don't wait for it. (Taken before RUNNING, never while holding it.)
+static STARTING: [Mutex<()>; 2] = [Mutex::new(()), Mutex::new(())];
 static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// Fetches `url` for `what`, as `kind`: no more than `most` bytes, in no more than `patience`, after no more than `redirects`.
@@ -103,17 +132,9 @@ fn fetch_showing(what: Use, session: Option<&crate::net::Session>, kind: Kind, u
     let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let (back, heard) = channel();
     let route = crate::net::route_as(what, session);
-    {
-        let mut running = RUNNING.lock().map_err(|_| "the fetcher")?;
-        let slot = &mut running[usize::from(route.is_some())];
-        let sandboxed = crate::sandbox::wanted(Helper::Fetch);
-        if slot.as_mut().is_some_and(|r| r.sandboxed != sandboxed || r.child.try_wait().is_some()) {
-            stop(slot);
-        }
-        if slot.is_none() {
-            *slot = Some(start(sandboxed, route.is_some())?);
-        }
-        let r = slot.as_mut().ok_or("the fetcher")?;
+    let at = usize::from(route.is_some());
+    let (to, waiting) = helper(at)?;
+    let line = {
         let kind = match kind {
             Kind::Head => "head",
             Kind::Get => "get",
@@ -121,29 +142,72 @@ fn fetch_showing(what: Use, session: Option<&crate::net::Session>, kind: Kind, u
             Kind::Download => "download",
             Kind::Lmp => "lmp",
         };
-        r.waiting.lock().map_err(|_| "the fetcher")?.insert(id, back);
-        let line = format!("{id} {kind} {} {redirects} {most} {} {url}\n", patience.as_secs().max(1), route.as_deref().unwrap_or("-"));
-        let written = r.to.lock().map_err(|_| std::io::Error::other("the pipe")).and_then(|mut to| to.write_all(line.as_bytes()).and_then(|()| to.flush()));
-        if let Err(e) = written {
-            stop(slot);
-            return Err(format!("the fetcher: {e}"));
+        format!("{id} {kind} {} {redirects} {most} {} {url}\n", patience.as_secs().max(1), route.as_deref().unwrap_or("-"))
+    };
+    waiting.lock().map_err(|_| "the fetcher")?.insert(id, Asked { back: Some(back), most: most_back(kind, most) });
+    let written = to.lock().map_err(|_| std::io::Error::other("the pipe")).and_then(|mut to| to.write_all(line.as_bytes()).and_then(|()| to.flush()));
+    if let Err(e) = written {
+        if let Ok(mut running) = RUNNING.lock()
+            && running[at].as_ref().is_some_and(|r| Arc::ptr_eq(&r.to, &to))
+        {
+            stop(&mut running[at]);
         }
+        return Err(format!("the fetcher: {e}"));
     }
     // A download that's still coming in is still going: it's how long since anything was heard that counts.
     loop {
         match heard.recv_timeout(patience.min(Duration::from_secs(120)) + Duration::from_secs(5)) {
             Ok(Heard::Progress(got)) => progress(got, most as u64),
             Ok(Heard::Done(done)) => return done,
-            Err(_) => return Err("the fetcher didn't answer".into()),
+            Err(_) => {
+                // Given up on: what comes for it is read and dropped, rather than kept for nobody (a download's progress with it).
+                if let Ok(mut w) = waiting.lock()
+                    && let Some(asked) = w.get_mut(&id)
+                {
+                    asked.back = None;
+                }
+                return Err("the fetcher didn't answer".into());
+            }
         }
     }
+}
+
+/// Where to write to a helper, and who's waiting for its answers.
+type Reached = (Arc<Mutex<File>>, Arc<Mutex<Waiting>>);
+
+/// The helper at `at` (RUNNING's), started if it isn't running, or isn't as the settings say now: where to write to it, and
+/// who's waiting for its answers.
+fn helper(at: usize) -> Result<Reached, String> {
+    let sandboxed = crate::sandbox::wanted(Helper::Fetch);
+    let ready = || -> Result<Option<Reached>, String> {
+        let mut running = RUNNING.lock().map_err(|_| "the fetcher")?;
+        let slot = &mut running[at];
+        if slot.as_mut().is_some_and(|r| r.sandboxed != sandboxed || r.unheard.load(std::sync::atomic::Ordering::Acquire) || r.child.try_wait().is_some()) {
+            stop(slot);
+        }
+        Ok(slot.as_ref().map(|r| (r.to.clone(), r.waiting.clone())))
+    };
+    if let Some(running) = ready()? {
+        return Ok(running);
+    }
+    let _starting = STARTING[at].lock().map_err(|_| "the fetcher")?;
+    // Another may have started it while this waited.
+    if let Some(running) = ready()? {
+        return Ok(running);
+    }
+    let r = start(sandboxed, at == 1)?;
+    let running = (r.to.clone(), r.waiting.clone());
+    let mut all = RUNNING.lock().map_err(|_| "the fetcher")?;
+    stop(&mut all[at]);
+    all[at] = Some(r);
+    Ok(running)
 }
 
 fn stop(slot: &mut Option<Running>) {
     if let Some(mut r) = slot.take() {
         r.child.kill();
         if let Ok(mut waiting) = r.waiting.lock() {
-            for (_, back) in waiting.drain() {
+            for back in waiting.drain().filter_map(|(_, a)| a.back) {
                 let _ = back.send(Heard::Done(Err("the fetcher was started again".into())));
             }
         }
@@ -182,8 +246,12 @@ fn start(sandboxed: bool, proxied: bool) -> Result<Running, String> {
     to.write_all(said.as_bytes()).map_err(|e| e.to_string())?;
     let (to, waiting): (_, Arc<Mutex<Waiting>>) = (Arc::new(Mutex::new(to)), Arc::default());
     let sockets = brokered.then(|| (child.id(), to.clone()));
-    let answers = waiting.clone();
-    std::thread::spawn(move || read_answers(from, &answers, sockets));
+    let (answers, unheard) = (waiting.clone(), Arc::new(std::sync::atomic::AtomicBool::new(false)));
+    let gone = unheard.clone();
+    std::thread::spawn(move || {
+        read_answers(from, &answers, sockets);
+        gone.store(true, std::sync::atomic::Ordering::Release);
+    });
     let how = match (sandboxed, proxied) {
         (true, true) => ", sandboxed, for what goes through the proxy, with sockets from here to it",
         (true, false) => ", sandboxed, for what doesn't go through the proxy",
@@ -191,7 +259,7 @@ fn start(sandboxed: bool, proxied: bool) -> Result<Running, String> {
         (false, false) => "",
     };
     crate::log(format!("fetch: {FETCH} started{how}"));
-    Ok(Running { child, to, waiting, sandboxed })
+    Ok(Running { child, to, waiting, sandboxed, unheard })
 }
 
 /// A socket connected to the proxy, for process `pid`, as relay::connected hands it over: to whichever use's proxy goes through
@@ -240,6 +308,13 @@ fn read_answers(from: File, waiting: &Mutex<Waiting>, brokered: Option<(u32, Arc
             }
             (Some(status), Some(length), Some(width), Some(height)) => {
                 let (Ok(status), Ok(length), Ok(width), Ok(height)) = (status.parse(), length.parse::<usize>(), width.parse(), height.parse()) else { break };
+                // No more than that fetch may bring, whatever the helper says (and nothing for one that was never asked for):
+                // one that says more is no longer listened to, and is started again for the next fetch.
+                let most = waiting.lock().ok().and_then(|w| w.get(&id).map(|a| a.most)).unwrap_or(0);
+                if length > most {
+                    crate::log(format!("fetch: {FETCH} said {length} bytes follow, where no more than {most} may: not listening to it any more"));
+                    break;
+                }
                 let mut body = vec![0; length];
                 if from.read_exact(&mut body).is_err() {
                     break;
@@ -250,14 +325,48 @@ fn read_answers(from: File, waiting: &Mutex<Waiting>, brokered: Option<(u32, Arc
         };
         let done = matches!(heard, Heard::Done(_));
         let Ok(mut w) = waiting.lock() else { break };
-        let back = if done { w.remove(&id) } else { w.get(&id).cloned() };
+        let back = if done { w.remove(&id).and_then(|a| a.back) } else { w.get(&id).and_then(|a| a.back.clone()) };
         if let Some(back) = back {
             let _ = back.send(heard);
         }
     }
     if let Ok(mut waiting) = waiting.lock() {
-        for (_, back) in waiting.drain() {
+        for back in waiting.drain().filter_map(|(_, a)| a.back) {
             let _ = back.send(Heard::Done(Err(format!("{FETCH} ended"))));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The helper's answers go to whoever asked; one that says more bytes follow than its fetch may bring isn't believed (nor
+    /// read), and the helper's no longer listened to: everyone still waiting is told.
+    #[test]
+    fn a_helper_is_taken_at_its_word_only_so_far() {
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        let from = File::from(std::os::windows::io::OwnedHandle::from(reader));
+        let waiting: Arc<Mutex<Waiting>> = Arc::default();
+        let (small, heard_small) = channel();
+        let (picture, heard_picture) = channel();
+        if let Ok(mut w) = waiting.lock() {
+            w.insert(1, Asked { back: Some(small), most: most_back(Kind::Get, 10) });
+            w.insert(2, Asked { back: Some(picture), most: most_back(Kind::Jpeg, 10) });
+            w.insert(3, Asked { back: None, most: most_back(Kind::Get, 10) });
+        }
+        let answers = waiting.clone();
+        let reading = std::thread::spawn(move || read_answers(from, &answers, None));
+        // One given up on is read, and dropped; a picture may be bigger than the bytes it came as.
+        writer.write_all(b"3 200 2 0 0\nhi2 200 12 2 2\n0123456789ab").unwrap();
+        let Ok(Heard::Done(Ok(got))) = heard_picture.recv() else { panic!("no picture") };
+        assert_eq!((got.body.len(), got.width), (12, 2));
+        // A gigabyte is more than a small fetch may bring (a redirect's where-to is the most it may): nothing more is read.
+        writer.write_all(b"1 200 1000000000 0 0\n").unwrap();
+        reading.join().unwrap();
+        assert!(matches!(heard_small.recv(), Ok(Heard::Done(Err(e))) if e.ends_with("ended")));
+        assert!(waiting.lock().unwrap().is_empty());
+        assert_eq!(most_back(Kind::Get, 10), REDIRECT_MOST);
+        assert_eq!(most_back(Kind::Download, 50 << 20), 50 << 20);
     }
 }

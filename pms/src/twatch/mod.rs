@@ -1028,7 +1028,7 @@ fn find(handle: &str, label: &str) -> (Answer, Vec<Tier>) {
 
 /// Opens `url` in the browser. Only ever a page of ours or a valid channel's.
 fn open(url: &str) {
-    let _ = std::process::Command::new("rundll32.exe").args(["url.dll,FileProtocolHandler", url]).spawn();
+    let _ = pms_spawn::apart(|| std::process::Command::new("rundll32.exe").args(["url.dll,FileProtocolHandler", url]).spawn());
 }
 
 struct Running {

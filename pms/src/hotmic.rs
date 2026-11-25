@@ -17,6 +17,8 @@ const MIC_KEY: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Capabilit
 pub struct MicWatch {
     key: HKEY,
     event: HANDLE,
+    /// The change notification couldn't be armed last time: said once, not at every look.
+    failing: std::cell::Cell<bool>,
 }
 
 impl Drop for MicWatch {
@@ -37,7 +39,7 @@ impl MicWatch {
             unsafe { CloseHandle(event) }.ok();
             return Err(format!("open microphone consent store: {}", err.to_hresult().message()));
         }
-        Ok(MicWatch { key, event })
+        Ok(MicWatch { key, event, failing: Default::default() })
     }
 
     /// Signalled when anything under the consent store changes (after a `poll`).
@@ -45,17 +47,21 @@ impl MicWatch {
         self.event
     }
 
-    /// Consent-store names of the apps holding the mic right now. Re-arms the change
-    /// notification first, so a change during the scan still signals `event`.
-    pub fn poll(&self) -> Vec<String> {
+    /// Consent-store names of the apps holding the mic right now, and whether `event` will say when that changes. Re-arms
+    /// the change notification first, so a change during the scan still signals `event`. It's to be called once to start
+    /// with and then only after `event` is signalled: each call walks every app that ever used the mic.
+    pub fn poll(&self) -> (Vec<String>, bool) {
         let filter = REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET;
         let err = unsafe { RegNotifyChangeKeyValue(self.key, true, filter, Some(self.event), true) };
-        if err != ERROR_SUCCESS {
-            crate::log(format!("mic watch: RegNotifyChangeKeyValue: {}", err.to_hresult().message()));
+        let armed = err == ERROR_SUCCESS;
+        if !armed && !self.failing.replace(true) {
+            crate::log(format!("mic watch: RegNotifyChangeKeyValue: {}; looking once a second instead", err.to_hresult().message()));
+        } else if armed && self.failing.replace(false) {
+            crate::log("mic watch: told of changes again");
         }
         let mut out = Vec::new();
         scan(self.key, &mut out, 0);
-        out
+        (out, armed)
     }
 }
 
