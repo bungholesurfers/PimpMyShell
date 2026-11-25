@@ -288,6 +288,26 @@ pub fn missing_part(file: &'static str) -> Notice {
     }
 }
 
+/// The last run of the daemon stopped without being asked to (lastrun.rs), at `time` (as Windows says the time), of `cause` if
+/// it's known (`pmsd.exe, 0xC0000005`, `daemon.rs:2050`): it's running again, and the log says what it was doing. Once.
+pub fn stopped_unexpectedly(time: &str, cause: Option<&str>) -> Notice {
+    let cause = cause.map(|c| format!("\n\n{}", t::CRASHED_CAUSE.with(&[("cause", &c)]))).unwrap_or_default();
+    Notice {
+        key: "stopped unexpectedly",
+        title: t::CRASHED_TITLE.with(&[("time", &time)]),
+        body: t::CRASHED_BODY.t().into(),
+        heading: t::CRASHED_HEADING.t().into(),
+        detail: t::CRASHED_DETAIL.with(&[("time", &time), ("cause", &cause)]),
+        fix: Some((t::OPEN_LOG.t(), pms_tap::logfile::Log::Daemon.path().display().to_string())),
+        keep_native: false,
+        opens: None,
+        reveal: None,
+        hint: t::CRASHED_HINT.t().into(),
+        again: None,
+        brief: false,
+    }
+}
+
 /// Where a report goes: the fix that isn't a file or a page, but `save_report`.
 const REPORT: &str = "pms:report";
 /// A new issue, for a report to be attached to.
@@ -624,6 +644,15 @@ mod tests {
     fn a_favorite_going_live_is_up_for_the_usual_time_and_a_problem_for_the_long_one() {
         assert!(favorite_live(&["one".into()]).brief);
         assert!(!console_spared().brief && !notification_access().brief);
+    }
+
+    #[test]
+    fn a_stop_nobody_asked_for_says_when_and_opens_the_log() {
+        let n = stopped_unexpectedly("14:03", Some("pmsd.exe, 0xC0000005"));
+        assert!(n.title.contains("14:03") && n.detail.contains("pmsd.exe, 0xC0000005"), "{} / {}", n.title, n.detail);
+        assert!(n.fix.as_ref().is_some_and(|(_, target)| target.ends_with("daemon.log")));
+        assert_eq!(n.again, None, "once");
+        assert!(!stopped_unexpectedly("14:03", None).detail.contains("\n\n\n"));
     }
 
     #[test]

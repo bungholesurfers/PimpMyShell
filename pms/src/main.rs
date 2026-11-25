@@ -115,6 +115,8 @@ fn run() -> Result<()> {
         Some("demo") => demo(arg(1)),
         Some("bump") => pms::iss::bump_now(arg(1), arg(2)).map(|s| println!("{s}")).map_err(Into::into),
         Some("daemon") => {
+            // Its panics and crashes are recorded, as pmsd's are; but it's for working on, so nothing starts it again.
+            pms::crash::install();
             daemon::migrate();
             let path = config::given(arg(1).map(Into::into));
             if config::is_default(&path) {

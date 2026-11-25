@@ -1071,6 +1071,13 @@ iss_flushed_body = "it's down to {level}%. Number One, channel 37."  # en:30bdda
 iss_flushed_heading = "the space station flushed"  # en:1a64e38a
 iss_flushed_detail = "the pee tank on the space station done drained to the bottom, {level}%: the station's pee still emptied it, to cook it into drinkin water.\n\nyou're hearin this cause ya asked to, under tee-vee in the settins."  # en:9313890c
 iss_flushed_hint = "Number One, on tee-vee channel 37."  # en:b1f470c2
+crashed_title = "PimpMyShell up an quit on ya at {time}"  # en:7fe5f354
+crashed_body = "it's back up an a-runnin. poke it fer more."  # en:7f45ee9c
+crashed_heading = "PimpMyShell up an quit on ya"  # en:97ca06ec
+crashed_detail = "PimpMyShell quit at {time} without nobody askin it to, an it's back up an a-runnin now.{cause}\n\nthe log says whut it was doin. to help us fix it, pick save a report in PimpMyShell's menu down in the tray. if'n ya ended PimpMyShell yerself, from task manager, there ain't nothin to fix."  # en:c7403de9
+crashed_cause = "whut done it: {cause}."  # en:4ad13c1e
+crashed_hint = "it's back up an a-runnin. to see whut happened, pick open the log in PimpMyShell's menu down in the tray."  # en:5badff96
+open_log = "open the log"  # en:bfc59c3b
 
 [explorer]
 copying = "a file copy's a-runnin"  # en:be3d8a02
@@ -1148,7 +1155,12 @@ in_notepad = "it's open in Notepad, where ya kin read all of it. read it there, 
 
 [daemon]
 stopped_title = "PimpMyShell quit on ya"  # en:df0a46a8
-stopped_text = "{why}. yer taskbar's back to normal. to try agin, pick try agin in PimpMyShell's menu down in the tray. pick save a report there to help us fix it."  # en:03bf1209
+stopped_text = "{why}. yer taskbar's back to normal, an it stays that way till ya pick try agin in PimpMyShell's menu down in the tray, or till ya sign in next time. pick save a report there to help us fix it."  # en:42ae5748
+stopped_retrying = "{why}. yer taskbar's back to normal fer now. PimpMyShell tries agin all by itself {when}, or soon as Explorer starts back up. to try right now, pick try agin in PimpMyShell's menu down in the tray."  # en:c79ba92b
+in_a_minute = "in a minute er so"  # en:a07f5f4b
+in_minutes = "in {n} minutes er so"  # en:6b4e1127
+keeps_stopping_title = "PimpMyShell keeps a-quittin on ya"  # en:0952e86d
+keeps_stopping_text = "it up an quit 3 times in 10 minutes, so it's off till ya start it back up. yer taskbar an notifications is back to normal. to help us fix it, start PimpMyShell an pick save a report in its menu down in the tray."  # en:df18e99d
 keys_taken = "{name} got the keys to yer taskbar"  # en:423be943
 impostor = "some other program done took the place a PimpMyShell's piece in Explorer"  # en:a0f23867
 lost_tap = "PimpMyShell couldn't stay hooked up to the taskbar after {n} tries"  # en:2ed2ca04

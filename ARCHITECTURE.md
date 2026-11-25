@@ -319,17 +319,43 @@ people do that on purpose. A **crash** is another matter. The daemon holds a han
 1. Explorer exits with an exception code (`0xC...`, at least `0x80000000`): a crash.
 2. The daemon looks up the matching **Application Error, event 1000** record in the Application log (same app, same
    pid) and reads the faulting module.
-   - `pms_tap*`, or XAML / composition modules the TAP drives (`Windows.UI.Xaml.dll`, `dcomp.dll`,
-     `CoreMessaging.dll`, ...): bench at once.
+   - `pms_tap*`: bench at once.
+   - XAML / composition modules the TAP drives (`Windows.UI.Xaml.dll`, `dcomp.dll`, `CoreMessaging.dll`, ...), where
+     any of the taskbar's own bugs fail fast too: the next explorer is hooked once it has been up a minute. Another such
+     crash within 30 minutes: bench.
    - Anything else: once is explorer's own business. Twice within 10 minutes: bench.
-3. Hooking that keeps failing benches too: 3 failed injections in a row, or a TAP that had to be replaced 3 times in
-   the same explorer (not counting swaps for a new build).
+3. Hooking that keeps failing benches too, for a while: 3 failed injections in a row, a TAP that had to be replaced more
+   than 3 times in one explorer within 10 minutes (not counting swaps for a new build), or something that isn't
+   Explorer serving the TAP's pipe for 10 seconds. An Explorer that's going away, its taskbar gone and its TAP still
+   serving, isn't taken for something else: that's "between Explorers", waited out (after 20 s its TAP is asked to
+   `detach`, to free the pipe's name).
 4. Windows normally restarts a crashed shell. If it hasn't within 12 seconds, the daemon starts explorer.exe, but only
    after a crash, never after it was ended.
 
 **Benched** means: `reset` to the stock taskbar, native banners restored, the TAP told to `detach`, and no more
-hooking for the rest of this run. You get a notification saying why, and the tray menu offers *Try again*,
-which forgets the strikes and starts over.
+hooking until it's over. After a crash, that's until *Try again* in the tray menu (which forgets the strikes and starts
+over) or the next sign-in, and a daemon started again after a crash of its own stays benched. After trouble that wasn't
+a crash, it tries again by itself after 1, 5, 30 and then 60 minutes, and at once for a new explorer. A notification
+says why, and until when (once a run for trouble that's tried again by itself; the tray says it after that).
+
+## When the daemon itself dies
+
+- **The supervisor.** `pmsd.exe` started as usual (the Run key, the installer) supervises: the daemon is `pmsd.exe
+  --worker`, in a job that ends it with the supervisor (and lets what it starts go). Exit 0 ends both; exit 1 (Task
+  Manager, `taskkill`) is left ended; anything else starts it again, `--restarted`, after 2 s, then 30 s, and a third
+  time within 10 minutes gives up, putting back the banners and the stock taskbar, with a notification. Windows' own
+  restart (RegisterApplicationRestart) was tried first and didn't fire here, after a panic or an access violation.
+- **The record.** A panic on any thread is a line in daemon.log, with the thread's name and the stack as
+  `module+0xoffset`; one on the main thread aborts the process, so that it's a crash. A crash that isn't a panic goes
+  through the unhandled-exception filter. Either is written to `logs\crash.txt` (no paths, no data, no dump).
+- **The run marker**, `run.txt`: pid, version, start, last seen alive (every minute), and `running`, `stopped` or
+  `ended` (WM_ENDSESSION: sign-out, shutdown). A start that finds `running` says *PimpMyShell stopped unexpectedly at
+  …*, with what crash.txt or the event log says stopped it; a PC that went down without shutting down says nothing.
+- **Threads** that would otherwise go quietly (pressure, the ISS, the TVs, Twatch, the update check) are started again
+  after a panic, or count it as a failed check.
+- **The TAP** tidies up after a daemon it hasn't heard from: after 30 s the cards slide out (the clock and tray back)
+  and the hot-mic alert is put away; after 120 s, `reset`. `status` then says `dressed=no`, and a daemon that comes back
+  dresses the taskbar again.
 
 ## The updater
 

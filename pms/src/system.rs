@@ -231,6 +231,7 @@ pub fn write_report(config: &Path) -> Result<std::path::PathBuf, String> {
         ("Settings (pms.toml)", std::fs::read_to_string(config).unwrap_or_default()),
         ("daemon.log", tail(Log::Daemon.path(), 400)),
         ("tap.log", tail(Log::Tap.path(), 200)),
+        ("The daemon's last crash (crash.txt)", std::fs::read_to_string(crate::crash::record_path()).unwrap_or_default()),
         ("The taskbar's layout (tree.txt)", std::fs::read_to_string(pms_tap::data_dir().join("tree.txt")).unwrap_or_default()),
     ] {
         report.push(format!("\n===== {title} =====\n{body}"));

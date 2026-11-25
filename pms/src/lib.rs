@@ -3,6 +3,7 @@
 
 pub mod config;
 mod layers;
+pub mod crash;
 pub mod daemon;
 pub mod demos;
 mod devices;
@@ -13,6 +14,7 @@ pub mod games;
 mod expr;
 mod hotmic;
 pub mod iss;
+mod lastrun;
 pub mod meters;
 pub mod net;
 mod nvml;
@@ -27,6 +29,7 @@ pub mod procs;
 pub mod relay;
 pub mod sandbox;
 pub mod streamlink;
+pub mod supervisor;
 pub mod tv;
 pub mod twatch;
 pub mod wads;
@@ -57,7 +60,7 @@ use windows_core::{HSTRING, PCWSTR, s, w};
 // ---------------------------------------------------------------------------------------------
 // Logging
 
-static LOG_TO_FILE: AtomicBool = AtomicBool::new(false);
+pub(crate) static LOG_TO_FILE: AtomicBool = AtomicBool::new(false);
 
 /// Also append log lines to `%APPDATA%\PimpMyShell\logs\daemon.log` (the windowless daemon has no
 /// console), which `pms_tap::logfile` keeps to three files of 1 MB.
@@ -93,8 +96,11 @@ fn connect_to(name: &str, timeout: Duration) -> std::io::Result<File> {
         match File::options().read(true).write(true).security_qos_flags(SECURITY_IDENTIFICATION.0).open(name) {
             // Before a word is sent or believed. A pipe's name is anyone's to take who gets to it first, and what the daemon
             // sends (your notifications' text) and does on the answers (presses their buttons) is for Explorer alone.
-            Ok(f) if explorers(&f) => return Ok(f),
-            Ok(_) => return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, NOT_OURS)),
+            Ok(f) => match served_by(&f) {
+                Server::Taskbar => return Ok(f),
+                Server::OtherExplorer => return Err(std::io::Error::new(std::io::ErrorKind::NotConnected, BETWEEN)),
+                Server::NotOurs => return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, NOT_OURS)),
+            },
             Err(e)
                 if Instant::now() < deadline
                     && [ERROR_PIPE_BUSY.0, ERROR_FILE_NOT_FOUND.0].contains(&(e.raw_os_error().unwrap_or(0) as u32)) =>
@@ -106,13 +112,69 @@ fn connect_to(name: &str, timeout: Duration) -> std::io::Result<File> {
     }
 }
 
-/// Whether a pipe we've opened is the one the TAP serves from Explorer: made by us, and served by the taskbar's process.
-fn explorers(pipe: &File) -> bool {
+/// What `connect` says of the TAP's pipe while an Explorer that isn't the taskbar's serves it: one that's going away (its taskbar
+/// goes first, and its TAP serves for a few seconds more, longer when something holds it up), or the last one, while the next
+/// one's taskbar comes up. Nothing's sent to it, and it isn't taken for something else's.
+pub const BETWEEN: &str = "the TAP's pipe is still served by an Explorer that isn't the taskbar's (between Explorers)";
+
+/// Who serves a pipe with the TAP's name.
+#[derive(PartialEq, Debug)]
+enum Server {
+    /// The taskbar's Explorer, which is where the TAP lives.
+    Taskbar,
+    /// Our user's Windows Explorer, but not the taskbar's (`BETWEEN`).
+    OtherExplorer,
+    NotOurs,
+}
+
+/// Who serves a pipe we've opened: the TAP from Explorer, made by us and served by the taskbar's process; or the same from an
+/// Explorer that isn't the taskbar's (any more, or yet); or something else.
+fn served_by(pipe: &File) -> Server {
     use std::os::windows::io::AsRawHandle;
     use windows::Win32::System::Pipes::GetNamedPipeServerProcessId;
     let pipe = HANDLE(pipe.as_raw_handle());
     let mut server = 0;
-    made_by_us(pipe) && unsafe { GetNamedPipeServerProcessId(pipe, &mut server) }.is_ok() && Some(server) == tray_pid()
+    if !made_by_us(pipe) || unsafe { GetNamedPipeServerProcessId(pipe, &mut server) }.is_err() {
+        return Server::NotOurs;
+    }
+    if Some(server) == tray_pid() {
+        Server::Taskbar
+    } else if is_windows_explorer(server) {
+        Server::OtherExplorer
+    } else {
+        Server::NotOurs
+    }
+}
+
+/// Whether process `pid` is Windows' own explorer.exe, from the Windows folder.
+fn is_windows_explorer(pid: u32) -> bool {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::SystemInformation::GetWindowsDirectoryW;
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
+    let Ok(process) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }) else { return false };
+    let mut image = [0u16; 1024];
+    let mut len = image.len() as u32;
+    let named = unsafe { QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, windows_core::PWSTR(image.as_mut_ptr()), &mut len) }.is_ok();
+    unsafe { CloseHandle(process) }.ok();
+    let mut windows = [0u16; 260];
+    let n = unsafe { GetWindowsDirectoryW(Some(&mut windows)) } as usize;
+    if !named || n == 0 || n >= windows.len() {
+        return false;
+    }
+    let expected = format!("{}\\explorer.exe", String::from_utf16_lossy(&windows[..n]).trim_end_matches('\\'));
+    String::from_utf16_lossy(&image[..len as usize]).eq_ignore_ascii_case(&expected)
+}
+
+/// Asks the TAP in an Explorer that isn't the taskbar's (`BETWEEN`) to let go of the pipe's name: one that's taking a long time to
+/// go away, holding it from the TAP in the taskbar's. Only `detach` goes to it, which says nothing of anybody's.
+pub fn let_go_of_old_tap() -> Result<String, String> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows::Win32::Storage::FileSystem::SECURITY_IDENTIFICATION;
+    let mut conn = File::options().read(true).write(true).security_qos_flags(SECURITY_IDENTIFICATION.0).open(pipe_name()).map_err(|e| e.to_string())?;
+    if served_by(&conn) != Server::OtherExplorer {
+        return Err("it isn't an old Explorer's".into());
+    }
+    request(&mut conn, "detach")
 }
 
 /// Whether a pipe was made by a process that's as much us as we are: it has our user for its owner, and it isn't marked
@@ -218,6 +280,11 @@ pub fn no_tap(err: &str) -> bool {
 /// True when the TAP's pipe is there, but it's something other than Explorer serving it (`NOT_OURS`).
 pub fn not_ours(err: &str) -> bool {
     err.contains(NOT_OURS)
+}
+
+/// True when the TAP's pipe is an Explorer's that isn't the taskbar's (`BETWEEN`): one going away, or the last, while the next comes.
+pub fn between(err: &str) -> bool {
+    err.contains(BETWEEN)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -547,7 +614,11 @@ mod pipe_tests {
         // Ours, and with the TAP's own security: but this process serves it, not the taskbar's.
         let (_server, name) = pipe("here", THE_TAPS);
         let e = connect_to(&name, Duration::ZERO).unwrap_err().to_string();
-        assert!(not_ours(&e) && !no_tap(&e) && !busy(&e), "{e}");
+        assert!(not_ours(&e) && !no_tap(&e) && !busy(&e) && !between(&e), "{e}");
+        assert!(!is_windows_explorer(std::process::id()), "a test isn't Explorer");
+        if let Some(explorer) = tray_pid() {
+            assert!(is_windows_explorer(explorer), "the taskbar's is");
+        }
         // One that isn't there is still "no TAP", which is what has the daemon put one in.
         let e = connect_to(r"\\.\pipe\pms-test-there-is-none", Duration::ZERO).unwrap_err().to_string();
         assert!(no_tap(&e) && !not_ours(&e), "{e}");

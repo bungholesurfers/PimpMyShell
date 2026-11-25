@@ -167,7 +167,8 @@ pub fn follow(config: &crate::config::Config, battery: bool) {
     presence();
     // Switched on, it looks in the background, whatever the TVs show.
     if switched_on() && !RUNNING.swap(true, Ordering::AcqRel) {
-        std::thread::spawn(checker);
+        // Started again should it panic, rather than left "running" with nothing looking.
+        crate::crash::keep_running("iss", || false, checker);
     }
 }
 

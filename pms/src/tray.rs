@@ -499,7 +499,7 @@ pub(crate) fn logo_file() -> Result<PathBuf, String> {
     Ok(logo)
 }
 
-fn toast(title: &str, text: &str) -> Result<(), String> {
+pub(crate) fn toast(title: &str, text: &str) -> Result<(), String> {
     use windows::Data::Xml::Dom::XmlDocument;
     use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
     let logo = logo_file()?.display().to_string();
@@ -634,6 +634,15 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
             data.uFlags = NIF_TIP | NIF_SHOWTIP;
             data.szTip = wide(&tooltip());
             let _ = unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) };
+            LRESULT(0)
+        }
+        WM_ENDSESSION if wparam.0 != 0 => {
+            // A sign-out or a shutdown: the process is ended once this returns, with no stop of its own. The banners go back to
+            // Windows now (the next start would, but sign-out can be the last of it), and the run marker says it wasn't a crash.
+            let why = if lparam.0 as u32 & ENDSESSION_LOGOFF != 0 { "a sign-out" } else { "a shutdown or restart" };
+            log(format!("Windows is ending the session ({why}): banners back to Windows"));
+            crate::toasts::Banners::load().restore();
+            crate::lastrun::ended();
             LRESULT(0)
         }
         WM_BALLOON => {

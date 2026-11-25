@@ -174,9 +174,93 @@ fn start_tree_writer() {
                 if DIRTY.swap(false, Ordering::AcqRel) {
                     let _ = std::fs::write(data_dir().join("tree.txt"), render_tree(None));
                 }
+                mind_the_daemon();
             }
         });
     });
+}
+
+// ---------------------------------------------------------------------------------------------
+// A daemon gone quiet
+
+/// The daemon asks for `status` every second, and its longest wait on anything is about 20 s (putting a TAP in). Hearing nothing
+/// for `QUIET_TIDY`, it's gone (a crash, Task Manager): what only it would take down comes down, the cards (the clock and the tray
+/// back) and the hot-mic alert. After `QUIET_RESET`, the rest, for the taskbar as Windows has it. A daemon that comes back finds
+/// that in `status`, and dresses the taskbar again.
+const QUIET_TIDY: Duration = Duration::from_secs(30);
+const QUIET_RESET: Duration = Duration::from_secs(120);
+
+/// What's been done about the quiet: nothing (0), tidied (1), reset (2); and whether that took anything down.
+static QUIET_DONE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+static QUIET_TOOK: AtomicBool = AtomicBool::new(false);
+
+/// Something of the daemon's is on the taskbar: set by what it sends (`commands::execute`), cleared by `reset`.
+pub(crate) static DRESSED: AtomicBool = AtomicBool::new(false);
+
+/// Milliseconds since Windows started, for timing the quiet.
+pub(crate) fn ticks() -> u64 {
+    unsafe { windows::Win32::System::SystemInformation::GetTickCount64() }
+}
+
+/// How much should have been done about `quiet` (0, 1 or 2, as `QUIET_DONE`).
+fn quiet_due(quiet: Duration) -> u8 {
+    if quiet >= QUIET_RESET {
+        2
+    } else if quiet >= QUIET_TIDY {
+        1
+    } else {
+        0
+    }
+}
+
+/// Every half second, on the tree writer's thread: has the daemon gone quiet?
+fn mind_the_daemon() {
+    let last = server::LAST_REQUEST.load(Ordering::Acquire);
+    if last == 0 {
+        // Nothing's been asked of this TAP yet, so nothing of anybody's is up.
+        return;
+    }
+    let quiet = Duration::from_millis(ticks().saturating_sub(last));
+    let (due, done) = (quiet_due(quiet), QUIET_DONE.load(Ordering::Acquire));
+    if due == 0 {
+        if done > 0 {
+            QUIET_DONE.store(0, Ordering::Release);
+            if QUIET_TOOK.swap(false, Ordering::AcqRel) {
+                log("the daemon's talking again: it puts back what it wants");
+            }
+        }
+        return;
+    }
+    if due <= done {
+        return;
+    }
+    QUIET_DONE.store(due, Ordering::Release);
+    let secs = quiet.as_secs();
+    if due == 1 {
+        // The cards slide out and the tray comes back, and the alert's put away: both are kept, hidden, for the next time (stage.rs).
+        let tidied = run_on_ui(|ctx| {
+            let (card, alert) = (toast::is_shown(), alert::is_on());
+            let card = if card { toast::hide().map(|()| "cards down").unwrap_or("cards: couldn't") } else { "" };
+            let alert = if alert { alert::off(ctx).map(|_| "hot-mic alert off").unwrap_or("hot-mic alert: couldn't") } else { "" };
+            [card, alert].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ")
+        });
+        match tidied {
+            Ok(done) if done.is_empty() => {}
+            Ok(done) => {
+                QUIET_TOOK.store(true, Ordering::Release);
+                log(format!("nothing from the daemon for {secs} s: {done}, the tray back"));
+            }
+            Err(e) => log(format!("nothing from the daemon for {secs} s, and the taskbar's thread wouldn't tidy up: {e}")),
+        }
+    } else if DRESSED.load(Ordering::Acquire) {
+        match run_on_ui(reset) {
+            Ok(r) => {
+                QUIET_TOOK.store(true, Ordering::Release);
+                log(format!("nothing from the daemon for {secs} s: the taskbar's as Windows has it until it's back ({r})"));
+            }
+            Err(e) => log(format!("nothing from the daemon for {secs} s, and the taskbar's thread wouldn't reset: {e}")),
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -281,6 +365,7 @@ pub(crate) fn reset(ctx: &Ctx) -> String {
         ("backdrop", backdrop::disable(ctx)),
     ];
     stage::forget();
+    DRESSED.store(false, Ordering::Release);
     steps.into_iter().map(|(what, r)| format!("{what}: {}", r.unwrap_or_else(|e| format!("error: {e}")))).collect::<Vec<_>>().join("; ")
 }
 
@@ -456,6 +541,12 @@ pub(crate) fn themed(c: windows::UI::Color) -> windows::UI::Color {
 #[cfg(test)]
 mod guard_tests {
     use super::*;
+
+    #[test]
+    fn a_quiet_daemon_is_tidied_after_then_reset_after() {
+        let s = Duration::from_secs;
+        assert_eq!([s(0), s(29), s(30), s(119), s(120), s(3600)].map(quiet_due), [0, 0, 1, 1, 2, 2]);
+    }
 
     #[test]
     fn a_handler_that_panics_tells_xaml_all_went_well() {
