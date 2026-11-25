@@ -102,6 +102,10 @@ impl<R: Reel> Bump for Rolling<R> {
         self.sent = Some(px);
         Some(true)
     }
+
+    fn due(&self) -> i64 {
+        super::next_frame(self.ms, FPS as i64)
+    }
 }
 
 /// `reel`, to play.

@@ -1,6 +1,7 @@
 //! What a `screen` meter shows: a little TV. Each `screen` meter is a set of its own, drawn here in the daemon (pictures this
 //! small don't need a process of their own) and handed over like any screen (pms-screen). A channel that holds still sends no
-//! frames at all, so it costs nothing.
+//! frames at all, so it costs nothing, and its set rests until it next has something to draw (`Tv::due`), looking in four times a
+//! second, or at once when the taskbar pokes it.
 //!
 //!   2      the test card
 //!   3      the crab bouncing around, changing color, as a DVD player's logo does when left alone
@@ -44,6 +45,9 @@ use pms_screen::{BUTTONS, Button, Screen, Status};
 pub(crate) const FPS: u32 = 60;
 pub(crate) const BUSY_FPS: u32 = 30;
 const BATTERY_FPS: u32 = 10;
+/// The longest a set rests between looks at what it's told, while it has nothing to draw: what the daemon says (a game, the
+/// console, the power) gets to it this late at most. What the taskbar says pokes it awake at once.
+const REST_MS: u64 = 250;
 /// How long a TV stays awake on battery after it's touched.
 const AWAKE: Duration = Duration::from_secs(30);
 const MIDNIGHT_CHANNEL: u32 = 1295;
@@ -534,8 +538,11 @@ pub struct Tv {
     drawn: Option<(u32, usize, usize)>,
     card: Vec<u8>,
     card_for: Option<(usize, usize, bool)>,
-    /// The console's newest frame shown.
+    /// The console's newest frame shown; and whether the last frame was its, the console being there to show.
     shown: u64,
+    console: bool,
+    /// Whether the last frame had the channel's number over it.
+    number_was_up: bool,
     cast: crate::pimpcast::PimpCast,
     /// Number One, on this set; and whether Smart-o-Matic may land there: it's switched on.
     iss: crate::iss::NumberOne,
@@ -577,6 +584,8 @@ impl Tv {
             card: Vec::new(),
             card_for: None,
             shown: 0,
+            console: false,
+            number_was_up: false,
             cast: Default::default(),
             iss: Default::default(),
             iss_ready: false,
@@ -978,8 +987,10 @@ impl Tv {
             self.next_of_intro();
         }
         let number_up = self.number > 0;
+        self.number_was_up = number_up;
         self.number -= dt;
         let channel = CHANNELS[self.channel];
+        self.console = channel == GAME && game.is_some();
         if self.snow > 0 {
             self.snow -= dt;
             self.snow(&mut c);
@@ -1048,6 +1059,47 @@ impl Tv {
         }
         true
     }
+}
+
+impl Tv {
+    /// How long until it next has something new to draw, in ms, after a frame that had nothing: 0, the next frame; None, not until
+    /// something's done to it (a press, a click, a channel asked for, a new size), or something it's told changes. A frame that did
+    /// have something may have more straight after (the snow's last, the number going), so the frame after one is always drawn.
+    pub fn due(&self) -> Option<i64> {
+        let soonest = |a: Option<i64>, b: Option<i64>| match (a, b) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        if !self.on {
+            if self.collapse > 0 {
+                return Some(0);
+            }
+            // Put away at the end of its stay, and still from then on.
+            return (!self.small).then_some(self.stays.max(0));
+        }
+        if self.snow > 0 {
+            return Some(0);
+        }
+        let mut due = self.in_intro.then_some(self.left.max(0));
+        due = soonest(due, self.moves_at.map(|at| at.saturating_sub(self.now) as i64));
+        due = soonest(due, if self.number > 0 { Some(self.number) } else { self.number_was_up.then_some(0) });
+        let channel = match CHANNELS[self.channel] {
+            2 => None,
+            5 => Some(self.cast.due()),
+            ISS => Some(self.iss.due()),
+            // The console's frames come when they come: looked for every frame.
+            GAME => self.console.then_some(0),
+            // The crab, static and Midnight move all the time.
+            _ => Some(0),
+        };
+        soonest(due, channel)
+    }
+}
+
+/// How long a set waits after a frame, in ms, before the next tick it draws on: none after one that drew (there may be more
+/// straight after), and otherwise until it's due, at most `REST_MS`.
+fn rest_after(drew: bool, tv: &Tv) -> u64 {
+    if drew { 0 } else { tv.due().map_or(REST_MS, |d| (d.max(0) as u64).min(REST_MS)) }
 }
 
 /// What the sets share with what looks after them.
@@ -1279,6 +1331,9 @@ fn run(name: &str, stop: &AtomicBool, shared: &Shared) {
         }
         if changed {
             touched = Instant::now();
+            // What was just done starts now (the snow, the picture collapsing, a new channel's number), not at the last frame, which
+            // for a set that was resting is a while ago.
+            last = touched;
             if let Ok(mut state) = shared.state.lock() {
                 state.insert(name.to_string(), tv.kept());
             }
@@ -1324,7 +1379,7 @@ fn run(name: &str, stop: &AtomicBool, shared: &Shared) {
                 rested = Some((w, h));
             }
             last = Instant::now();
-            std::thread::sleep(Duration::from_millis(250));
+            screen.rest(REST_MS);
             continue;
         }
         if rested.take().is_some() {
@@ -1335,13 +1390,15 @@ fn run(name: &str, stop: &AtomicBool, shared: &Shared) {
         let asleep = shared.resting.load(Ordering::Relaxed) || shared.hidden.load(Ordering::Relaxed) || (battery && touched.elapsed() > AWAKE);
         let Some((w, h)) = screen.wanted().filter(|_| !asleep) else {
             last = Instant::now();
-            std::thread::sleep(Duration::from_millis(250));
+            screen.rest(REST_MS);
             continue;
         };
-        let dt = last.elapsed().as_millis().min(250) as i64;
+        // A rest, and a tick at the slowest rate after it, is the longest between frames that's meant.
+        let dt = last.elapsed().as_millis().min(u128::from(REST_MS) + 100) as i64;
         last = Instant::now();
         px.resize((w * h * 4) as usize, 0);
-        if tv.frame(dt, w as usize, h as usize, &mut px, console.as_deref()) {
+        let drew = tv.frame(dt, w as usize, h as usize, &mut px, console.as_deref());
+        if drew {
             screen.publish(w, h, &px);
         }
         let rate = if battery {
@@ -1351,9 +1408,12 @@ fn run(name: &str, stop: &AtomicBool, shared: &Shared) {
         } else {
             FPS
         };
-        // To the next tick of the clock every set keeps: sets that move then move together, and cost the taskbar a frame between them.
+        // To the tick of the clock every set keeps when it next has something to draw: sets that move then move together, and cost
+        // the taskbar a frame between them. One holding still rests, looking in every so often for what it's told, and a poke from
+        // the taskbar (a click, a press, a channel, a new size) wakes it at once.
+        let wait = rest_after(drew, &tv);
         let now = pms_screen::now_ms();
-        std::thread::sleep(Duration::from_millis(pms_screen::tick(now, rate, 0) - now));
+        screen.rest(pms_screen::tick(now, rate, wait) - now);
     }
 }
 
@@ -1808,6 +1868,83 @@ mod tests {
         assert_eq!(rgb(&px, 1, H / 2 + 10), [0, 0, 192], "the reversed row");
         assert_eq!(rgb(&px, 1, H - 1), [0, 33, 76], "the dark row");
         assert!(!tv.frame(DT, W, H, &mut px, None), "nothing new to send");
+    }
+
+    /// A set left to itself for `ms`, as its thread runs it at 60 a second: resting between frames (`rest_after`), or not at all.
+    /// How many times it woke, and the pictures it sent, each with when.
+    fn left_alone(tv: &mut Tv, ms: u64, resting: bool) -> (usize, Vec<(u64, Vec<u8>)>) {
+        let (mut px, mut sent, mut wakes) = (vec![0; W * H * 4], Vec::new(), 0);
+        let (start, mut now, mut last) = (1_764_000_000_000, 1_764_000_000_000, 1_764_000_000_000);
+        while now < start + ms {
+            tv.set_clock(now);
+            let drew = tv.frame((now - last).min(REST_MS + 100) as i64, W, H, &mut px, None);
+            last = now;
+            wakes += 1;
+            if drew {
+                sent.push((now - start, px.clone()));
+            }
+            now = pms_screen::tick(now, FPS, if resting { rest_after(drew, tv) } else { 0 });
+        }
+        (wakes, sent)
+    }
+
+    /// Whether `rested` showed what `awake` did, each picture no more than a frame later.
+    fn shows_the_same(awake: &[(u64, Vec<u8>)], rested: &[(u64, Vec<u8>)]) {
+        let pictures = |sent: &[(u64, Vec<u8>)]| {
+            let mut kept: Vec<(u64, Vec<u8>)> = Vec::new();
+            for (at, px) in sent {
+                if kept.last().is_none_or(|(_, last)| last != px) {
+                    kept.push((*at, px.clone()));
+                }
+            }
+            kept
+        };
+        let (awake, rested) = (pictures(awake), pictures(rested));
+        assert_eq!(awake.len(), rested.len(), "the same pictures: {:?} against {:?}", awake.iter().map(|p| p.0).collect::<Vec<_>>(), rested.iter().map(|p| p.0).collect::<Vec<_>>());
+        for ((a, pa), (r, pr)) in awake.iter().zip(&rested) {
+            assert!(pa == pr && *r >= *a && r - a <= 17, "at {a} ms awake, {r} ms rested");
+        }
+    }
+
+    #[test]
+    fn a_set_that_holds_still_rests_and_still_shows_each_change_in_time() {
+        // Tuned to the test card: snow, then the bars with the number, then without, then nothing for as long as it's left.
+        let tuned = || {
+            let mut tv = on(2, false);
+            tv.tuned();
+            tv
+        };
+        let (woke, awake) = left_alone(&mut tuned(), 10_000, false);
+        let (rested_woke, rested) = left_alone(&mut tuned(), 10_000, true);
+        shows_the_same(&awake, &rested);
+        assert!(woke >= 590 && rested_woke < 60, "{woke} wakes awake, {rested_woke} resting");
+        // Switched off: the picture collapses, goes dark, and a while later is put away.
+        let off = || {
+            let mut tv = on(2, false);
+            tv.press(Button::TvPower);
+            tv
+        };
+        let (_, awake) = left_alone(&mut off(), 10_000, false);
+        let (rested_woke, rested) = left_alone(&mut off(), 10_000, true);
+        shows_the_same(&awake, &rested);
+        // Every frame of the collapse, a fifth of a second; then four a second.
+        assert!(rested_woke < 70, "{rested_woke}");
+    }
+
+    #[test]
+    fn what_moves_wakes_as_often_as_it_moves() {
+        // The crab: every frame.
+        let (woke, _) = left_alone(&mut on(3, false), 2_000, true);
+        assert!(woke >= 118, "{woke}");
+        // The PimpCast's forecast moves every step, fifteen times a second: past its boot, it rests in between.
+        let mut cast = on(5, false);
+        left_alone(&mut cast, 3_500, true);
+        let (woke, sent) = left_alone(&mut cast, 2_000, true);
+        assert!((25..=40).contains(&sent.len()) && woke <= 2 * sent.len() + 2, "{} frames, {woke} wakes", sent.len());
+        // Smart-o-Matic moves on when it's seen enough, resting or not.
+        let mut wanders = Tv::new(3, Kept { channel: 2, shuffle: true, on: true }, false);
+        left_alone(&mut wanders, 3_100, true);
+        assert_ne!(channel(&wanders), 2, "the test card is worth two seconds, and half as much again at most");
     }
 
     #[test]
