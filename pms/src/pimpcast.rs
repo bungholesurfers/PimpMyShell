@@ -1,7 +1,10 @@
 //! Channel 5, the PimpCast: a local-weather channel of the sort that ran on cable boxes, in a space this small only by
 //! impression. It boots first, a logo tumbling on a gray screen over a band of the box's details, as the real thing did (at
-//! the same rates, on the same three axes), and then shows the forecast, which is always the same. 42 seconds in, the PC
-//! inside the box crashes and boots again, POST, FreeBSD and all, and the set rolls the picture back in.
+//! the same rates, on the same three axes), and then shows the forecast, which is always the same. 42 seconds into a run of it,
+//! the PC inside the box may crash and boot again, POST, FreeBSD and all, and the set rolls the picture back in. It's one box
+//! for every set, crashing now and then rather than every time: the first is due at once, so it's seen the first time anybody
+//! stays for it, and each one after waits a little longer than the one before, a minute more each time up to 5.9 (five nines,
+//! if you squint).
 //!
 //! Drawn at 64 by 48, whatever size the screen is, and scaled up: its letters are three pixels wide. The crash is drawn at
 //! the screen's own size, as its console's lines are far finer than that.
@@ -181,8 +184,33 @@ fn forecast(c: &mut Canvas, ms: i64) {
 // wrong as a framebuffer does, a PC's POST, FreeBSD booting, the program's blue screen, and the picture rolling back in as
 // the set finds the signal again.
 
-/// How long the loop runs before it crashes, from the boot.
+/// How long the loop runs before it may crash, from the boot.
 const CRASH: i64 = 42_000;
+/// After each crash, how long till the box may crash again, in ms: longer each time, then this long for good.
+const QUIET: [i64; 6] = [60_000, 120_000, 180_000, 240_000, 300_000, 354_000];
+
+/// When the box may crash next, and how many times it has: one box under every set.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Crashes {
+    next: i64,
+    n: usize,
+}
+
+impl Crashes {
+    const FIRST: Crashes = Crashes { next: i64::MIN, n: 0 };
+
+    /// Whether it crashes now, at `now` ms: if it's due, it does, and the next one's put off.
+    fn now(&mut self, now: i64) -> bool {
+        if now < self.next {
+            return false;
+        }
+        self.next = now + (LOOP - CRASH) + QUIET[self.n.min(QUIET.len() - 1)];
+        self.n += 1;
+        true
+    }
+}
+
+static CRASHES: std::sync::Mutex<Crashes> = std::sync::Mutex::new(Crashes::FIRST);
 const GLITCH: i64 = 3000;
 const DARK: i64 = 1000;
 const POST: i64 = 3600;
@@ -587,9 +615,16 @@ fn crash_state(phase: Phase, h: usize) -> u64 {
     }
 }
 
-/// The channel: how long it's been on.
+/// The channel: how long it's been on, when this run of the loop began, and when it crashed, if it's crashing, with the
+/// forecast as it froze.
 pub struct PimpCast {
     on: i64,
+    begun: i64,
+    crash: Option<(i64, i64)>,
+    /// A box of its own, on a clock of its own that tuning in doesn't reset, rather than the one every set shares on the wall
+    /// clock: for trying it.
+    alone: Option<Crashes>,
+    clock: i64,
     drawn: i64,
     /// What the crash last drew, and at what size.
     crashed: Option<(u64, usize, usize)>,
@@ -599,20 +634,48 @@ pub struct PimpCast {
 
 impl PimpCast {
     pub fn new() -> PimpCast {
-        PimpCast { on: 0, drawn: -STEP, crashed: None, shape: logo(), small: vec![255; W * H * 4] }
+        PimpCast { on: 0, begun: 0, crash: None, alone: None, clock: 0, drawn: -STEP, crashed: None, shape: logo(), small: vec![255; W * H * 4] }
     }
 
-    /// Tuned in: it boots again.
+    /// Tuned in: it boots again. When the box crashes next isn't this set's to say.
     pub fn restart(&mut self) {
         self.on = 0;
+        self.begun = 0;
+        self.crash = None;
         self.drawn = -STEP;
         self.crashed = None;
+    }
+
+    /// Where it is now: in the boot or the forecast, so long into this run of the loop, or so long into a crash, as `phase` has it.
+    fn now(&mut self) -> Phase {
+        if let Some((at, _)) = self.crash {
+            if self.on - at < LOOP - CRASH {
+                return phase(CRASH + self.on - at);
+            }
+            // Rolled back in: the loop starts again.
+            self.begun = at + (LOOP - CRASH);
+            self.crash = None;
+        }
+        let t = self.on - self.begun;
+        if t >= CRASH {
+            let wall = if self.alone.is_some() { self.clock } else { pms_screen::now_ms() as i64 };
+            let crashes = match &mut self.alone {
+                Some(c) => c.now(wall),
+                None => CRASHES.lock().is_ok_and(|mut c| c.now(wall)),
+            };
+            if crashes {
+                self.crash = Some((self.on, t - BOOT));
+                return Phase::Glitch(0);
+            }
+        }
+        if t < BOOT { Phase::Boot(t) } else { Phase::Forecast(t - BOOT) }
     }
 
     /// Draws the next frame, if it's time for one.
     pub fn frame(&mut self, dt: i64, out: &mut Canvas) -> bool {
         self.on += dt;
-        let now = phase(self.on);
+        self.clock += dt;
+        let now = self.now();
         if let Phase::Boot(_) | Phase::Forecast(_) = now {
             self.crashed = None;
         } else {
@@ -632,7 +695,7 @@ impl PimpCast {
                 forecast(&mut c, ms);
             }
             Phase::Glitch(ms) => {
-                forecast(&mut c, CRASH - BOOT);
+                forecast(&mut c, self.crash.map_or(CRASH - BOOT, |(_, froze)| froze));
                 glitch(&self.small, out, ms);
                 return true;
             }
@@ -684,8 +747,13 @@ mod tests {
         [px[i + 2], px[i + 1], px[i]]
     }
 
+    /// A cast with a box of its own, on its own clock, as the shared one would be at the start.
+    fn alone() -> PimpCast {
+        PimpCast { alone: Some(Crashes::FIRST), ..PimpCast::new() }
+    }
+
     fn run(ms: i64) -> Vec<u8> {
-        let (mut cast, mut px) = (PimpCast::new(), vec![0; W * H * 4]);
+        let (mut cast, mut px) = (alone(), vec![0; W * H * 4]);
         let mut gone = 0;
         while gone < ms {
             cast.frame(33, &mut Canvas { w: W, h: H, px: &mut px });
@@ -733,7 +801,7 @@ mod tests {
 
     /// The screen at each of `times`, watched from tuning in a frame at a time, as a set would.
     fn watch(times: &[i64]) -> Vec<Vec<u8>> {
-        let (mut cast, mut px, mut shots) = (PimpCast::new(), vec![0; W * H * 4], vec![]);
+        let (mut cast, mut px, mut shots) = (alone(), vec![0; W * H * 4], vec![]);
         for &t in times {
             while cast.on + 16 <= t {
                 cast.frame(16, &mut Canvas { w: W, h: H, px: &mut px });
@@ -790,19 +858,62 @@ mod tests {
 
     #[test]
     fn it_draws_what_moves_and_not_what_holds() {
-        let (mut cast, mut px) = (PimpCast::new(), vec![0; W * H * 4]);
+        let (mut cast, mut px) = (alone(), vec![0; W * H * 4]);
         let mut frame = |cast: &mut PimpCast, dt| cast.frame(dt, &mut Canvas { w: W, h: H, px: &mut px });
-        cast.on = LOOP - ROLL;
+        while cast.on + 16 < CRASH + GLITCH + 100 {
+            frame(&mut cast, 16);
+        }
+        assert!(frame(&mut cast, 16));
+        assert!(!frame(&mut cast, 16), "black is black");
+        while cast.on + 16 < LOOP - ROLL {
+            frame(&mut cast, 16);
+        }
         for _ in 0..ROLL / 16 {
             assert!(frame(&mut cast, 16), "it rolls every frame");
         }
-        cast.on = CRASH + GLITCH + 100;
-        assert!(frame(&mut cast, 16));
-        assert!(!frame(&mut cast, 16), "black is black");
         // Tuned in mid-crash: it boots.
         cast.restart();
         assert!(frame(&mut cast, 16));
         assert_eq!(at(&px, 1, 1), GRAY);
+    }
+
+    /// When, in ms on the box's clock, a set began to show each crash: watching the channel for `watch` ms at a time from each of
+    /// `visits` (tuning in afresh each time), and somewhere else in between.
+    fn crashes(visits: &[i64], watch: i64) -> Vec<i64> {
+        let (mut cast, mut px, mut out) = (alone(), vec![0; W * H * 4], vec![]);
+        for &visit in visits {
+            cast.clock = visit;
+            cast.restart();
+            while cast.on < watch {
+                let before = cast.crash;
+                cast.frame(50, &mut Canvas { w: W, h: H, px: &mut px });
+                if before.is_none() && cast.crash.is_some() {
+                    out.push(cast.clock);
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn the_box_crashes_less_and_less_often_down_to_every_five_point_nine_minutes() {
+        let crashed = crashes(&[0], 60 * 60_000);
+        assert_eq!(crashed[0], CRASH, "the first, 42 s in");
+        let gaps: Vec<i64> = crashed.windows(2).map(|w| w[1] - w[0] - (LOOP - CRASH)).collect();
+        for (gap, quiet) in gaps.iter().zip(QUIET.iter().chain(std::iter::repeat(&QUIET[5]))) {
+            assert!(*gap >= *quiet && *gap < quiet + 100, "{gap} after {quiet}");
+        }
+        assert_eq!(crashed.len(), 13, "an hour of it: six getting further apart, then one every 6 min or so");
+    }
+
+    #[test]
+    fn a_visit_sees_a_crash_only_when_one_is_due_and_the_first_visit_does() {
+        // Back on the channel every three and a half minutes for 70 s, as Smart-o-Matic has it, for two hours.
+        let visits: Vec<i64> = (0..35).map(|n| n * 210_000).collect();
+        let crashed = crashes(&visits, 70_000);
+        assert_eq!(crashed[0], CRASH, "the first visit");
+        assert!(crashed.len() > 10 && crashed.len() < visits.len() * 2 / 3, "not every visit: {crashed:?}");
+        assert!(crashed.windows(2).all(|w| w[1] - w[0] >= QUIET[0]));
     }
 
     #[test]
