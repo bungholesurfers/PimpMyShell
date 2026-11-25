@@ -13,22 +13,22 @@ use super::solid::{Cam, Ctx, Frame, Mat, Mesh, Rgb, Side, V3, add, all, at, clam
 
 pub(crate) const FPS: usize = 15;
 
-const PEE: Rgb = [246, 210, 46];
-const PEE_DARK: Rgb = [196, 150, 18];
+pub(super) const PEE: Rgb = [246, 210, 46];
+pub(super) const PEE_DARK: Rgb = [196, 150, 18];
 const EMPTY: Rgb = [232, 232, 238];
-const SIDE: Rgb = [30, 143, 214];
-const RED: Rgb = [200, 32, 42];
-const INK: Rgb = [0, 0, 0];
-const NAVY: Rgb = [28, 34, 82];
-const WHITE: Rgb = [255, 255, 255];
+pub(super) const SIDE: Rgb = [30, 143, 214];
+pub(super) const RED: Rgb = [200, 32, 42];
+pub(super) const INK: Rgb = [0, 0, 0];
+pub(super) const NAVY: Rgb = [28, 34, 82];
+pub(super) const WHITE: Rgb = [255, 255, 255];
 const SPACE_BG: Rgb = [4, 6, 16];
-const SUIT: Rgb = [232, 232, 238];
-const BOOT: Rgb = [110, 110, 122];
+pub(super) const SUIT: Rgb = [232, 232, 238];
+pub(super) const BOOT: Rgb = [110, 110, 122];
 const PACK: Rgb = [170, 172, 186];
-const GOLD: Rgb = [214, 152, 36];
+pub(super) const GOLD: Rgb = [214, 152, 36];
 const GLINT: Rgb = [255, 240, 200];
 const SHADES: Rgb = [14, 14, 18];
-const CABINET: Rgb = [86, 94, 130];
+pub(super) const CABINET: Rgb = [86, 94, 130];
 const TEAL: Rgb = [38, 128, 124];
 const DROP: Rgb = [236, 200, 60];
 const CEILING: Rgb = [22, 66, 74];
@@ -40,7 +40,7 @@ const EARTH_LAND: Rgb = [70, 140, 70];
 const CLOUD: Rgb = [236, 240, 246];
 const AIR: Rgb = [120, 170, 240];
 /// Powder blue, as an 80s bathroom's: a white toilet would vanish behind his suit. And a black seat.
-const SEAT: Rgb = [26, 26, 30];
+pub(super) const SEAT: Rgb = [26, 26, 30];
 const BLUE_PORCELAIN: Rgb = [140, 196, 236];
 
 const TAG: &str = "I WANT MY PTV";
@@ -113,26 +113,26 @@ impl Kind {
 }
 
 /// The screen: how many times the mock's size it is, its size, the size drawn (twice), and how many pixels a dot of the letters is.
-struct Sc {
-    s: f32,
-    w: usize,
-    h: usize,
-    rw: usize,
-    rh: usize,
-    dot: i64,
+pub(super) struct Sc {
+    pub s: f32,
+    pub w: usize,
+    pub h: usize,
+    pub rw: usize,
+    pub rh: usize,
+    pub dot: i64,
 }
 
 impl Sc {
-    fn new(w: usize, h: usize) -> Sc {
+    pub(super) fn new(w: usize, h: usize) -> Sc {
         let s = (w as f32 / 64.0).min(h as f32 / 48.0).max(0.05);
         Sc { s, w, h, rw: w * 2, rh: h * 2, dot: ((s + 1e-4).floor() as i64).max(1) }
     }
 
-    fn cam(&self, eye: V3, target: V3, fov: f32) -> Cam {
+    pub(super) fn cam(&self, eye: V3, target: V3, fov: f32) -> Cam {
         Cam::new(eye, target, fov, self.rw, self.rh)
     }
 
-    fn frame(&self, bg: impl Fn(usize, usize) -> Rgb) -> Frame {
+    pub(super) fn frame(&self, bg: impl Fn(usize, usize) -> Rgb) -> Frame {
         Frame::new(self.rw, self.rh, bg)
     }
 }
@@ -179,7 +179,7 @@ fn p_mesh(front: Mat, back: Mat, side: Mat) -> Mesh {
 /// Filling up as it's told (`Ctx::fill`).
 static P_MESH: LazyLock<Mesh> = LazyLock::new(|| p_mesh(textured(p_front).unlit(), color(PEE), color(SIDE)));
 /// Full.
-static P_FULL: LazyLock<Mesh> = LazyLock::new(|| p_mesh(color(PEE).unlit(), color(PEE), color(SIDE)));
+pub(super) static P_FULL: LazyLock<Mesh> = LazyLock::new(|| p_mesh(color(PEE).unlit(), color(PEE), color(SIDE)));
 
 /// The tv's three strokes, as points along them.
 static TV_POINTS: LazyLock<Vec<Vec<V3>>> = LazyLock::new(|| {
@@ -208,18 +208,18 @@ static TV_POINTS: LazyLock<Vec<Vec<V3>>> = LazyLock::new(|| {
 
 /// How the tv's written: its color, its outline (if it has one), how fat, and how much it wobbles.
 #[derive(Clone, Copy)]
-struct Pen {
-    col: Rgb,
-    ink: Option<Rgb>,
-    fat: f32,
-    wobble: f32,
+pub(super) struct Pen {
+    pub col: Rgb,
+    pub ink: Option<Rgb>,
+    pub fat: f32,
+    pub wobble: f32,
 }
 
-const SIGNED: Pen = Pen { col: RED, ink: Some(INK), fat: 1.0, wobble: 0.0 };
+pub(super) const SIGNED: Pen = Pen { col: RED, ink: Some(INK), fat: 1.0, wobble: 0.0 };
 
 /// The tv, written on as far as `frac` of the way: each stroke in turn, its outline under it.
 #[allow(clippy::too_many_arguments)]
-fn scrawl(fr: &mut Frame, cam: &Cam, sc: &Sc, c: &Ctx, frac: f32, scale: V3, to: V3, pen: Pen) {
+pub(super) fn scrawl(fr: &mut Frame, cam: &Cam, sc: &Sc, c: &Ctx, frac: f32, scale: V3, to: V3, pen: Pen) {
     let total: usize = TV_POINTS.iter().map(Vec::len).sum();
     let mut left = (total as f32 * frac) as i64;
     let mut shown: Vec<&[V3]> = Vec::new();
@@ -246,12 +246,12 @@ fn scrawl(fr: &mut Frame, cam: &Cam, sc: &Sc, c: &Ctx, frac: f32, scale: V3, to:
 }
 
 /// The P as it comes to rest, seen straight on.
-fn rest_cam(sc: &Sc) -> Cam {
+pub(super) fn rest_cam(sc: &Sc) -> Cam {
     sc.cam([0.0, 0.0, -2.05], [0.0, -0.02, 0.0], 45.0)
 }
 
 /// A drop of pee from the P's foot, `d` seconds after it left.
-fn drop_from_foot(fr: &mut Frame, cam: &Cam, sc: &Sc, d: f32, scale: V3, to: V3) {
+pub(super) fn drop_from_foot(fr: &mut Frame, cam: &Cam, sc: &Sc, d: f32, scale: V3, to: V3) {
     let [x, y, _] = cam.screen(add([lx(225.0) * scale[0], ly(640.0) * scale[1], -0.11], to));
     let (s, y) = (sc.s, y + 6.0 * sc.s + 140.0 * sc.s * d * d);
     fr.disc(x, y - 3.0 * s, 2.2 * s, INK);
@@ -261,7 +261,7 @@ fn drop_from_foot(fr: &mut Frame, cam: &Cam, sc: &Sc, d: f32, scale: V3, to: V3)
 }
 
 // --- Backgrounds ------------------------------------------------------------------------------------------------------------------
-fn sunburst(sc: &Sc, c1: Rgb, c2: Rgb, spin: f32, rays: f32) -> impl Fn(usize, usize) -> Rgb {
+pub(super) fn sunburst(sc: &Sc, c1: Rgb, c2: Rgb, spin: f32, rays: f32) -> impl Fn(usize, usize) -> Rgb {
     let (cx, cy) = (sc.rw as f32 / 2.0, sc.rh as f32 / 2.0);
     move |x, y| {
         let a = (y as f32 - cy).atan2(x as f32 - cx) + spin;
@@ -269,11 +269,11 @@ fn sunburst(sc: &Sc, c1: Rgb, c2: Rgb, spin: f32, rays: f32) -> impl Fn(usize, u
     }
 }
 
-fn solid(c: Rgb) -> impl Fn(usize, usize) -> Rgb {
+pub(super) fn solid(c: Rgb) -> impl Fn(usize, usize) -> Rgb {
     move |_, _| c
 }
 
-fn gradient(sc: &Sc, top: Rgb, bottom: Rgb) -> impl Fn(usize, usize) -> Rgb {
+pub(super) fn gradient(sc: &Sc, top: Rgb, bottom: Rgb) -> impl Fn(usize, usize) -> Rgb {
     let rows: Vec<Rgb> = (0..sc.rh).map(|y| mix(top, bottom, y as f32 / (sc.rh.max(2) - 1) as f32)).collect();
     move |_, y| rows[y]
 }
@@ -304,7 +304,7 @@ fn synthwave(sc: &Sc, t: f32) -> impl Fn(usize, usize) -> Rgb {
 }
 
 /// Space: stars fixed in their directions, and Earth (which way, and how big) lit from one side, with its air at the rim.
-fn sky<'a>(cam: &'a Cam, earth: Option<V3>, erad: f32) -> impl Fn(usize, usize) -> Rgb + 'a {
+pub(super) fn sky<'a>(cam: &'a Cam, earth: Option<V3>, erad: f32) -> impl Fn(usize, usize) -> Rgb + 'a {
     let cosr = erad.cos();
     let sun = norm([0.7, 0.5, -0.5]);
     move |x, y| {
@@ -359,25 +359,25 @@ fn bowl(sc: &Sc, spin: f32, calm: f32) -> impl Fn(usize, usize) -> Rgb {
 
 // --- Letters, the bug -------------------------------------------------------------------------------------------------------------
 /// What's shown: the picture, halved, at the screen's size.
-struct Rows {
-    px: Vec<Rgb>,
-    w: i64,
-    h: i64,
+pub(super) struct Rows {
+    pub px: Vec<Rgb>,
+    pub w: i64,
+    pub h: i64,
 }
 
 impl Rows {
-    fn set(&mut self, x: i64, y: i64, c: Rgb) {
+    pub(super) fn set(&mut self, x: i64, y: i64, c: Rgb) {
         if x >= 0 && y >= 0 && x < self.w && y < self.h {
             self.px[(y * self.w + x) as usize] = c;
         }
     }
 
-    fn get(&self, x: i64, y: i64) -> Rgb {
+    pub(super) fn get(&self, x: i64, y: i64) -> Rgb {
         self.px[(y.clamp(0, self.h - 1) * self.w + x.clamp(0, self.w - 1)) as usize]
     }
 
     /// `text`, `d` pixels a dot, with an edge round it, across the middle unless `x` says where.
-    fn text(&mut self, text: &str, y: i64, col: Rgb, d: i64, x: Option<i64>, ink: Option<Rgb>) {
+    pub(super) fn text(&mut self, text: &str, y: i64, col: Rgb, d: i64, x: Option<i64>, ink: Option<Rgb>) {
         let x = x.unwrap_or((self.w - (text.chars().count() as i64 * 4 - 1) * d) / 2);
         let put = |rows: &mut Rows, ox: i64, oy: i64, c: Rgb| {
             for (i, ch) in text.chars().enumerate() {
@@ -404,7 +404,7 @@ impl Rows {
     }
 
     /// PTV's bug, in the bottom left: white, seen through, with a shadow.
-    fn bug(&mut self, d: i64) {
+    pub(super) fn bug(&mut self, d: i64) {
         let (ox, oy) = (2 * d, self.h - 8 * d);
         let cells: Vec<(i64, i64)> = BUG.iter().enumerate().flat_map(|(y, r)| r.bytes().enumerate().filter(|(_, b)| *b == b'X').map(move |(x, _)| (x as i64, y as i64))).collect();
         for (x, y) in &cells {
@@ -432,7 +432,7 @@ impl Rows {
     }
 }
 
-fn halved(fr: &Frame, sc: &Sc) -> Rows {
+pub(super) fn halved(fr: &Frame, sc: &Sc) -> Rows {
     Rows { px: fr.halved(sc.w, sc.h), w: sc.w as i64, h: sc.h as i64 }
 }
 
@@ -693,7 +693,7 @@ fn drops(_: &Ctx, _: [i32; 2], _u: f32, _v: f32, o: V3) -> Rgb {
 }
 
 /// A skin, the background that clashes with it, and its sides' color.
-const SKINS: [(super::solid::Tex, Rgb, Rgb); 7] = [
+pub(super) const SKINS: [(super::solid::Tex, Rgb, Rgb); 7] = [
     (zebra, [255, 60, 160], [60, 60, 60]),
     (leopard, [40, 170, 90], [150, 80, 20]),
     (checks, [255, 230, 40], [120, 30, 170]),
@@ -870,7 +870,7 @@ fn stencil(sc: &Sc, f: usize) -> Rows {
 
 // --- The homages: the cast, the sets ----------------------------------------------------------------------------------------------
 /// A little P, for the TVs once they've turned to PTV.
-const P_SMALL: [&str; 7] = ["XXXX.", "XX.XX", "XX.XX", "XXXX.", "XX...", "XX...", "XX..."];
+pub(super) const P_SMALL: [&str; 7] = ["XXXX.", "XX.XX", "XX.XX", "XXXX.", "XX...", "XX...", "XX..."];
 
 /// A TV's screen, at `param` (its column and row in the wall): static, until the wave of PTV gets to its column.
 fn tv_screen(c: &Ctx, param: [i32; 2], u: f32, v: f32, _o: V3) -> Rgb {
@@ -891,7 +891,7 @@ fn tv_screen(c: &Ctx, param: [i32; 2], u: f32, v: f32, _o: V3) -> Rgb {
     [g, g, g.saturating_add(12)]
 }
 
-fn screen_mat(col: i32, row: i32) -> Mat {
+pub(super) fn screen_mat(col: i32, row: i32) -> Mat {
     textured(tv_screen).unlit().with([col, row])
 }
 
@@ -899,7 +899,7 @@ fn wallpaper(_: &Ctx, _: [i32; 2], _u: f32, _v: f32, o: V3) -> Rgb {
     droplets(o[2], o[1], 0.42)
 }
 
-fn checker(_: &Ctx, _: [i32; 2], _u: f32, _v: f32, o: V3) -> Rgb {
+pub(super) fn checker(_: &Ctx, _: [i32; 2], _u: f32, _v: f32, o: V3) -> Rgb {
     if ((o[0] / 0.45).floor() as i64 + (o[2] / 0.45).floor() as i64) % 2 != 0 { CHECK_DARK } else { CHECK_LIGHT }
 }
 
@@ -935,7 +935,7 @@ fn solar_panel(_: &Ctx, _: [i32; 2], u: f32, v: f32, _o: V3) -> Rgb {
 }
 
 /// The station: its truss, eight arrays, its modules and radiators.
-static STATION: LazyLock<Mesh> = LazyLock::new(|| {
+pub(super) static STATION: LazyLock<Mesh> = LazyLock::new(|| {
     let mut iss = cube([-3.3, -0.09, -0.09], [3.3, 0.09, 0.09], all(color([180, 182, 190])), false);
     for x in [-3.0f32, -2.4, 2.4, 3.0] {
         for (y0, y1) in [(0.15, 2.2), (-2.2, -0.15)] {
@@ -968,7 +968,7 @@ fn chest(_: &Ctx, _: [i32; 2], u: f32, v: f32, _o: V3) -> Rgb {
     SUIT
 }
 
-fn tank_face(c: &Ctx, _: [i32; 2], u: f32, v: f32, _o: V3) -> Rgb {
+pub(super) fn tank_face(c: &Ctx, _: [i32; 2], u: f32, v: f32, _o: V3) -> Rgb {
     if 0.34 < u && u < 0.66 && 0.14 < v && v < 0.86 {
         return if v < 0.14 + 0.72 * c.tank { PEE } else { [206, 210, 220] };
     }
@@ -989,10 +989,10 @@ fn paper_tex(_: &Ctx, _: [i32; 2], u: f32, v: f32, _o: V3) -> Rgb {
     [236, 232, 220]
 }
 
-static TANK: LazyLock<Mesh> = LazyLock::new(|| cube([-0.22, -0.17, -0.12], [0.22, 0.17, 0.12], one(Side::Front, textured(tank_face), color([236, 236, 240])), false));
+pub(super) static TANK: LazyLock<Mesh> = LazyLock::new(|| cube([-0.22, -0.17, -0.12], [0.22, 0.17, 0.12], one(Side::Front, textured(tank_face), color([236, 236, 240])), false));
 static PAPER: LazyLock<Mesh> = LazyLock::new(|| cube([-0.3, -0.24, -0.012], [0.3, 0.24, 0.012], all(textured(paper_tex)), false));
 
-fn seat_top(_: &Ctx, _: [i32; 2], _u: f32, _v: f32, o: V3) -> Rgb {
+pub(super) fn seat_top(_: &Ctx, _: [i32; 2], _u: f32, _v: f32, o: V3) -> Rgb {
     if (o[0] / 0.16).powi(2) + ((o[2] + 0.1) / 0.21).powi(2) < 1.0 { PEE } else { SEAT }
 }
 
@@ -1010,7 +1010,7 @@ static TOILET: LazyLock<Mesh> = LazyLock::new(|| {
 
 /// What's in his hands.
 #[derive(Clone, Copy, PartialEq)]
-enum Prop {
+pub(super) enum Prop {
     None,
     Tank,
     Paper,
@@ -1020,19 +1020,19 @@ enum Prop {
 /// not, his sway and lean, his shades (how far above his eyes, or none), turned head over heels or sideways, and his legs (hip
 /// and knee), if they're not what walking or standing makes them.
 #[derive(Clone, Copy)]
-struct Pose {
-    yaw: f32,
-    walk: Option<f32>,
-    look: f32,
-    nod: f32,
-    arms: [(f32, f32); 2],
-    prop: Prop,
-    sit: bool,
-    sway: f32,
-    lean: f32,
-    shades: Option<f32>,
-    spin: (f32, f32),
-    legs: Option<[(f32, f32); 2]>,
+pub(super) struct Pose {
+    pub yaw: f32,
+    pub walk: Option<f32>,
+    pub look: f32,
+    pub nod: f32,
+    pub arms: [(f32, f32); 2],
+    pub prop: Prop,
+    pub sit: bool,
+    pub sway: f32,
+    pub lean: f32,
+    pub shades: Option<f32>,
+    pub spin: (f32, f32),
+    pub legs: Option<[(f32, f32); 2]>,
 }
 
 impl Default for Pose {
@@ -1070,13 +1070,13 @@ fn leg(hip: f32, knee: f32, side: f32) -> Mesh {
 }
 
 /// Where what he holds is, his arms `a` forward.
-fn held(a: f32) -> V3 {
+pub(super) fn held(a: f32) -> V3 {
     let d = 0.56;
     [0.0, 1.26 - a.cos() * d, -a.sin() * d - 0.04]
 }
 
 /// Low-poly, as everybody was in 1985: boxes, a gold visor, knees. Standing at `pos`, facing -z at yaw 0.
-fn astronaut(pos: V3, p: &Pose) -> Mesh {
+pub(super) fn astronaut(pos: V3, p: &Pose) -> Mesh {
     let mut upper = cube([-0.25, 0.72, -0.17], [0.25, 1.32, 0.17], one(Side::Front, textured(chest), color(SUIT)), false);
     upper.extend(cube([-0.22, 0.8, 0.17], [0.22, 1.28, 0.38], all(color(PACK)), false));
     upper.extend(cube([-0.17, 1.3, -0.17], [0.17, 1.36, 0.17], all(color(BOOT)), false));
@@ -1119,7 +1119,7 @@ fn homage_ctx(f: usize, wave: f32, tank: f32) -> Ctx {
     Ctx { t: f as f32 / FPS as f32, f: f as i64, wave, tank, ..Ctx::default() }
 }
 
-fn with(mut a: Mesh, b: Mesh) -> Mesh {
+pub(super) fn with(mut a: Mesh, b: Mesh) -> Mesh {
     a.extend(b);
     a
 }

@@ -33,9 +33,12 @@
 
 mod ambient;
 pub mod bumps;
+mod crib;
 pub mod look;
 pub mod plan;
+mod reel;
 mod solid;
+mod throne;
 pub mod tlcp;
 
 use std::sync::Mutex;
@@ -596,8 +599,8 @@ pub(crate) type Play = fn(&Now) -> Box<dyn Bump>;
 pub(crate) const SHOWS: [Show; 4] = [
     Show { name: "news", title: crate::lang::ptv::SHOW_NEWS, play: None },
     Show { name: "metal", title: crate::lang::ptv::SHOW_METAL, play: None },
-    Show { name: "throne", title: crate::lang::ptv::SHOW_THRONE, play: None },
-    Show { name: "crib", title: crate::lang::ptv::SHOW_CRIB, play: None },
+    Show { name: "throne", title: crate::lang::ptv::SHOW_THRONE, play: Some(throne::throne) },
+    Show { name: "crib", title: crate::lang::ptv::SHOW_CRIB, play: Some(crib::crib) },
 ];
 
 /// The show called `name`, as it'd start now: None if there's none, or it isn't made yet.
