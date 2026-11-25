@@ -199,10 +199,155 @@ pub fn request(conn: &mut File, line: &str) -> Result<String, String> {
     read_frame(conn).map_err(|e| e.to_string())?.ok_or_else(|| "TAP hung up".to_string())
 }
 
-/// One request on a fresh connection, so long-running clients never hog the single-instance pipe.
+/// How long `send` waits for the TAP's answer. Its jobs on the taskbar's thread give up after 5 s (pms-tap's `UI_WAIT`), and a
+/// command takes one or two, so an answer later than this is a TAP that's stuck: the daemon, whose loop also answers the tray's
+/// Exit and the stop event, mustn't wait on it for good.
+const ANSWER_WITHIN: Duration = Duration::from_secs(12);
+
+/// One request on a fresh connection, so long-running clients never hog the single-instance pipe, with ANSWER_WITHIN for the
+/// answer.
 pub fn send(line: &str) -> Result<String, String> {
     let mut conn = connect(Duration::from_secs(1)).map_err(|e| e.to_string())?;
-    request(&mut conn, line)
+    let watch = deadline::arm(ANSWER_WITHIN);
+    let answer = request(&mut conn, line);
+    if watch.done() {
+        return Err(format!("the TAP didn't answer within {} s", ANSWER_WITHIN.as_secs()));
+    }
+    answer
+}
+
+/// Deadlines for a pipe's reads and writes, which are synchronous: one thread watches them all, and cancels the I/O of a thread
+/// whose deadline has passed (`CancelSynchronousIo`). It does again on every look until that thread's done, as a read can come
+/// between two (`read_frame` reads twice). A thread waits for nothing else while it's armed, so nothing else is cancelled.
+mod deadline {
+    use std::sync::{Condvar, Mutex, Once, PoisonError};
+    use std::time::{Duration, Instant};
+
+    use windows::Win32::Foundation::{CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE};
+    use windows::Win32::System::IO::CancelSynchronousIo;
+    use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentThread};
+
+    /// How often a passed deadline's thread is cancelled again, while it's still armed.
+    const AGAIN: Duration = Duration::from_millis(100);
+
+    struct Entry {
+        id: u64,
+        /// The thread's own handle (`ThreadHandle`), as a number: a HANDLE isn't Send.
+        thread: usize,
+        at: Instant,
+        passed: bool,
+    }
+
+    static ARMED: Mutex<(u64, Vec<Entry>)> = Mutex::new((0, Vec::new()));
+    static WAKE: Condvar = Condvar::new();
+    static WATCHER: Once = Once::new();
+
+    /// A real handle to this thread, for the watcher to cancel its I/O with (GetCurrentThread's is only "this thread"), made once
+    /// a thread and closed when it ends.
+    struct ThreadHandle(usize);
+
+    impl Drop for ThreadHandle {
+        fn drop(&mut self) {
+            if self.0 != 0 {
+                let _ = unsafe { CloseHandle(HANDLE(self.0 as *mut _)) };
+            }
+        }
+    }
+
+    thread_local! {
+        static ME: ThreadHandle = {
+            let mut handle = HANDLE::default();
+            let made = unsafe { DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &mut handle, 0, false, DUPLICATE_SAME_ACCESS) };
+            ThreadHandle(if made.is_ok() { handle.0 as usize } else { 0 })
+        };
+    }
+
+    /// Armed until `done`, or until it's dropped.
+    pub struct Armed(Option<u64>);
+
+    impl Armed {
+        /// Disarms it: whether the deadline passed (and so the I/O was cancelled).
+        pub fn done(mut self) -> bool {
+            self.disarm()
+        }
+
+        fn disarm(&mut self) -> bool {
+            let Some(id) = self.0.take() else { return false };
+            let mut armed = ARMED.lock().unwrap_or_else(PoisonError::into_inner);
+            let Some(i) = armed.1.iter().position(|e| e.id == id) else { return false };
+            armed.1.swap_remove(i).passed
+        }
+    }
+
+    impl Drop for Armed {
+        fn drop(&mut self) {
+            self.disarm();
+        }
+    }
+
+    /// From now until `done`, this thread's pipe I/O is cancelled once `within` has passed. Without a handle to the thread, there's
+    /// no deadline: as it was.
+    pub fn arm(within: Duration) -> Armed {
+        let thread = ME.with(|me| me.0);
+        if thread == 0 {
+            return Armed(None);
+        }
+        WATCHER.call_once(|| {
+            if let Err(e) = std::thread::Builder::new().name("pipe deadlines".into()).spawn(watch) {
+                crate::log(format!("the pipe's deadlines couldn't start: {e}"));
+            }
+        });
+        let mut armed = ARMED.lock().unwrap_or_else(PoisonError::into_inner);
+        armed.0 += 1;
+        let id = armed.0;
+        armed.1.push(Entry { id, thread, at: Instant::now() + within, passed: false });
+        WAKE.notify_one();
+        Armed(Some(id))
+    }
+
+    fn watch() {
+        let mut armed = ARMED.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            let now = Instant::now();
+            for e in armed.1.iter_mut().filter(|e| e.at <= now) {
+                e.passed = true;
+                // Held under the lock, so the thread is still inside what it armed for: `disarm` takes the lock first.
+                let _ = unsafe { CancelSynchronousIo(HANDLE(e.thread as *mut _)) };
+            }
+            let next = armed.1.iter().map(|e| if e.passed { now + AGAIN } else { e.at }).min();
+            armed = match next {
+                Some(at) => WAKE.wait_timeout(armed, at.saturating_duration_since(now)).unwrap_or_else(PoisonError::into_inner).0,
+                None => WAKE.wait(armed).unwrap_or_else(PoisonError::into_inner),
+            };
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// A read with nothing to read, on an anonymous pipe nobody writes: cancelled once its deadline passes.
+        #[test]
+        fn a_read_that_never_ends_is_cancelled() {
+            use std::io::Read;
+            use std::os::windows::io::FromRawHandle;
+            let (mut read, mut write) = (HANDLE::default(), HANDLE::default());
+            unsafe { windows::Win32::System::Pipes::CreatePipe(&mut read, &mut write, None, 0) }.unwrap();
+            let (mut reader, _writer) = unsafe { (std::fs::File::from_raw_handle(read.0), std::fs::File::from_raw_handle(write.0)) };
+            let began = Instant::now();
+            let watch = arm(Duration::from_millis(200));
+            let mut byte = [0u8; 1];
+            assert!(reader.read(&mut byte).is_err());
+            assert!(watch.done());
+            assert!(began.elapsed() < Duration::from_secs(5));
+        }
+
+        #[test]
+        fn one_in_time_isnt() {
+            let watch = arm(Duration::from_secs(5));
+            assert!(!watch.done());
+        }
+    }
 }
 
 /// True when another client holds the (single-instance) pipe.
