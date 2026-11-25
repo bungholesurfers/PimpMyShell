@@ -33,7 +33,7 @@ use crate::notices::{self, Notice, Notices};
 use crate::system;
 use crate::toasts::{self, Banners, Incoming, Listener};
 use crate::tray::{self, Tray};
-use crate::watchdog::Watchdog;
+use crate::watchdog::{Kind, Watchdog};
 use crate::lang::daemon as says;
 use crate::{inject, log, send, taskbar_pid, update};
 
@@ -207,6 +207,12 @@ struct Daemon {
     explorer_checked: Option<Instant>,
     /// Since when the TAP's pipe has been something else's (`not_explorers`).
     impostor_since: Option<Instant>,
+    /// Since when it's been an Explorer's that isn't the taskbar's (`between_explorers`).
+    between_since: Option<Instant>,
+    /// Trouble that's tried again by itself has been told of, this run: the tray says it from then on.
+    told_trouble: bool,
+    /// PMS_PANIC_DRILL, PMS_CRASH_DRILL (crash.rs).
+    drill: crate::crash::Drill,
 }
 
 /// How many times in a row a TAP of another build gets swapped for ours before we stop trying.
@@ -214,6 +220,9 @@ const MAX_SWAPS: u32 = 2;
 
 /// How long something else may hold the TAP's pipe before we stop looking and say so (`not_explorers`).
 const IMPOSTOR_AFTER: Duration = Duration::from_secs(10);
+/// How long an Explorer that isn't the taskbar's may hold it before its TAP's asked to let go (`between_explorers`): one going away
+/// takes a few seconds, more when something holds it up.
+const BETWEEN_AFTER: Duration = Duration::from_secs(20);
 
 /// How long the taskbar may go without our config (explorer restarting, say) before notification banners go back to
 /// Windows: toasts the taskbar can't show must not vanish. Short, but past a re-apply's blink.
@@ -785,6 +794,9 @@ impl Daemon {
             return;
         }
         self.no_taskbar_since = None;
+        if !self.watchdog.may_hook(taskbar_pid(), Instant::now()) {
+            return self.note("waiting for the new Explorer to settle before hooking it (the last one crashed in XAML)".into());
+        }
         self.last_inject = Some(Instant::now());
         match inject() {
             Ok(msg) => {
@@ -841,7 +853,7 @@ impl Daemon {
         }
         let Some(pid) = system::shell_pid() else { return };
         if let Some(k) = system::taskbar_software(pid).into_iter().find(|k| k.role == system::Role::Hides) {
-            self.watchdog.bench(crate::watchdog::Why::of(says::KEYS_TAKEN, &[("name", &k.name)]));
+            self.watchdog.bench(crate::watchdog::Why::of(says::KEYS_TAKEN, &[("name", &k.name)]), Kind::Elsewhere);
             self.quiet();
             let _ = send("detach");
             self.tell_replaced(Some(k.name));
@@ -927,13 +939,26 @@ impl Daemon {
         self.sync_tray();
     }
 
-    /// The watchdog gave up on explorer: leave it be, and tell the user why.
+    /// The watchdog gave up on explorer: leave it be, and tell the user why, and until when. Trouble that's tried again by itself
+    /// is told of once a run; after that, the tray says it.
     fn bench(&mut self, why: String) {
         self.quiet();
         // A TAP that keeps failing goes inert for good (until a retry injects a fresh one).
         let _ = send("detach");
+        // A crash's bench outlasts a crash of the daemon's own: a daemon Windows starts again doesn't hook Explorer again.
+        let crash = self.watchdog.bench_kind().filter(|(kind, ..)| *kind == Kind::Crash).map(|(_, english, said)| (english.to_string(), said.to_string()));
+        crate::lastrun::benched(crash.as_ref().map(|(english, said)| (english.as_str(), said.as_str())));
+        let text = match self.watchdog.retry_in(Instant::now()) {
+            Some(_) if std::mem::replace(&mut self.told_trouble, true) => return,
+            Some(after) => {
+                let minutes = after.as_secs().div_ceil(60);
+                let when = if minutes <= 1 { says::IN_A_MINUTE.t().to_string() } else { says::IN_MINUTES.with(&[("n", &minutes)]) };
+                says::STOPPED_RETRYING.with(&[("why", &why), ("when", &when)])
+            }
+            None => says::STOPPED_TEXT.with(&[("why", &why)]),
+        };
         if let Some(t) = &self.tray {
-            t.notify(says::STOPPED_TITLE.t(), &says::STOPPED_TEXT.with(&[("why", &why)]));
+            t.notify(says::STOPPED_TITLE.t(), &text);
         }
     }
 
@@ -959,8 +984,9 @@ impl Daemon {
         log(format!("update: checking the {} channel{}", if ask.latest { "latest" } else { "stable" }, if manual { ", as asked" } else { "" }));
         let result = self.updates.result.clone();
         let spawned = std::thread::Builder::new().name("update".into()).spawn(move || {
-            let found = update::check(ask, &|_, _| {});
-            *result.lock().unwrap() = Some(found);
+            // A check that panics is one that failed (the hook has said why), not one that's busy for good.
+            let found = std::panic::catch_unwind(|| update::check(ask, &|_, _| {})).unwrap_or_else(|_| Err("the check stopped on an error of PimpMyShell's (the log has it)".into()));
+            *result.lock().unwrap_or_else(|e| e.into_inner()) = Some(found);
         });
         if let Err(e) = spawned {
             self.updates.busy = false;
@@ -991,7 +1017,7 @@ impl Daemon {
         if self.config.update_check == Some(true) && !self.updates.busy && !waiting && now >= self.updates.next {
             self.check_update(false);
         }
-        let Some(result) = self.updates.result.lock().unwrap().take() else { return };
+        let Some(result) = self.updates.result.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
         self.updates.busy = false;
         let manual = std::mem::take(&mut self.updates.manual);
         let told = match result {
@@ -1180,6 +1206,7 @@ impl Daemon {
                 tray::Command::Retry => {
                     log("Retry, from the tray: hooking Explorer again");
                     self.watchdog.retry();
+                    crate::lastrun::benched(None);
                     if self.active() {
                         self.resume();
                     }
@@ -1236,8 +1263,23 @@ impl Daemon {
         self.note(format!("{}: nothing's sent to it, and the taskbar's left alone ({})", crate::NOT_OURS, pms_tap::ipc::pipe_name()));
         if self.impostor_since.get_or_insert_with(Instant::now).elapsed() >= IMPOSTOR_AFTER {
             self.impostor_since = None;
-            let why = self.watchdog.bench(crate::watchdog::Why::of(says::IMPOSTOR, &[]));
+            let why = self.watchdog.bench(crate::watchdog::Why::of(says::IMPOSTOR, &[]), Kind::Trouble);
             self.bench(why);
+        }
+    }
+
+    /// The TAP's pipe is an Explorer's that isn't the taskbar's: one going away, most likely, its taskbar gone first and its TAP
+    /// still serving. Nothing's sent to it, and it's no impostor: we wait for it to go. If it takes a long time (a shell extension
+    /// holding it up, say), its TAP's asked to let go of the pipe's name, so that the taskbar's can have it.
+    fn between_explorers(&mut self) {
+        self.applied = None;
+        self.note("the TAP's pipe is still an Explorer's that isn't the taskbar's: waiting for it to go".into());
+        if self.between_since.get_or_insert_with(Instant::now).elapsed() >= BETWEEN_AFTER {
+            self.between_since = None;
+            match crate::let_go_of_old_tap() {
+                Ok(r) => log(format!("an old Explorer's TAP held the pipe for {} s; asked it to let go: {r}", BETWEEN_AFTER.as_secs())),
+                Err(e) => log(format!("an old Explorer's TAP held the pipe for {} s, and couldn't be asked to let go: {e}", BETWEEN_AFTER.as_secs())),
+            }
         }
     }
 
@@ -1247,10 +1289,14 @@ impl Daemon {
         if !matches!(&status, Err(e) if crate::not_ours(e)) {
             self.impostor_since = None;
         }
+        if !matches!(&status, Err(e) if crate::between(e)) {
+            self.between_since = None;
+        }
         let status = match status {
             Ok(s) if s.starts_with("error") => return self.fail(s),
             Ok(s) => s,
             Err(e) if crate::not_ours(&e) => return self.not_explorers(),
+            Err(e) if crate::between(&e) => return self.between_explorers(),
             Err(e) if crate::no_tap(&e) => return self.inject(),
             // Someone else (REPL, layout watch) holds the pipe; not the TAP's fault.
             Err(e) if crate::busy(&e) => return self.note("the TAP's pipe is busy with another client".into()),
@@ -1287,7 +1333,9 @@ impl Daemon {
         let drifted = field(&status, "backdrop") != Some(want(self.config.backdrop.is_some()))
             || field(&status, "alert") != Some(want(self.alert_shown))
             // The sampler's count, not the config's: `per_gpu` makes a meter per GPU with dedicated memory, or none.
-            || field(&status, "meters") != Some(&self.sampler.len().to_string());
+            || field(&status, "meters") != Some(&self.sampler.len().to_string())
+            // A TAP that took it all down by itself, after hearing nothing from us for a while (one from before says nothing of it).
+            || field(&status, "dressed") == Some("no");
         if self.applied.as_deref() == Some(key.as_str()) && !drifted {
             return;
         }
@@ -1885,6 +1933,16 @@ impl Daemon {
     }
 }
 
+/// The run marker says this run stopped as it should once `run` returns, whichever way it does. (A panic of the main thread
+/// doesn't return: crash.rs ends the process at once.)
+struct Marked;
+
+impl Drop for Marked {
+    fn drop(&mut self) {
+        crate::lastrun::stopped();
+    }
+}
+
 pub fn run(path: &Path) -> Result<(), String> {
     pms_tap::logfile::move_old();
     let path = std::path::absolute(path).map_err(|e| e.to_string())?;
@@ -1922,6 +1980,9 @@ pub fn run(path: &Path) -> Result<(), String> {
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
         return Err("a PimpMyShell daemon is already running (`pms daemon stop` stops it)".into());
     }
+    // From here on this run is the one the marker's about; it's written as over when `run` returns, however it does.
+    let incident = crate::lastrun::begin();
+    let _marker = Marked;
     let stop = unsafe { CreateEventW(None, true, false, STOP_EVENT) }.map_err(|e| e.to_string())?;
     STOP.store(stop.0, Ordering::Release);
     let _ = unsafe { SetConsoleCtrlHandler(Some(on_ctrl), true) };
@@ -1996,7 +2057,23 @@ pub fn run(path: &Path) -> Result<(), String> {
         stand_in,
         explorer_checked: None,
         impostor_since: None,
+        between_since: None,
+        told_trouble: false,
+        drill: crate::crash::Drill::from_env(),
     };
+    if let Some(i) = incident {
+        let time = crate::lastrun::local_time(i.at);
+        d.notices.raise(notices::stopped_unexpectedly(&time, i.cause.as_deref()));
+        // Benched for a crash of Explorer's when it stopped: still so, until Try again.
+        if let Some((english, said)) = i.bench {
+            log("the last run had stopped hooking Explorer after a crash, and so does this one");
+            d.watchdog.bench(crate::watchdog::Why { english, said }, Kind::Crash);
+            if let Some((_, english, said)) = d.watchdog.bench_kind() {
+                crate::lastrun::benched(Some((english, said)));
+            }
+            d.quiet();
+        }
+    }
     if let Some(e) = &broken {
         let notice = notices::config(&d.path, e, !stand_in);
         d.notices.raise(notice);
@@ -2036,6 +2113,13 @@ pub fn run(path: &Path) -> Result<(), String> {
         d.update_mic(&mic);
         if tick && let Some(why) = d.watchdog.poll() {
             d.bench(why);
+        }
+        if tick && d.watchdog.retry_due(taskbar_pid(), Instant::now()) {
+            d.resume();
+        }
+        if tick {
+            crate::lastrun::alive();
+            d.drill.check();
         }
         let active = d.active();
         // Meters and toast polls wake us often; checking on the TAP once a second is plenty.

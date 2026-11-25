@@ -1872,13 +1872,20 @@ impl Group {
             self.stop();
             return;
         }
+        // Its thread only ends by itself in a panic (the hook has said what and where): started again, a few times a run at most.
+        static RESTARTS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        if self.thread.as_ref().is_some_and(|t| t.is_finished()) && RESTARTS.fetch_add(1, Ordering::Relaxed) < 5 {
+            let _ = self.thread.take().map(std::thread::JoinHandle::join);
+            self.setup.clear_poison();
+            crate::log("Twatch TV: its thread stopped; starting it again");
+        }
         if let Ok(mut setup) = self.setup.lock() {
             *setup = Some(wanted);
         }
         if self.thread.is_none() {
             let (stop, setup) = (self.stop.clone(), self.setup.clone());
             let (events, incoming) = channel();
-            self.thread = Some(std::thread::spawn(move || run(&stop, &setup, events, incoming)));
+            self.thread = std::thread::Builder::new().name("twatch".into()).spawn(move || run(&stop, &setup, events, incoming)).ok();
         }
     }
 }

@@ -1794,8 +1794,10 @@ impl Screens {
         for name in names {
             if !self.sets.iter().any(|(n, ..)| n == name) {
                 let stop = Arc::new(AtomicBool::new(false));
-                let (flag, shared, label) = (stop.clone(), self.shared.clone(), name.clone());
-                self.sets.push((name.clone(), std::thread::spawn(move || run(&label, &flag, &shared)), stop));
+                let (flag, stopped, shared, label) = (stop.clone(), stop.clone(), self.shared.clone(), name.clone());
+                // Started again should it panic, unless it's been stopped meanwhile.
+                let thread = crate::crash::keep_running("tv", move || stopped.load(Ordering::Relaxed), move || run(&label, &flag, &shared));
+                self.sets.push((name.clone(), thread, stop));
             }
         }
     }

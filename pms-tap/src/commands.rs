@@ -24,8 +24,10 @@ const HELP: &str = r#"commands:
   remove <parent> <index>           remove the collection's (or panel's) child at index
   detach                            unsubscribe and go inert (`pms inject` does this for you)
   status                            `tap=<copy id> build=<DLL hash> taskbar=<BackgroundFill handle|none>
-                                    backdrop=.. alert=.. meters=N toast=..`; the daemon re-applies when
-                                    tap/taskbar change, and swaps in its own TAP when build differs
+                                    backdrop=.. alert=.. meters=N toast=.. dressed=yes|no`; the daemon
+                                    re-applies when tap/taskbar change, or dressed=no (the TAP took it
+                                    all down, the daemon gone quiet), and swaps in its own TAP when build
+                                    differs
   reset                             remove everything PimpMyShell added (backdrop, alert, meters,
                                     toasts, tooltips, ripple, button glows); stop layout tracking
   batch "<cmd>" "<cmd>" ..          run them all in one UI-thread job (one layout pass)
@@ -93,6 +95,11 @@ pub fn execute(line: &str) -> String {
     let args = crate::ipc::tokenize(line);
     let began = std::time::Instant::now();
     let result = std::panic::catch_unwind(|| dispatch(&args)).unwrap_or_else(|_| Err("command panicked".into()));
+    // What only looks, or takes it all down, doesn't dress the taskbar; anything else may have (`DRESSED`).
+    const LOOKS: [&str; 10] = ["help", "?", "ping", "status", "tree", "find", "props", "layout", "detach", "reset"];
+    if args.first().is_some_and(|c| !LOOKS.contains(&c.as_str())) {
+        crate::DRESSED.store(true, std::sync::atomic::Ordering::Release);
+    }
     if began.elapsed() >= SLOW {
         crate::log(format!("slow command: `{}` took {} ms", line.chars().take(48).collect::<String>(), began.elapsed().as_millis()));
     }
@@ -375,8 +382,9 @@ fn status() -> R<String> {
         run_on_ui(|_| (crate::backdrop::is_on(), crate::alert::is_on(), crate::meters::count(), crate::toast::is_shown()))?;
     let on = |b: bool| if b { "on" } else { "off" };
     let toast = if toast { "shown" } else { "hidden" };
+    let dressed = if crate::DRESSED.load(std::sync::atomic::Ordering::Acquire) { "yes" } else { "no" };
     Ok(format!(
-        "tap={} build={} taskbar={taskbar} backdrop={} alert={} meters={meters} toast={toast}",
+        "tap={} build={} taskbar={taskbar} backdrop={} alert={} meters={meters} toast={toast} dressed={dressed}",
         *crate::TAP_ID,
         *crate::BUILD,
         on(backdrop),
