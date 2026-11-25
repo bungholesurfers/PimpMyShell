@@ -144,7 +144,9 @@ struct Ask {
 /// A card's way of asking: clicking what has an `Ask` turns its insides into the question and its answers. The daemon
 /// hears `<id> asking`, so that the card stays, and then the answer as an ordinary click, or `close` for no. Its elements are held
 /// weakly: the card's handlers hold it, and its panel's buttons' handlers too, and anything they held strongly that holds them
-/// back would keep the card, and all that's in it, for good.
+/// back would keep the card, and all that's in it, for good. The `Card` in the deck holds them strongly (`Asking`), because a
+/// weak reference to a XAML object made from code dies when nothing of ours holds it, even while the tree still shows it; and
+/// when one has died all the same, the card fails closed: it does nothing rather than what it was meant to ask about.
 #[derive(Clone)]
 struct Asker {
     id: u32,
@@ -166,9 +168,11 @@ impl Asker {
         }
         match self.asks.iter().find(|a| a.what == what) {
             Some(ask) => {
+                // Never do unasked what's to be asked about: the tap does nothing, and the card stays as it was, for its x
+                // or its countdown.
                 if let Err(e) = self.ask(ask) {
-                    crate::log(format!("toast question: {e}"));
-                    clicked(self.id, what);
+                    crate::log(format!("toast question: {e}; the tap does nothing"));
+                    self.unask();
                 }
             }
             None => clicked(self.id, what),
@@ -191,6 +195,16 @@ impl Asker {
         Ok(())
     }
 
+    /// After a question that failed partway: the card's insides back as they were, as far as they can be.
+    fn unask(&self) {
+        if let Some(normal) = self.normal.upgrade() {
+            let _ = normal.SetVisibility(Visibility::Visible);
+        }
+        if let Some(panel) = self.panel.upgrade() {
+            let _ = panel.SetVisibility(Visibility::Collapsed);
+        }
+    }
+
     /// The answer: `Some` of what was asked about for yes.
     fn answer(&self, yes: bool) {
         let Some(what) = lock(&self.pending).take() else { return };
@@ -199,6 +213,16 @@ impl Asker {
         }
         clicked(self.id, if yes { &what } else { "close" });
     }
+}
+
+/// What a card that asks holds of its question, so that its `Asker`'s weak references stay good while the card's in the deck.
+/// Only held: nothing of it holds the card back.
+#[allow(dead_code)]
+struct Asking {
+    normal: UIElement,
+    panel: UIElement,
+    question: TextBlock,
+    detail: TextBlock,
 }
 
 /// One notification's card in the deck.
@@ -224,6 +248,8 @@ struct Card {
     /// Its fill in front, and behind the others.
     fill: Color,
     fill_back: Color,
+    /// A card that asks: its question's elements (the countdown is held above).
+    _asking: Option<Asking>,
 }
 
 
@@ -671,13 +697,13 @@ fn on_press(e: &UIElement, f: impl Fn() + Send + 'static) -> R<()> {
 }
 
 /// What a card turns into to ask: the question and what it's about, *Shut up, computer*, NO and YES. Hidden until then.
-fn ask_panel(id: u32, c: &Content, normal: UIElement, countdown: Rectangle) -> R<(Option<Grid>, Asker)> {
+fn ask_panel(id: u32, c: &Content, normal: UIElement, countdown: Rectangle) -> R<(Option<Grid>, Asker, Option<Asking>)> {
     // Only a card that asks has one. Built and never put in the tree, with handlers on its buttons, a panel is never freed: XAML
     // keeps an element whose peer has handlers until it leaves the tree, and this one never entered it (2026-11-16, Explorer's
     // heap: every card's panel was still there, YES button and all).
     if c.asks.is_empty() {
         let none = Asker { id, asks: Arc::default(), normal: Weak::new(), panel: Weak::new(), question: Weak::new(), detail: Weak::new(), countdown: Weak::new(), pending: Arc::default(), quiet: Arc::default() };
-        return Ok((None, none));
+        return Ok((None, none, None));
     }
     let panel = crate::stage::grid()?;
     panel.SetColumnSpacing(10.0).map_err(w)?;
@@ -742,7 +768,8 @@ fn ask_panel(id: u32, c: &Content, normal: UIElement, countdown: Rectangle) -> R
     on_press(&ui(&no)?, move || answering.answer(false))?;
     let answering = asker.clone();
     on_press(&ui(&yes)?, move || answering.answer(true))?;
-    Ok((Some(panel), asker))
+    let asking = Asking { normal, panel: panel_el, question, detail };
+    Ok((Some(panel), asker, Some(asking)))
 }
 
 fn column(g: &Grid, star: bool) -> R<()> {
@@ -782,6 +809,7 @@ struct Built {
     countdown: Rectangle,
     want: f32,
     glow: Option<Color>,
+    asking: Option<Asking>,
 }
 
 fn build_card(id: u32, c: &Content, px: f64) -> R<Built> {
@@ -809,7 +837,7 @@ fn build_card(id: u32, c: &Content, px: f64) -> R<Built> {
     let grid = crate::stage::grid()?;
     grid.SetColumnSpacing(10.0).map_err(w)?;
     let countdown = Rectangle::new().map_err(w)?;
-    let (panel, asker) = ask_panel(id, c, ui(&grid)?, countdown.clone())?;
+    let (panel, asker, asking) = ask_panel(id, c, ui(&grid)?, countdown.clone())?;
     on_tap_asking(&card_el, &asker, "open")?;
     for star in [false, true, false, false, false] {
         column(&grid, star)?;
@@ -936,7 +964,7 @@ fn build_card(id: u32, c: &Content, px: f64) -> R<Built> {
     card.SetChild(&ui(&outer)?).map_err(w)?;
     // A pimped card's logo glows, and ripples out, in gold.
     let glow = if c.pimped { Some(GOLD) } else { glow };
-    Ok(Built { card, behind, inner: ui(&outer)?, countdown, want, glow, fill, fill_back })
+    Ok(Built { card, behind, inner: ui(&outer)?, countdown, want, glow, fill, fill_back, asking })
 }
 
 /// A card for the deck: the card in its slot, with the logo's glow behind it (rather than in it, where the card's
@@ -980,6 +1008,7 @@ fn make_card(id: u32, c: &Content, host: &Grid) -> R<Card> {
         color: b.glow,
         fill: b.fill,
         fill_back: b.fill_back,
+        _asking: b.asking,
     })
 }
 
