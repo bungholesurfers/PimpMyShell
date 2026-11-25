@@ -11,6 +11,9 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+mod ktime;
+mod ktime_etw;
+
 const USAGE: &str = "\
 cargo xtask <task>:
   build                release build of every exe and the TAP: target/release
@@ -32,6 +35,17 @@ cargo xtask <task>:
   lang [--stamp CODE]  how much of what PimpMyShell says each language in lang/ has, which texts it hasn't, and which it
                        made from English that has changed since. --stamp marks every translation in lang/CODE.toml as
                        made from the English there is now: for once they've been looked over
+  ktime [--seconds N] [--name PREFIX] [--threads N]
+                       where the kernel time goes, over N seconds (default 10), with no admin: each processor's user,
+                       kernel, DPC and interrupt time; each process starting with PREFIX (default pms), and explorer,
+                       dwm, audiodg and System beside them: kernel and user time, context switches, page faults,
+                       handles; and their threads, by the module each started in. It only looks
+  ktime --profile [--seconds N] [--syscalls]
+                       (admin) a sampling profile by ETW: each process's kernel time by driver, and every DPC and ISR
+                       timed, by driver; --syscalls counts system calls by process and where they went
+  ktime --etl PATH [--seconds N]
+                       (admin) Windows Performance Recorder's CPU and GPU profiles into PATH, for Windows Performance
+                       Analyzer
   help                 this
 ";
 
@@ -106,6 +120,7 @@ fn main() {
         Some("check") => check(),
         Some("lang") => lang(&rest),
         Some("art") => art(),
+        Some("ktime") => ktime::ktime(&rest),
         Some("installer") => installer(rest.contains(&"--no-build"), rest.contains(&"--pgo"), rest.contains(&"--install")),
         Some("pgo") => seconds(&rest).and_then(pgo),
         Some("pgo-instrument") => pgo_instrument(),

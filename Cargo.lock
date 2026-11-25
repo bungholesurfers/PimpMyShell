@@ -5166,6 +5166,8 @@ name = "xtask"
 version = "0.1.9"
 dependencies = [
  "pms-lang",
+ "windows",
+ "windows-core 0.62.2",
 ]
 
 [[package]]
