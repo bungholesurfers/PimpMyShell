@@ -29,6 +29,8 @@
 
 pub mod bumps;
 pub mod look;
+mod metal;
+mod news;
 pub mod plan;
 mod solid;
 pub mod tlcp;
@@ -184,6 +186,9 @@ fn took(feed: &mut Feed, r: Reading, now: i64, notify: bool) {
     if let Some(level) = r.urine {
         if before != Some(level) {
             feed.now.seq += 1;
+        }
+        if r.signal != Some(false) {
+            news::heard(now, level, r.processor);
         }
         if feed.plan.take(now, level, r.processor, r.signal != Some(false)) {
             feed.now.flushed = Some(now);
@@ -562,6 +567,7 @@ impl When {
 pub fn bump_now(which: Option<&str>, tv: Option<&str>) -> Result<String, String> {
     let code = match which {
         None | Some("next") => pms_screen::BUMP_ANY,
+        Some(name) if TRY_SHOWS.contains(&name) => pms_screen::BUMP + TRY_SHOW + TRY_SHOWS.iter().position(|s| *s == name).unwrap_or(0) as u32,
         Some(name) => {
             let kind = bumps::Kind::from_name(name).ok_or_else(|| format!("no bump called {name}: {}", bumps::Kind::ALL.map(|k| k.name()).join(", ")))?;
             pms_screen::BUMP + kind.index() as u32
@@ -584,6 +590,23 @@ pub fn bump_now(which: Option<&str>, tv: Option<&str>) -> Result<String, String>
         return Err(format!("no TV to show it on (looked for {}): is the daemon running?", sets.join(", ")));
     }
     Ok(format!("PTV's on {}", told.join(", ")))
+}
+
+/// PTV's shows, for trying them by hand (`pms bump news`) until the schedule has them: asked for as a bump, `TRY_SHOW` on.
+const TRY_SHOWS: [&str; 5] = ["news", "news-flash", "tank-watch", "premiere", "metal"];
+const TRY_SHOW: u32 = 0x100;
+
+/// The show asked for as bump `code` (what's over `pms_screen::BUMP`), if it's one: made of how it is now.
+pub(crate) fn show_asked(code: u32) -> Option<(&'static str, Box<dyn Bump>)> {
+    let name = *TRY_SHOWS.get(code.checked_sub(TRY_SHOW)? as usize)?;
+    let now = now();
+    Some((name, match name {
+        "news-flash" => news::news_flash(&now),
+        "tank-watch" => news::news_as(&now, Some(news::Edition::Watch)),
+        "premiere" => news::news_as(&now, Some(news::Edition::Premiere)),
+        "metal" => metal::metal(&now),
+        _ => news::news(&now),
+    }))
 }
 
 /// The bump to play when one's asked for by hand (a remote's key, `pms bump`): `kind`, or, None, the next of every kind.
@@ -642,6 +665,11 @@ impl NumberOne {
     /// Plays `kind` now, whatever was on, with the tank he carries `tank` full (0 to 1).
     pub fn play(&mut self, kind: bumps::Kind, tank: f32) {
         self.bump = Some(Box::new(Playing { kind, ms: 0, drawn: None, tank }));
+    }
+
+    /// Plays `show` now, whatever was on.
+    pub(crate) fn show(&mut self, show: Box<dyn Bump>) {
+        self.bump = Some(show);
     }
 
     /// Whether a bump's playing.

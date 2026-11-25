@@ -113,26 +113,26 @@ impl Kind {
 }
 
 /// The screen: how many times the mock's size it is, its size, the size drawn (twice), and how many pixels a dot of the letters is.
-struct Sc {
-    s: f32,
-    w: usize,
-    h: usize,
-    rw: usize,
-    rh: usize,
-    dot: i64,
+pub(crate) struct Sc {
+    pub(crate) s: f32,
+    pub(crate) w: usize,
+    pub(crate) h: usize,
+    pub(crate) rw: usize,
+    pub(crate) rh: usize,
+    pub(crate) dot: i64,
 }
 
 impl Sc {
-    fn new(w: usize, h: usize) -> Sc {
+    pub(crate) fn new(w: usize, h: usize) -> Sc {
         let s = (w as f32 / 64.0).min(h as f32 / 48.0).max(0.05);
         Sc { s, w, h, rw: w * 2, rh: h * 2, dot: ((s + 1e-4).floor() as i64).max(1) }
     }
 
-    fn cam(&self, eye: V3, target: V3, fov: f32) -> Cam {
+    pub(crate) fn cam(&self, eye: V3, target: V3, fov: f32) -> Cam {
         Cam::new(eye, target, fov, self.rw, self.rh)
     }
 
-    fn frame(&self, bg: impl Fn(usize, usize) -> Rgb) -> Frame {
+    pub(crate) fn frame(&self, bg: impl Fn(usize, usize) -> Rgb) -> Frame {
         Frame::new(self.rw, self.rh, bg)
     }
 }
@@ -261,7 +261,7 @@ fn drop_from_foot(fr: &mut Frame, cam: &Cam, sc: &Sc, d: f32, scale: V3, to: V3)
 }
 
 // --- Backgrounds ------------------------------------------------------------------------------------------------------------------
-fn sunburst(sc: &Sc, c1: Rgb, c2: Rgb, spin: f32, rays: f32) -> impl Fn(usize, usize) -> Rgb {
+pub(crate) fn sunburst(sc: &Sc, c1: Rgb, c2: Rgb, spin: f32, rays: f32) -> impl Fn(usize, usize) -> Rgb {
     let (cx, cy) = (sc.rw as f32 / 2.0, sc.rh as f32 / 2.0);
     move |x, y| {
         let a = (y as f32 - cy).atan2(x as f32 - cx) + spin;
@@ -269,11 +269,11 @@ fn sunburst(sc: &Sc, c1: Rgb, c2: Rgb, spin: f32, rays: f32) -> impl Fn(usize, u
     }
 }
 
-fn solid(c: Rgb) -> impl Fn(usize, usize) -> Rgb {
+pub(crate) fn solid(c: Rgb) -> impl Fn(usize, usize) -> Rgb {
     move |_, _| c
 }
 
-fn gradient(sc: &Sc, top: Rgb, bottom: Rgb) -> impl Fn(usize, usize) -> Rgb {
+pub(crate) fn gradient(sc: &Sc, top: Rgb, bottom: Rgb) -> impl Fn(usize, usize) -> Rgb {
     let rows: Vec<Rgb> = (0..sc.rh).map(|y| mix(top, bottom, y as f32 / (sc.rh.max(2) - 1) as f32)).collect();
     move |_, y| rows[y]
 }
@@ -359,25 +359,25 @@ fn bowl(sc: &Sc, spin: f32, calm: f32) -> impl Fn(usize, usize) -> Rgb {
 
 // --- Letters, the bug -------------------------------------------------------------------------------------------------------------
 /// What's shown: the picture, halved, at the screen's size.
-struct Rows {
-    px: Vec<Rgb>,
-    w: i64,
-    h: i64,
+pub(crate) struct Rows {
+    pub(crate) px: Vec<Rgb>,
+    pub(crate) w: i64,
+    pub(crate) h: i64,
 }
 
 impl Rows {
-    fn set(&mut self, x: i64, y: i64, c: Rgb) {
+    pub(crate) fn set(&mut self, x: i64, y: i64, c: Rgb) {
         if x >= 0 && y >= 0 && x < self.w && y < self.h {
             self.px[(y * self.w + x) as usize] = c;
         }
     }
 
-    fn get(&self, x: i64, y: i64) -> Rgb {
+    pub(crate) fn get(&self, x: i64, y: i64) -> Rgb {
         self.px[(y.clamp(0, self.h - 1) * self.w + x.clamp(0, self.w - 1)) as usize]
     }
 
     /// `text`, `d` pixels a dot, with an edge round it, across the middle unless `x` says where.
-    fn text(&mut self, text: &str, y: i64, col: Rgb, d: i64, x: Option<i64>, ink: Option<Rgb>) {
+    pub(crate) fn text(&mut self, text: &str, y: i64, col: Rgb, d: i64, x: Option<i64>, ink: Option<Rgb>) {
         let x = x.unwrap_or((self.w - (text.chars().count() as i64 * 4 - 1) * d) / 2);
         let put = |rows: &mut Rows, ox: i64, oy: i64, c: Rgb| {
             for (i, ch) in text.chars().enumerate() {
@@ -404,7 +404,7 @@ impl Rows {
     }
 
     /// PTV's bug, in the bottom left: white, seen through, with a shadow.
-    fn bug(&mut self, d: i64) {
+    pub(crate) fn bug(&mut self, d: i64) {
         let (ox, oy) = (2 * d, self.h - 8 * d);
         let cells: Vec<(i64, i64)> = BUG.iter().enumerate().flat_map(|(y, r)| r.bytes().enumerate().filter(|(_, b)| *b == b'X').map(move |(x, _)| (x as i64, y as i64))).collect();
         for (x, y) in &cells {
@@ -432,7 +432,7 @@ impl Rows {
     }
 }
 
-fn halved(fr: &Frame, sc: &Sc) -> Rows {
+pub(crate) fn halved(fr: &Frame, sc: &Sc) -> Rows {
     Rows { px: fr.halved(sc.w, sc.h), w: sc.w as i64, h: sc.h as i64 }
 }
 
