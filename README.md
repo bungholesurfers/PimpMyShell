@@ -356,6 +356,7 @@ cargo xtask installer    build, then pack target\installer\pms-setup-VERSION.exe
                          (--no-build packs what's built, --pgo packs the PGO build, --install installs it silently)
 cargo xtask art          render the icons and the installer's pictures from art\ (the results are checked in)
 cargo xtask pgo [SECS]   profile-guided build: instrument, train on this very taskbar (default 180 s), merge, build
+cargo xtask sweep        remove what Cargo left in target that nothing uses any more (the builds above do it after themselves)
 cargo xtask help         the full list, including the separate pgo-* steps
 ```
 

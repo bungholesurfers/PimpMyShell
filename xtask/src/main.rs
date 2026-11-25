@@ -13,6 +13,9 @@ use std::process::Command;
 
 mod ktime;
 mod ktime_etw;
+mod sweep;
+
+use sweep::JSON;
 
 const USAGE: &str = "\
 cargo xtask <task>:
@@ -46,6 +49,12 @@ cargo xtask <task>:
   ktime --etl PATH [--seconds N]
                        (admin) Windows Performance Recorder's CPU and GPU profiles into PATH, for Windows Performance
                        Analyzer
+  sweep [--days N] [--max-gb N] [--dry-run]
+                       removes what Cargo left in target that nothing uses: units no build has used for N days (default
+                       7), those an older compiler made, rustc's incremental caches of crates not compiled since, and with
+                       --max-gb, the least recently used until target's that small. Only Cargo's hashed units and caches,
+                       never the exes copied up to target/release. build, check, installer and the pgo tasks do it after
+                       themselves, with 7 days; --dry-run lists what would go
   help                 this
 ";
 
@@ -115,7 +124,8 @@ type Result<T = ()> = std::result::Result<T, String>;
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let rest: Vec<&str> = args.iter().skip(1).map(String::as_str).collect();
-    let result = match args.first().map(String::as_str) {
+    let task = args.first().map(String::as_str);
+    let result = match task {
         Some("build") => build(),
         Some("check") => check(),
         Some("lang") => lang(&rest),
@@ -127,12 +137,17 @@ fn main() {
         Some("pgo-train") => seconds(&rest).and_then(pgo_train),
         Some("pgo-merge") => pgo_merge(),
         Some("pgo-build") => pgo_build(),
+        Some("sweep") => sweep::task(&rest),
         Some("help" | "--help" | "-h") | None => {
             print!("{USAGE}");
             Ok(())
         }
         Some(other) => Err(format!("no task {other:?}; cargo xtask help lists them")),
     };
+    // What the builds used goes in the sweep's ledger, and what nothing's used for a week, out of target.
+    if matches!(task, Some("build" | "check" | "installer" | "pgo" | "pgo-instrument" | "pgo-build")) {
+        sweep::after(result.is_ok());
+    }
     if let Err(e) = result {
         eprintln!("xtask: {e}");
         std::process::exit(1);
@@ -150,11 +165,29 @@ fn cargo() -> Command {
     c
 }
 
-/// Runs `cmd`, its output shown as it comes, and fails if it does.
+/// Runs `cmd`, its output shown as it comes, and fails if it does. A Cargo run given `JSON` says on stdout which units it
+/// used, for the sweep's ledger: that's taken, and anything else there is passed on (diagnostics come rendered, on stderr).
 fn run(cmd: &mut Command) -> Result {
-    let shown = format!("{} {}", cmd.get_program().to_string_lossy(), cmd.get_args().map(|a| a.to_string_lossy()).collect::<Vec<_>>().join(" "));
+    let json = cmd.get_args().any(|a| a == JSON);
+    let shown = format!("{} {}", cmd.get_program().to_string_lossy(), cmd.get_args().filter(|a| *a != JSON).map(|a| a.to_string_lossy()).collect::<Vec<_>>().join(" "));
     println!("> {shown}");
-    let status = cmd.status().map_err(|e| format!("{shown}: {e}"))?;
+    if !json {
+        let status = cmd.status().map_err(|e| format!("{shown}: {e}"))?;
+        return if status.success() { Ok(()) } else { Err(format!("{shown}: {status}")) };
+    }
+    use std::io::{BufRead, Write};
+    let mut child = cmd.stdout(std::process::Stdio::piped()).spawn().map_err(|e| format!("{shown}: {e}"))?;
+    let out = std::io::BufReader::new(child.stdout.take().expect("piped"));
+    for line in out.split(b'\n').map_while(std::result::Result::ok) {
+        let text = String::from_utf8_lossy(&line);
+        if text.starts_with("{\"reason\":") {
+            sweep::note(&text);
+        } else {
+            let mut stdout = std::io::stdout().lock();
+            let _ = stdout.write_all(&line).and_then(|_| stdout.write_all(b"\n")).and_then(|_| stdout.flush());
+        }
+    }
+    let status = child.wait().map_err(|e| format!("{shown}: {e}"))?;
     if status.success() { Ok(()) } else { Err(format!("{shown}: {status}")) }
 }
 
@@ -187,7 +220,7 @@ fn art() -> Result {
 fn build() -> Result {
     step("release build");
     free();
-    run(cargo().args(["build", "--release", "-p", "pms", "-p", "pms-gui", "-p", "pms-tap", "-p", "pms-twatch", "-p", "pms-fetch"]))?;
+    run(cargo().args(["build", "--release", JSON, "-p", "pms", "-p", "pms-gui", "-p", "pms-tap", "-p", "pms-twatch", "-p", "pms-fetch"]))?;
     doom(false)
 }
 
@@ -197,7 +230,7 @@ fn doom(release: bool) -> Result {
     step("pms-pimpbox");
     let target = pimpbox_target();
     let mut cmd = pimpbox();
-    cmd.args(["build", "--release", "--target-dir"]).arg(&target);
+    cmd.args(["build", "--release", JSON, "--target-dir"]).arg(&target);
     if release {
         release_profile(&mut cmd);
         let kept = kept_pimpbox_profile();
@@ -233,16 +266,20 @@ fn check() -> Result {
     step("panels");
     panels_parsed()?;
     step("clippy");
-    run(cargo().args(["clippy", "--release", "--workspace", "--all-targets", "--", "-D", "warnings"]))?;
+    run(cargo().args(["clippy", "--release", JSON, "--workspace", "--all-targets", "--", "-D", "warnings"]))?;
     step("tests");
+    // Built first, saying what with, for the sweep's ledger, so that the tests then run as ever, their output straight to the
+    // console.
+    run(cargo().args(["test", "--release", JSON, "--workspace", "--no-run"]))?;
     run(cargo().args(["test", "--release", "--workspace"]))?;
     // The PIMPBOX is a workspace of its own, which the two above never see. Both are for what's ours in it, the console, its
     // boot animation and the game's program. The engine is somebody else's code, kept as it came: it has its warnings, and its tests are for
     // where it came from (they want `fmemopen`, and a module of C to compare with that isn't here), so they don't build on
     // Windows. It's still compiled, as what the console's made of.
     step("pms-pimpbox: clippy");
-    run(pimpbox().args(["clippy", "--release"]).args(PIMPBOX_OURS).args(["--no-deps", "--all-targets", "--target-dir"]).arg(pimpbox_target()).args(["--", "-D", "warnings"]))?;
+    run(pimpbox().args(["clippy", "--release", JSON]).args(PIMPBOX_OURS).args(["--no-deps", "--all-targets", "--target-dir"]).arg(pimpbox_target()).args(["--", "-D", "warnings"]))?;
     step("pms-pimpbox: tests");
+    run(pimpbox().args(["test", "--release", JSON, "--no-run"]).args(PIMPBOX_OURS).arg("--target-dir").arg(pimpbox_target()))?;
     run(pimpbox().args(["test", "--release"]).args(PIMPBOX_OURS).arg("--target-dir").arg(pimpbox_target()))
 }
 
@@ -508,7 +545,7 @@ fn pgo_instrument() -> Result {
     // same profile, which is how fetching a game, in the library, gets measured.
     for targets in [&["-p", "pms", "-p", "pms-tap"][..], &["-p", "pms", "--example", "hold_mic", "--example", "pgo_poke"]] {
         let mut cmd = cargo();
-        release_profile(&mut cmd).env("RUSTFLAGS", &flags).args(["build", "--release", "--target-dir", "target/pgo-instrumented"]).args(targets);
+        release_profile(&mut cmd).env("RUSTFLAGS", &flags).args(["build", "--release", JSON, "--target-dir", "target/pgo-instrumented"]).args(targets);
         run(&mut cmd)?;
     }
     // The PIMPBOX, a workspace of its own, recording into a folder of its own, and put beside the daemon that starts it.
@@ -517,7 +554,7 @@ fn pgo_instrument() -> Result {
     release_profile(&mut cmd)
         .current_dir(root().join("pms-pimpbox"))
         .env("RUSTFLAGS", format!("-Cprofile-generate={} --cfg pms_pgo", pimpbox_profiles_dir().display()))
-        .args(["build", "--release", "--target-dir"])
+        .args(["build", "--release", JSON, "--target-dir"])
         .arg(&poom);
     run(&mut cmd)?;
     for exe in PIMPBOX_EXES {
@@ -525,7 +562,7 @@ fn pgo_instrument() -> Result {
         std::fs::copy(poom.join("release").join(exe), &to).map_err(|e| format!("{}: {e}", to.display()))?;
     }
     // The notifications come from toast_lab, which isn't what's measured: an ordinary build.
-    run(cargo().args(["build", "--release", "-p", "pms", "--example", "toast_lab"]))?;
+    run(cargo().args(["build", "--release", JSON, "-p", "pms", "--example", "toast_lab"]))?;
     // Build scripts and proc macros were instrumented too, and ran: what they recorded is no use.
     fresh(&profiles_dir())?;
     fresh(&pimpbox_profiles_dir())
@@ -776,7 +813,7 @@ fn pgo_build() -> Result {
     let mut cmd = cargo();
     release_profile(&mut cmd)
         .env("RUSTFLAGS", format!("-Cprofile-use={}", kept.display()))
-        .args(["build", "--release", "-p", "pms", "-p", "pms-gui", "-p", "pms-tap", "-p", "pms-twatch", "-p", "pms-fetch"]);
+        .args(["build", "--release", JSON, "-p", "pms", "-p", "pms-gui", "-p", "pms-tap", "-p", "pms-twatch", "-p", "pms-fetch"]);
     run(&mut cmd)?;
     doom(true)
 }
