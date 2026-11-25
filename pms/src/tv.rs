@@ -25,7 +25,9 @@
 //!
 //! Smart-o-Matic (`shuffle`, inside) is a set left to itself: it wanders from channel to channel, staying on each for as long as
 //! that channel's worth (`DWELL`), and a random while longer, up to half as long again, made up afresh each time it lands. How
-//! long is ours to say, here, and not the settings': there's nothing to tune, which is what it says on the box.
+//! long is ours to say, here, and not the settings': there's nothing to tune, which is what it says on the box. When the space
+//! station's tank goes up, it cuts to Number One from wherever it is, for PTV's news flash, and carries on from there: each rise
+//! once, and no more than a flash every quarter of an hour among all the sets (iss::Flashes).
 //!
 //! On battery a TV is asleep, holding its last picture and sending nothing, until it's touched.
 //!
@@ -547,6 +549,10 @@ pub struct Tv {
     /// Number One, on this set; and whether Smart-o-Matic may land there: it's switched on.
     iss: crate::iss::NumberOne,
     iss_ready: bool,
+    /// The tank's rise whose news flash may break in now, if there's one (iss::breaking); and the last rise Smart-o-Matic has
+    /// done with, by its `seq`: cut to Number One for, or seen there.
+    news: Option<crate::iss::Rise>,
+    news_seen: Option<u64>,
     /// The time on the clock, in milliseconds; and when Smart-o-Matic will have seen enough of this channel, once it's made up
     /// its mind.
     now: u64,
@@ -589,6 +595,8 @@ impl Tv {
             cast: Default::default(),
             iss: Default::default(),
             iss_ready: false,
+            news: None,
+            news_seen: None,
             now: 0,
             moves_at: None,
         };
@@ -640,6 +648,11 @@ impl Tv {
         self.iss_ready = ready;
     }
 
+    /// The tank's rise whose news flash may break in now, if there's one (iss::breaking).
+    pub fn set_news(&mut self, rise: Option<crate::iss::Rise>) {
+        self.news = rise;
+    }
+
     /// Whether it's showing Number One, past the run through the channels.
     pub fn on_iss(&self) -> bool {
         self.on && !self.in_intro && CHANNELS[self.channel] == ISS
@@ -686,14 +699,33 @@ impl Tv {
         self.now = now;
     }
 
-    /// Smart-o-Matic's part of a frame: a set that's on and left to itself moves on once it's seen enough. One that's off, held,
-    /// or running through its channels starting up, forgets what it had in mind.
+    /// Smart-o-Matic's part of a frame: a set that's on and left to itself moves on once it's seen enough, or at once to Number One
+    /// when there's news, but not in the middle of the news. One that's off, held, or running through its channels starting up,
+    /// forgets what it had in mind.
     fn think(&mut self) {
         if !self.on || self.in_intro || !self.shuffle {
             self.moves_at = None;
-        } else if self.seen_enough() {
+        } else if self.breaking_news() {
+            // On Number One for the news, which counts as where it landed: it stays as long as it would have.
+        } else if self.seen_enough() && !(CHANNELS[self.channel] == ISS && self.iss.flashing()) {
             self.wander();
         }
+    }
+
+    /// The tank's just gone up: a set in Smart-o-Matic on another channel cuts to Number One, where PTV NEWS breaks in. Each rise
+    /// once; a set on the channel already has the flash there, after the drop's fallen in. Whether it's news at all, and whether
+    /// anybody'd see the flash, is Number One's to say (iss::breaking): here, only that it's still news by this set's clock.
+    fn breaking_news(&mut self) -> bool {
+        let Some(rise) = self.news.filter(|r| self.iss_ready && self.news_seen != Some(r.seq) && r.news(self.now as i64)) else { return false };
+        self.news_seen = Some(rise.seq);
+        // There already: it stays for it, rather than wander off before its Number One's seen the rise.
+        if CHANNELS[self.channel] == ISS {
+            return true;
+        }
+        crate::log(format!("Number One: the tank went up, and a set in Smart-o-Matic cuts from channel {} to the news flash", CHANNELS[self.channel]));
+        self.tune(ISS);
+        self.iss.break_in(rise);
+        true
     }
 
     /// Whether Smart-o-Matic has seen enough of this channel. The first time it's asked on a channel, it makes up its mind: the
@@ -1330,6 +1362,7 @@ fn run(name: &str, stop: &AtomicBool, shared: &Shared) {
         let autostart = shared.autostart.load(Ordering::Relaxed);
         tv.set_game(has_game, has_game && (game_on || autostart));
         tv.set_iss(crate::iss::switched_on());
+        tv.set_news(crate::iss::breaking());
         tv.evicted = shared.console_evicted.lock().ok().and_then(|e| *e);
         let mut changed = false;
         // The console's been asked for by name, as opposed to come across: with no game, that's the way to the games.
@@ -2338,6 +2371,111 @@ mod tests {
         tv.press(Button::ChannelDown);
         let next = moves(&mut tv, 1_060_000, 60 * SECOND);
         assert!(next.first().is_some_and(|(at, from, _)| *from == 4 && (1_062_000..=1_063_000 + 2 * STEP).contains(at)), "{next:?}");
+    }
+
+    /// The tank's `seq`th new value, a rise, at `at_ms`.
+    fn rise(seq: u64, at_ms: u64) -> crate::iss::Rise {
+        crate::iss::Rise { seq, at_ms: at_ms as i64 }
+    }
+
+    /// The set drawing a frame every 33 ms for `ms`, from `at` on: where it went, and when.
+    fn watched(tv: &mut Tv, at: &mut u64, ms: u64) -> Vec<(u64, u32)> {
+        let (w, h) = (85, 48);
+        let mut px = vec![0; w * h * 4];
+        let (mut went, end) = (vec![], *at + ms);
+        while *at < end {
+            let before = channel(tv);
+            tv.set_clock(*at);
+            tv.frame(33, w, h, &mut px, None);
+            if channel(tv) != before {
+                went.push((*at, channel(tv)));
+            }
+            *at += 33;
+        }
+        went
+    }
+
+    #[test]
+    fn breaking_news_cuts_a_shuffling_set_to_number_one_for_the_flash_and_then_it_carries_on() {
+        let mut tv = shuffling(5);
+        tv.set_iss(true);
+        let mut at = 1_000_000;
+        assert_eq!(watched(&mut tv, &mut at, SECOND), [], "on the test card");
+        tv.set_news(Some(rise(2, at - 100)));
+        let went = watched(&mut tv, &mut at, 100);
+        assert_eq!(went.iter().map(|w| w.1).collect::<Vec<_>>(), [ISS], "straight to Number One");
+        assert!(tv.iss.bumping() && tv.iss.flashing(), "and the news flash is on");
+        assert!(tv.shuffle, "still in Smart-o-Matic");
+        // The flash is six seconds, and then it's Number One as Smart-o-Matic landed there: 37 seconds, and up to half as long again.
+        let landed = went[0].0;
+        assert_eq!(watched(&mut tv, &mut at, 10 * SECOND), [], "it stays for the news");
+        assert!(!tv.iss.bumping(), "which is over");
+        let next = watched(&mut tv, &mut at, 50 * SECOND);
+        assert!(next.first().is_some_and(|(t, to)| *to != ISS && (landed + 37 * SECOND..=landed + 56 * SECOND + 100).contains(t)), "{next:?}");
+    }
+
+    #[test]
+    fn breaking_news_leaves_a_set_somebody_chose_alone_and_one_that_is_off_or_starting_up() {
+        let at = 1_000_000;
+        let fresh = Some(rise(2, at - 100));
+        // Held: a person chose that channel.
+        let mut held = on(2, false);
+        held.set_iss(true);
+        held.set_news(fresh);
+        assert_eq!(moves(&mut held, at, 2 * SECOND), [], "held, it stays");
+        // Off, and put away.
+        let mut off = shuffling(5);
+        off.set_iss(true);
+        off.press(Button::TvPower);
+        off.set_news(fresh);
+        assert_eq!(moves(&mut off, at, 2 * SECOND), []);
+        assert!(!off.is_on());
+        // Running through its channels starting up, even were it in Smart-o-Matic.
+        let mut starting = shuffling(5);
+        starting.set_iss(true);
+        starting.start_intro(INTRO_FROM, INTRO_TO);
+        starting.shuffle = true;
+        starting.set_news(fresh);
+        assert_eq!(moves(&mut starting, at, SECOND), []);
+        // Number One switched off.
+        let mut not_on = shuffling(5);
+        not_on.set_news(fresh);
+        assert_eq!(moves(&mut not_on, at, SECOND), []);
+    }
+
+    #[test]
+    fn breaking_news_is_once_in_a_quarter_of_an_hour_and_never_old_news() {
+        // What every set shares, as the daemon keeps it (iss::Flashes): the set tells it it's shown a flash, here by hand.
+        let mut flashes = crate::iss::Flashes::default();
+        let mut tv = shuffling(5);
+        tv.set_iss(true);
+        let mut at = 1_000_000;
+        let news = |tv: &mut Tv, flashes: &mut crate::iss::Flashes, seq: u64, at: u64| {
+            flashes.rose(rise(seq, at));
+            tv.tune(2);
+            tv.set_clock(at + 200);
+            tv.set_news(flashes.due);
+            let cut = tv.breaking_news();
+            if cut {
+                flashes.aired(rise(seq, at));
+            }
+            (cut, channel(tv))
+        };
+        assert_eq!(news(&mut tv, &mut flashes, 2, at), (true, ISS));
+        tv.tune(2);
+        assert!(!tv.breaking_news() && channel(&tv) == 2, "each rise once");
+        at += 10 * 60 * SECOND;
+        assert_eq!(news(&mut tv, &mut flashes, 3, at), (false, 2), "ten minutes on, it's not news");
+        at += 5 * 60 * SECOND;
+        assert_eq!(news(&mut tv, &mut flashes, 4, at), (true, ISS), "a quarter of an hour after the last, it is");
+        // A rise nobody's set got to within the minute is old news.
+        at += 60 * 60 * SECOND;
+        tv.tune(2);
+        tv.set_news(Some(rise(5, at)));
+        tv.set_clock(at + 60 * SECOND);
+        assert!(!tv.breaking_news() && channel(&tv) == 2, "a minute late");
+        tv.set_clock(at + 59 * SECOND);
+        assert!(tv.breaking_news() && channel(&tv) == ISS, "but within it, it's news");
     }
 
     #[test]

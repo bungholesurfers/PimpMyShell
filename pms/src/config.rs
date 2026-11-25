@@ -1420,7 +1420,8 @@ pub struct Twatch {
     pub thumbnails: Option<bool>,
     /// Say so when a favorite goes live.
     pub notify_live: bool,
-    /// The most it plays: "1080p60", "720p60", "720p", "480p" (default) or "360p". It goes lower by itself when it has to.
+    /// The most it plays: "1080p60", "720p60", "720p", "480p" (default), "360p" or "160p". It goes lower by itself when it has to;
+    /// a stream with nothing that low plays the lowest it has.
     pub top_quality: String,
     /// At most how many frames a second each set shows: 0 (default) for every one the stream has, or 30 or 15. Each frame shown
     /// costs the CPU the same whatever the set's size, and those left out cost nothing.
@@ -1442,7 +1443,7 @@ pub struct Twatch {
 
 impl Default for Twatch {
     fn default() -> Self {
-        Twatch { favorites: Vec::new(), more_sets: 3, more_sets_on: true, pictures: "low_memory".into(), thumbnails: None, notify_live: true, top_quality: "480p".into(), frame_rate: 0, higher_favorite: "switch".into(), check_seconds: crate::twatch::live::USUAL_CHECK, check_extra_seconds: crate::twatch::live::USUAL_CHECK_EXTRA, volume: 100, metered_pictures: true, media_controls: "never".into() }
+        Twatch { favorites: Vec::new(), more_sets: 3, more_sets_on: true, pictures: "low_memory".into(), thumbnails: None, notify_live: true, top_quality: crate::twatch::USUAL_QUALITY.into(), frame_rate: 0, higher_favorite: "switch".into(), check_seconds: crate::twatch::live::USUAL_CHECK, check_extra_seconds: crate::twatch::live::USUAL_CHECK_EXTRA, volume: 100, metered_pictures: true, media_controls: "never".into() }
     }
 }
 
