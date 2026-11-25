@@ -185,6 +185,7 @@ pub struct Listener {
     /// What the database said was in the notification center when the listener was last asked, and when that was.
     mark: Option<Mark>,
     asked: Option<std::time::Instant>,
+    db: Db,
 }
 
 /// What's in the notification center, going by the notification platform's database: the newest id it has given out, how
@@ -194,18 +195,61 @@ type Mark = (i64, i64, i64);
 /// How long the listener goes unasked while the database says nothing changed: in case it says so wrongly.
 const RECHECK: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// The notification center's `Mark`, read straight from the database: a read of a file, which costs Windows nothing. Asking
-/// the listener has WpnUserService gather every notification there is, each time: about 57 ms of its time with 260 of them,
-/// and with some setups, a stream of writes to its database. None if the database can't be read.
-fn mark() -> Option<Mark> {
-    let path = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join(r"Microsoft\Windows\Notifications\wpndatabase.db");
-    let db = rusqlite::Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
-    db.query_row(
-        "select coalesce((select Value from Metadata where Key = 'CurrentNotificationId'), 0), count(*), coalesce(max([Order]), 0) from Notification",
-        [],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-    )
-    .ok()
+/// The notification platform's database, kept open between asks: opening it costs about 25 times what the query does
+/// (4.79 M cycles against 0.19 M, measured 2026-11-24), and it's asked twice a second. It's in WAL mode, so each statement
+/// sees what was committed before it, and a connection between statements holds no read transaction that would stand in the
+/// way of the service's checkpoints. Dropped on any error, and opened again at the next ask.
+struct Db {
+    path: Option<PathBuf>,
+    conn: Option<rusqlite::Connection>,
+}
+
+impl Db {
+    fn new() -> Db {
+        let path = std::env::var_os("LOCALAPPDATA").map(|l| PathBuf::from(l).join(r"Microsoft\Windows\Notifications\wpndatabase.db"));
+        Db { path, conn: None }
+    }
+
+    fn ask<T>(&mut self, f: impl FnOnce(&rusqlite::Connection) -> rusqlite::Result<T>) -> Result<T, String> {
+        let db = match &mut self.conn {
+            Some(db) => db,
+            None => {
+                let path = self.path.as_ref().ok_or("no LOCALAPPDATA")?;
+                self.conn.insert(rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|e| e.to_string())?)
+            }
+        };
+        // A toast that's gone by the time it's asked for isn't the connection's fault.
+        f(db).map_err(|e| {
+            if !matches!(e, rusqlite::Error::QueryReturnedNoRows) {
+                self.conn = None;
+            }
+            e.to_string()
+        })
+    }
+
+    /// The notification center's `Mark`, read straight from the database: a read of a file, which costs Windows nothing. Asking
+    /// the listener has WpnUserService gather every notification there is, each time: about 57 ms of its time with 260 of them,
+    /// and with some setups, a stream of writes to its database. None if the database can't be read.
+    fn mark(&mut self) -> Option<Mark> {
+        self.ask(|db| {
+            db.prepare_cached("select coalesce((select Value from Metadata where Key = 'CurrentNotificationId'), 0), count(*), coalesce(max([Order]), 0) from Notification")?
+                .query_row([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        })
+        .ok()
+    }
+
+    /// The toast's XML as the app sent it, and its data-binding values (progress bars bind theirs).
+    fn payload(&mut self, id: u32) -> Result<(String, HashMap<String, String>), String> {
+        self.ask(|db| {
+            let bytes: Vec<u8> = db.prepare_cached("select Payload from Notification where Id = ?1")?.query_row([id], |r| r.get(0))?;
+            let mut data = HashMap::new();
+            if let Ok(mut q) = db.prepare_cached("select Key, Value from NotificationData where NotificationId = ?1")
+                && let Ok(rows) = q.query_map([id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
+                    data.extend(rows.flatten());
+                }
+            Ok((String::from_utf8_lossy(&bytes).into_owned(), data))
+        })
+    }
 }
 
 /// Whether Windows lets PimpMyShell read notifications (Settings > Privacy & security > Notifications). Unknown
@@ -226,9 +270,9 @@ impl Listener {
         if access != UserNotificationListenerAccessStatus::Allowed {
             return Err("notification access denied (Settings > Privacy & security > Notifications)".into());
         }
-        let mut l = Listener { inner, seen: HashSet::new(), apps: HashMap::new(), mark: None, asked: None };
+        let mut l = Listener { inner, seen: HashSet::new(), apps: HashMap::new(), mark: None, asked: None, db: Db::new() };
         // Whatever is already in the notification center is old news.
-        l.mark = mark();
+        l.mark = l.db.mark();
         l.seen = l.current()?.iter().filter_map(|n| n.Id().ok()).collect();
         l.asked = Some(std::time::Instant::now());
         Ok(l)
@@ -243,7 +287,7 @@ impl Listener {
     /// came or went (read first, so that what comes meanwhile is seen next time), or now and then in case; or every time, if the
     /// database can't be read.
     pub fn poll(&mut self) -> Result<Vec<Incoming>, String> {
-        let mark = mark();
+        let mark = self.db.mark();
         if mark.is_some() && mark == self.mark && self.asked.is_some_and(|t| t.elapsed() < RECHECK) {
             return Ok(Vec::new());
         }
@@ -315,7 +359,7 @@ impl Listener {
             more: 0,
             package,
         };
-        if let Err(err) = payload(id).and_then(|(xml, data)| t.read_payload(&xml, &data)) {
+        if let Err(err) = self.db.payload(id).and_then(|(xml, data)| t.read_payload(&xml, &data)) {
             // Text-only fallback straight from the listener.
             crate::log(format!("couldn't read toast {id}'s layout ({err}): showing its text only"));
             let texts: Vec<String> = n
@@ -343,19 +387,6 @@ fn stays(scenario: &str, buttons: usize) -> bool {
         "reminder" => buttons > 0,
         _ => false,
     }
-}
-
-/// The toast's XML as the app sent it, and its data-binding values (progress bars bind theirs).
-fn payload(id: u32) -> Result<(String, HashMap<String, String>), String> {
-    let path = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join(r"Microsoft\Windows\Notifications\wpndatabase.db");
-    let db = rusqlite::Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|e| e.to_string())?;
-    let bytes: Vec<u8> = db.query_row("select Payload from Notification where Id = ?1", [id], |r| r.get(0)).map_err(|e| e.to_string())?;
-    let mut data = HashMap::new();
-    if let Ok(mut q) = db.prepare("select Key, Value from NotificationData where NotificationId = ?1")
-        && let Ok(rows) = q.query_map([id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
-            data.extend(rows.flatten());
-        }
-    Ok((String::from_utf8_lossy(&bytes).into_owned(), data))
 }
 
 fn attr(el: &XmlElement, name: &str) -> String {
@@ -1127,5 +1158,28 @@ mod tests {
         let b = Banners::parse(text);
         assert_eq!(b.managed, vec![("A".into(), Orig::Unset), ("B".into(), Orig::NoKey), ("C".into(), Orig::Value(1))]);
         assert_eq!(b.text(), text);
+    }
+
+    /// The kept connection rests on WAL mode letting each statement see what was committed since the last: a database like
+    /// the notification platform's, written by another connection between two marks.
+    #[test]
+    fn a_kept_connection_sees_new_notifications() {
+        let path = std::env::temp_dir().join(format!("pms-wpndb-test-{}.db", std::process::id()));
+        let w = rusqlite::Connection::open(&path).unwrap();
+        w.execute_batch("pragma journal_mode = wal; create table Metadata (Key text, Value integer); create table Notification (Id integer, [Order] integer, Payload blob); create table NotificationData (NotificationId integer, Key text, Value text); insert into Metadata values ('CurrentNotificationId', 1); insert into Notification values (1, 1, x'3c612f3e');").unwrap();
+        let mut db = Db { path: Some(path.clone()), conn: None };
+        assert_eq!(db.mark(), Some((1, 1, 1)));
+        w.execute_batch("update Metadata set Value = 2; insert into Notification values (2, 2, x'3c622f3e'); insert into NotificationData values (2, 'p', '0.5');").unwrap();
+        assert_eq!(db.mark(), Some((2, 2, 2)));
+        assert_eq!(db.payload(2).unwrap(), ("<b/>".to_string(), HashMap::from([("p".to_string(), "0.5".to_string())])));
+        // One that's gone keeps the connection; and between asks it doesn't hold up a whole checkpoint (0: not busy).
+        assert!(db.payload(9).is_err() && db.conn.is_some());
+        w.execute("delete from Notification where Id = 1", []).unwrap();
+        assert_eq!(w.query_row("pragma wal_checkpoint(truncate)", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        assert_eq!(db.mark(), Some((2, 1, 2)));
+        drop((db, w));
+        for end in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{end}", path.display()));
+        }
     }
 }

@@ -1822,7 +1822,7 @@ fn push(args: &[String]) -> R<String> {
     let text = args.get(1).ok_or("missing <text>")?.clone();
     let values: Vec<f64> = args[2..].iter().map(|v| v.parse::<f64>().unwrap_or(f64::NAN)).collect();
     let finite = |v: Option<&f64>| v.copied().filter(|v| v.is_finite());
-    let first_value = STRIP.with_borrow_mut(|s| -> R<bool> {
+    let first_value = STRIP.with_borrow_mut(|s| -> R<(bool, bool)> {
         let s = s.as_mut().ok_or("no meters; `meters add` first")?;
         let m = s.meters.get_mut(i).ok_or_else(|| format!("no meter #{i}"))?;
         m.text = text;
@@ -1853,13 +1853,22 @@ fn push(args: &[String]) -> R<String> {
                 };
             }
         }
-        draw(m)?;
+        // One that's hidden keeps what it's told (a history, its samples) but isn't drawn, which is work for the UI thread
+        // that nobody sees: it's drawn when it shows again (`presence`).
+        let hidden = m.presence == Presence::Hidden;
+        if !hidden {
+            draw(m)?;
+        }
         let first = m.presence == Presence::Pending;
         if first {
             m.presence = Presence::Shown;
         }
-        Ok(first)
+        Ok((first, hidden))
     })?;
+    let (first_value, hidden) = first_value;
+    if hidden {
+        return Ok(String::new());
+    }
     request_frame();
     crate::tooltip::refresh(i);
     if first_value {
@@ -1881,6 +1890,12 @@ fn presence(i: usize, on: bool) -> R<String> {
             (false, Presence::Pending) => Presence::Hidden,
             (_, p) => p,
         };
+        // What it was told while hidden wasn't drawn (`push`).
+        if before == Presence::Hidden && m.presence == Presence::Shown && !m.text.is_empty()
+            && let Err(e) = draw(m)
+        {
+            crate::log(format!("meter #{i}: {e}"));
+        }
         Some((before, m.presence))
     })
     .flatten()

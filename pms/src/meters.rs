@@ -34,6 +34,8 @@ const GPU_ENGINES: &str = r"\GPU Engine(*)\Utilization Percentage";
 /// `disks` and `nics` meters: per disk (write, read) and per interface (sent, received).
 const DISK_RATES: [&str; 2] = [r"\PhysicalDisk(*)\Disk Write Bytes/sec", r"\PhysicalDisk(*)\Disk Read Bytes/sec"];
 const NIC_RATES: [&str; 2] = [r"\Network Interface(*)\Bytes Sent/sec", r"\Network Interface(*)\Bytes Received/sec"];
+/// A plain count of every `\Network Interface(*)` instance, which lists them from one collection (a rate needs two).
+const NIC_LISTING: &str = r"\Network Interface(*)\Current Bandwidth";
 /// A GPU engine at least this busy (%) is working: the desktop keeps some engines at a trace, which is idle.
 const ENGINE_BUSY: f64 = 0.5;
 /// How often what's known of the disks and interfaces (names, models, the internet route) is looked up again.
@@ -329,10 +331,12 @@ struct Group {
     cycles: Option<Cycles>,
     /// The GPU Engine utilization counter, if an `engines` meter is in this group.
     engines: Option<PDH_HCOUNTER>,
-    /// Per-disk and per-interface rates (DISK_RATES, NIC_RATES), if a `disks` / `nics` meter is in this group.
+    /// Per-disk and per-interface rates (DISK_RATES; `Nics`), if a `disks` / `nics` meter is in this group.
     disks: Option<[PDH_HCOUNTER; 2]>,
-    nics: Option<[PDH_HCOUNTER; 2]>,
+    nics: Option<Nics>,
     meters: Vec<usize>,
+    /// What the GPU Engine counter's instances are read into, kept from one tick to the next.
+    buf: Vec<u64>,
 }
 
 /// Per instance, the rates of a pair of counters (`disks`: write, read; `nics`: sent, received).
@@ -364,13 +368,126 @@ struct Cycles {
 impl Group {
     /// Whether the group's query has counters to collect.
     fn reads(&self) -> bool {
-        !self.counters.is_empty() || self.cores.is_some() || self.engines.is_some() || self.disks.is_some() || self.nics.is_some()
+        !self.counters.is_empty() || self.cores.is_some() || self.engines.is_some() || self.disks.is_some()
     }
 }
 
 impl Drop for Group {
     fn drop(&mut self) {
         unsafe { PdhCloseQuery(self.query) };
+    }
+}
+
+/// The `nics` meter's readings. `\Network Interface(*)` used to be collected with the rest at every tick, the dearest of the
+/// counters (2.94 M cycles a collection, against 0.22 M for asking each interface for its byte counts, measured 2026-11-24).
+/// Its instances still say which interfaces there are, as they always have; but they're listed only now and then, in a query
+/// of their own, and the rates come from each one's byte counts (`devices::octets`). An instance with no interface of its own
+/// to ask (no adapter matched it, or another instance has that one) gets its rates from the counters as before, which are
+/// then collected at every tick.
+struct Nics {
+    query: PDH_HQUERY,
+    listing: PDH_HCOUNTER,
+    rates: [PDH_HCOUNTER; 2],
+    /// The instances, sorted, as last listed, and when; and how many interfaces Windows had then: when that changes, one came
+    /// or went, and they're listed again. Lost: an interface that was there is gone.
+    instances: Vec<String>,
+    listed: Option<Instant>,
+    interfaces: u32,
+    lost: bool,
+    /// The query was collected this tick, for the listing.
+    fresh: bool,
+    /// Each interface's (sent, received) byte counts at the last reading, and when that was.
+    counts: HashMap<u64, (Instant, [u64; 2])>,
+}
+
+impl Drop for Nics {
+    fn drop(&mut self) {
+        unsafe { PdhCloseQuery(self.query) };
+    }
+}
+
+impl Nics {
+    fn new() -> Result<Nics, String> {
+        let mut query = PDH_HQUERY::default();
+        pdh(unsafe { PdhOpenQueryW(PCWSTR::null(), 0, &mut query) }, "PdhOpenQuery")?;
+        // From here on Drop closes the query, including on the error paths below.
+        let mut n = Nics {
+            query,
+            listing: PDH_HCOUNTER::default(),
+            rates: [PDH_HCOUNTER::default(); 2],
+            instances: Vec::new(),
+            listed: None,
+            interfaces: 0,
+            lost: false,
+            fresh: false,
+            counts: HashMap::new(),
+        };
+        pdh(unsafe { PdhAddEnglishCounterW(query, &HSTRING::from(NIC_LISTING), 0, &mut n.listing) }, NIC_LISTING)?;
+        for (h, path) in n.rates.iter_mut().zip(NIC_RATES) {
+            pdh(unsafe { PdhAddEnglishCounterW(query, &HSTRING::from(path), 0, h) }, path)?;
+        }
+        Ok(n)
+    }
+
+    /// The instances, listed again if it's been DEVICE_REFRESH, or an interface came or went.
+    fn list(&mut self, now: Instant) -> &[String] {
+        let interfaces = crate::devices::interface_count();
+        if self.lost || interfaces != self.interfaces || self.listed.is_none_or(|t| now.duration_since(t) >= DEVICE_REFRESH) {
+            self.fresh = unsafe { PdhCollectQueryData(self.query) } == 0;
+            if self.fresh
+                && let Ok(all) = instances(self.listing)
+            {
+                self.instances = all.into_iter().map(|(name, _)| name).filter(|name| name != "_Total").collect();
+                self.instances.sort();
+            }
+            (self.listed, self.interfaces, self.lost) = (Some(now), interfaces, false);
+        }
+        &self.instances
+    }
+
+    /// Each instance's (sent, received) bytes a second since the last reading. `known`: what's known of the instances'
+    /// interfaces. An interface's first reading is of nothing yet, and says 0.
+    fn read(&mut self, known: &[crate::devices::Nic]) -> Rates {
+        let now = Instant::now();
+        let mut out = Rates::new();
+        let mut counts = HashMap::new();
+        let mut by_counter = false;
+        for instance in &self.instances {
+            let luid = known.iter().find(|n| &n.instance == instance).and_then(|n| n.luid).filter(|l| !counts.contains_key(l));
+            let Some(luid) = luid else {
+                by_counter = true;
+                continue;
+            };
+            let Some(c) = crate::devices::octets(luid) else {
+                (by_counter, self.lost) = (true, true);
+                continue;
+            };
+            let rate = match self.counts.get(&luid) {
+                Some((at, was)) if now > *at => {
+                    let secs = now.duration_since(*at).as_secs_f64();
+                    [0, 1].map(|j| c[j].saturating_sub(was[j]) as f64 / secs)
+                }
+                _ => [0.0; 2],
+            };
+            out.insert(instance.clone(), rate);
+            counts.insert(luid, (now, c));
+        }
+        self.counts = counts;
+        if by_counter {
+            if !self.fresh {
+                unsafe { PdhCollectQueryData(self.query) };
+            }
+            let counted = rates(self.rates);
+            for instance in &self.instances {
+                if !out.contains_key(instance)
+                    && let Some(r) = counted.get(instance)
+                {
+                    out.insert(instance.clone(), *r);
+                }
+            }
+        }
+        self.fresh = false;
+        out
     }
 }
 
@@ -443,7 +560,7 @@ pub struct Sampler {
     /// Show software adapters (Microsoft Basic Render Driver) too.
     software_gpus: bool,
     /// NVIDIA's management library, for its GPUs' power states.
-    nvml: Option<crate::nvml::Nvml>,
+    nvml: Option<std::sync::Arc<crate::nvml::Nvml>>,
     warned: HashSet<String>,
     /// What's known of the disks and interfaces the counters list, and when it was looked up (again when their
     /// instances change, or after DEVICE_REFRESH).
@@ -583,6 +700,7 @@ impl Sampler {
                 disks: None,
                 nics: None,
                 meters: members,
+                buf: Vec::new(),
             };
             let mut wanted = Vec::new();
             for &i in &group.meters {
@@ -625,7 +743,7 @@ impl Sampler {
                     group.disks = Some(pair(DISK_RATES)?);
                 }
                 if m.spec.style == Style::Nics && group.nics.is_none() {
-                    group.nics = Some(pair(NIC_RATES)?);
+                    group.nics = Some(Nics::new()?);
                 }
             }
             for (name, spec) in &config.counters {
@@ -661,7 +779,7 @@ impl Sampler {
             gpus,
             gpus_checked: Instant::now(),
             software_gpus: config.software_gpus,
-            nvml: if config.meters.iter().any(|m| m.style == Style::Engines) { crate::nvml::Nvml::open() } else { None },
+            nvml: if config.meters.iter().any(|m| m.style == Style::Engines) { crate::nvml::Nvml::shared() } else { None },
             warned: HashSet::new(),
             disks: Vec::new(),
             nics: Vec::new(),
@@ -895,7 +1013,8 @@ impl Sampler {
                 (Some((u, k)), Some(cycles)) => Some(core_values(cpus, u, k, cycles)),
                 _ => None,
             };
-            let engines = self.groups[gi].engines.map(|h| if demo_gpus().is_some() { demo_engines() } else { engine_utilization(h) });
+            let g = &mut self.groups[gi];
+            let engines = g.engines.map(|h| if demo_gpus().is_some() { demo_engines() } else { engine_utilization(h, &mut g.buf) });
             // The demo's memory pies: their counters are of adapters that aren't there.
             for (k, gpu) in demo_gpus().unwrap_or_default().iter().filter(|g| g.memory > 0.0).enumerate() {
                 env.insert(format!("vram_gpu{k}"), gpu.memory * (0.15 + 0.7 * demo_wave(k as f64)));
@@ -905,8 +1024,9 @@ impl Sampler {
                 self.gpus_checked = Instant::now();
             }
             let disks = self.groups[gi].disks.map(rates);
-            let nics = self.groups[gi].nics.map(rates);
-            self.know_devices(disks.as_ref(), nics.as_ref(), now);
+            let listed = self.groups[gi].nics.as_mut().map(|n| n.list(now).to_vec());
+            self.know_devices(disks.as_ref(), listed.as_deref(), now);
+            let nics = self.groups[gi].nics.as_mut().map(|n| n.read(&self.nics));
             for mi in self.groups[gi].meters.clone() {
                 out.extend(self.push_lines(mi, &env, cores.as_deref(), engines.as_ref(), [disks.as_ref(), nics.as_ref()], now));
             }
@@ -916,11 +1036,12 @@ impl Sampler {
 
     /// Look up the disks and interfaces again if the counters list others than we know of, or it's been a while
     /// (an address, the route to the internet, free space can change).
-    fn know_devices(&mut self, disks: Option<&Rates>, nics: Option<&Rates>, now: Instant) {
+    /// `nics`: the interfaces' instances, sorted.
+    fn know_devices(&mut self, disks: Option<&Rates>, nics: Option<&[String]>, now: Instant) {
         let stale = self.devices_checked.is_none_or(|t| now.duration_since(t) >= DEVICE_REFRESH);
         let differ = |known: Vec<&String>, seen: Option<&Rates>| seen.is_some_and(|s| s.len() != known.len() || known.iter().any(|k| !s.contains_key(*k)));
         let new_disks = differ(self.disks.iter().map(|d| &d.instance).collect(), disks);
-        let new_nics = differ(self.nics.iter().map(|n| &n.instance).collect(), nics);
+        let new_nics = nics.is_some_and(|s| s.len() != self.nics.len() || self.nics.iter().any(|n| !s.contains(&n.instance)));
         if !(stale || new_disks || new_nics) || (disks.is_none() && nics.is_none()) {
             return;
         }
@@ -933,7 +1054,7 @@ impl Sampler {
             self.disks = crate::devices::disks(&sorted(d));
         }
         if let Some(n) = nics {
-            self.nics = crate::devices::nics(&sorted(n));
+            self.nics = crate::devices::nics(n);
         }
         self.devices_checked = Some(now);
     }
@@ -1112,11 +1233,12 @@ impl Sampler {
                 (format_value(total, &m.spec), flat.iter().map(|v| if scale > 0.0 && v.is_finite() { v / scale } else { 0.0 }).collect())
             }
             Style::Engines => {
-                let util = engines.cloned().unwrap_or_default();
+                let none = HashMap::new();
+                let util = engines.unwrap_or(&none);
                 // Busy engines are noted as working now; ones at a trace are noted too, as having worked long ago
                 // (no bar of their own once engines fall off, but a GPU that's never been busy still has one).
                 let long_ago = now.checked_sub(Duration::from_secs(m.spec.hold_seconds.unwrap_or(15) + 1)).unwrap_or(now);
-                for (k, v) in &util {
+                for (k, v) in util {
                     if *v >= ENGINE_BUSY {
                         m.engines.insert(k.clone(), now);
                     } else if *v > 0.0 {
@@ -1255,6 +1377,7 @@ impl Sampler {
         }
 
         let mut out = pre;
+        let was = m.shown;
         let show = match (m.shown, absent) {
             (None, absent) => !absent,
             (Some(false), absent) => !absent,
@@ -1270,6 +1393,13 @@ impl Sampler {
                 out.push(format!("meters presence {i} {}", if show { "on" } else { "off" }));
             }
             m.shown = Some(show);
+        }
+        // One that's been hidden since before this tick isn't pushed: it would only be work for the taskbar's UI thread. It
+        // gets this tick's reading with the push that shows it again. (The one that says it's leaving still goes with a push,
+        // which it shrinks away showing.) A history goes on being pushed, as its graph is of the whole time it spans, which a
+        // gap would squeeze out of it; the TAP keeps the samples, and draws them once it shows.
+        if was == Some(false) && !show && m.spec.style != Style::History {
+            return out;
         }
         let mut line = format!("meters push {i} {}", q(&text));
         for n in numbers {
@@ -1293,11 +1423,21 @@ fn engine_key(name: &str) -> Option<EngineKey> {
     Some((luid.to_ascii_lowercase(), phys.parse().ok()?, eng.parse().ok()?, kind.to_string()))
 }
 
-/// Utilization % per engine, summed over the processes using it.
-fn engine_utilization(handle: PDH_HCOUNTER) -> HashMap<EngineKey, f64> {
-    let mut out: HashMap<EngineKey, f64> = HashMap::new();
-    for (name, v) in instances(handle).unwrap_or_default() {
-        if let Some(k) = engine_key(&name).filter(|k| !skipped_gpu(&k.0)) {
+/// Utilization % per engine, summed over the processes using it. There's an instance for each process and engine, 251 here and
+/// a couple of thousand on a PC full of browsers, so they're summed by engine as they come, from the names in `buf` (kept from
+/// one tick to the next); the key, and whether it's a software adapter's, are made once per engine.
+fn engine_utilization(handle: PDH_HCOUNTER, buf: &mut Vec<u64>) -> HashMap<EngineKey, f64> {
+    const LUID: [u16; 5] = [b'l' as u16, b'u' as u16, b'i' as u16, b'd' as u16, b'_' as u16];
+    let mut by_engine: HashMap<&[u16], f64> = HashMap::new();
+    for (name, v) in instance_items(handle, buf).into_iter().flatten() {
+        if let Some(at) = name.windows(LUID.len()).position(|w| w == LUID) {
+            *by_engine.entry(&name[at..]).or_default() += v;
+        }
+    }
+    let skipped = skipped_gpus();
+    let mut out: HashMap<EngineKey, f64> = HashMap::with_capacity(by_engine.len());
+    for (engine, v) in by_engine {
+        if let Some(k) = engine_key(&String::from_utf16_lossy(engine)).filter(|k| !skipped_in(&skipped, &k.0)) {
             *out.entry(k).or_default() += v;
         }
     }
@@ -1322,9 +1462,22 @@ fn gate(open: bool, level: f64, at: f64, until: f64) -> bool {
 static SKIPPED_GPUS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 /// Whether an adapter's LUID (as GPU Engine instance names spell it, in any case) is one to leave out.
+#[cfg(test)]
 fn skipped_gpu(luid: &str) -> bool {
+    skipped_in(&skipped_gpus(), luid)
+}
+
+/// The software adapters' LUIDs as they are now: taken once for all of a tick's instances, not locked for each.
+fn skipped_gpus() -> Vec<String> {
+    SKIPPED_GPUS.lock().map(|s| s.clone()).unwrap_or_default()
+}
+
+fn skipped_in(skipped: &[String], luid: &str) -> bool {
+    if skipped.is_empty() {
+        return false;
+    }
     let luid = luid.to_ascii_lowercase();
-    SKIPPED_GPUS.lock().unwrap().iter().any(|s| luid.contains(s))
+    skipped.iter().any(|s| luid.contains(s))
 }
 
 /// Adapter names by LUID, spelled like GPU Engine instance names (`0x00000000_0x0000d1e4`); and, unless
@@ -1352,25 +1505,37 @@ fn gpu_names(software_gpus: bool) -> HashMap<String, String> {
 
 /// Every instance of a counter as (name, value), valid data only.
 pub(crate) fn instances(handle: PDH_HCOUNTER) -> Result<Vec<(String, f64)>, u32> {
+    let mut buf = Vec::new();
+    Ok(instance_items(handle, &mut buf)?.map(|(name, v)| (String::from_utf16_lossy(name), v)).collect())
+}
+
+/// Every instance of a counter as (name, value), valid data only, read into `buf`: the name is in it, as UTF-16 without its
+/// end. For a counter with many instances, a `buf` kept from one tick to the next saves a buffer, and a String for each.
+fn instance_items<'a>(handle: PDH_HCOUNTER, buf: &'a mut Vec<u64>) -> Result<impl Iterator<Item = (&'a [u16], f64)> + 'a, u32> {
     let fmt = PDH_FMT(PDH_FMT_DOUBLE.0 | PDH_FMT_NOCAP100);
     let (mut size, mut count) = (0u32, 0u32);
     let status = unsafe { PdhGetFormattedCounterArrayW(handle, fmt, &mut size, &mut count, None) };
-    if status != PDH_MORE_DATA {
-        return if status == 0 { Ok(Vec::new()) } else { Err(status) };
-    }
-    // The buffer holds the item array followed by the instance name strings.
-    let mut buf = vec![0u64; (size as usize).div_ceil(8)];
-    let items = buf.as_mut_ptr() as *mut PDH_FMT_COUNTERVALUE_ITEM_W;
-    let status = unsafe { PdhGetFormattedCounterArrayW(handle, fmt, &mut size, &mut count, Some(items)) };
-    if status != 0 {
+    if status == 0 {
+        count = 0;
+    } else if status != PDH_MORE_DATA {
         return Err(status);
+    } else {
+        // The buffer holds the item array followed by the instance name strings.
+        let words = (size as usize).div_ceil(8);
+        if buf.len() < words {
+            buf.resize(words, 0);
+        }
+        let status = unsafe { PdhGetFormattedCounterArrayW(handle, fmt, &mut size, &mut count, Some(buf.as_mut_ptr() as *mut PDH_FMT_COUNTERVALUE_ITEM_W)) };
+        if status != 0 {
+            return Err(status);
+        }
     }
-    let items = unsafe { std::slice::from_raw_parts(items, count as usize) };
+    let items: &'a [PDH_FMT_COUNTERVALUE_ITEM_W] = if count == 0 { &[] } else { unsafe { std::slice::from_raw_parts(buf.as_ptr() as *const PDH_FMT_COUNTERVALUE_ITEM_W, count as usize) } };
     Ok(items
         .iter()
         .filter(|it| matches!(it.FmtValue.CStatus, PDH_CSTATUS_VALID_DATA | PDH_CSTATUS_NEW_DATA))
-        .map(|it| (unsafe { it.szName.to_string() }.unwrap_or_default(), unsafe { it.FmtValue.Anonymous.doubleValue }))
-        .collect())
+        // The names point into `buf`, which lives as long as the items do.
+        .map(|it| (if it.szName.is_null() { &[][..] } else { unsafe { it.szName.as_wide() } }, unsafe { it.FmtValue.Anonymous.doubleValue })))
 }
 
 fn read(counter: &Counter) -> Result<f64, String> {
@@ -1389,10 +1554,11 @@ fn read(counter: &Counter) -> Result<f64, String> {
         Agg::Engine => {
             // pid_1234_luid_0x0_0xC1E2_phys_0_eng_3_engtype_Copy -> luid_0x0_0xC1E2_phys_0_eng_3
             let mut engines: HashMap<&str, f64> = HashMap::new();
+            let skipped = skipped_gpus();
             for (name, v) in &values {
                 let key = name.find("luid_").map_or(name.as_str(), |at| &name[at..]);
                 let key = key.find("_engtype").map_or(key, |end| &key[..end]);
-                if skipped_gpu(key) {
+                if skipped_in(&skipped, key) {
                     continue;
                 }
                 *engines.entry(key).or_default() += v;
@@ -1666,5 +1832,84 @@ mod tests {
         }
         let names = gpu_names(true);
         assert!(names.keys().all(|luid| !skipped_gpu(luid)));
+    }
+
+    /// The engines summed as they come, from names kept in a buffer, come to what they did when each instance was a String
+    /// and a key of its own: the same collection read both ways, twice over the same buffer.
+    #[test]
+    fn engines_sum_as_they_did() {
+        let mut query = PDH_HQUERY::default();
+        assert_eq!(unsafe { PdhOpenQueryW(PCWSTR::null(), 0, &mut query) }, 0);
+        let mut h = PDH_HCOUNTER::default();
+        if unsafe { PdhAddEnglishCounterW(query, &HSTRING::from(GPU_ENGINES), 0, &mut h) } == 0 {
+            gpu_names(false);
+            unsafe { PdhCollectQueryData(query) };
+            std::thread::sleep(Duration::from_millis(250));
+            unsafe { PdhCollectQueryData(query) };
+            let mut old: HashMap<EngineKey, f64> = HashMap::new();
+            for (name, v) in instances(h).unwrap() {
+                if let Some(k) = engine_key(&name).filter(|k| !skipped_gpu(&k.0)) {
+                    *old.entry(k).or_default() += v;
+                }
+            }
+            let mut buf = Vec::new();
+            for _ in 0..2 {
+                let new = engine_utilization(h, &mut buf);
+                assert_eq!(new.len(), old.len());
+                for (k, v) in &old {
+                    assert!((new[k] - v).abs() < 1e-9, "{k:?}: {} against {v}", new[k]);
+                }
+            }
+        }
+        unsafe { PdhCloseQuery(query) };
+    }
+
+    /// An interface's byte counts are what `\Network Interface(*)`'s byte rates count: the counters' raw values are the same
+    /// totals, read a moment apart. On this PC's interfaces, whatever they are; and each listed one has a reading.
+    #[test]
+    fn nic_counts_are_the_counters() {
+        let mut n = Nics::new().unwrap();
+        let listed = n.list(Instant::now()).to_vec();
+        let known = crate::devices::nics(&listed);
+        let raw = |h: PDH_HCOUNTER| -> HashMap<String, i64> {
+            let (mut size, mut count) = (0u32, 0u32);
+            assert_eq!(unsafe { PdhGetRawCounterArrayW(h, &mut size, &mut count, None) }, PDH_MORE_DATA);
+            let mut buf = vec![0u64; (size as usize).div_ceil(8)];
+            assert_eq!(unsafe { PdhGetRawCounterArrayW(h, &mut size, &mut count, Some(buf.as_mut_ptr() as *mut PDH_RAW_COUNTER_ITEM_W)) }, 0);
+            let items = unsafe { std::slice::from_raw_parts(buf.as_ptr() as *const PDH_RAW_COUNTER_ITEM_W, count as usize) };
+            items.iter().map(|it| (unsafe { it.szName.to_string() }.unwrap(), it.RawValue.FirstValue)).collect()
+        };
+        let (sent, received) = (raw(n.rates[0]), raw(n.rates[1]));
+        for nic in known.iter().filter(|k| k.luid.is_some()) {
+            let [out, inn] = crate::devices::octets(nic.luid.unwrap()).unwrap();            for (counted, asked) in [(sent[&nic.instance], out), (received[&nic.instance], inn)] {
+                let apart = (counted - asked as i64).unsigned_abs();
+                assert!(apart < 1 << 20 || apart < asked / 100, "{}: {counted} counted, {asked} asked", nic.label);
+            }
+        }
+        let first = n.read(&known);
+        std::thread::sleep(Duration::from_millis(100));
+        let second = n.read(&known);
+        for instance in known.iter().filter(|k| k.luid.is_some()).map(|k| &k.instance) {
+            assert_eq!(first[instance], [0.0; 2]);
+            assert!(second[instance].iter().all(|r| r.is_finite() && *r >= 0.0));
+        }
+    }
+
+    /// A meter that's hidden is said to be so once, with the push that goes with it, and then isn't pushed until it shows.
+    #[test]
+    fn a_hidden_meter_isnt_pushed() {
+        let config: Config = toml::from_str(
+            "[[meter]]\nlabel = \"gated\"\nstyle = \"bar\"\nexpr = \"1\"\nshow_when = { expr = \"0\", at = 1, until = 0.5 }\n[[meter]]\nlabel = \"always\"\nstyle = \"bar\"\nexpr = \"1\"\n",
+        )
+        .unwrap();
+        let mut s = Sampler::new(&config).unwrap();
+        let now = Instant::now();
+        let first = s.sample_due(now + Duration::from_secs(3600));
+        assert!(first.iter().any(|l| l == "meters presence 0 off") && first.iter().any(|l| l.starts_with("meters push 0 ")), "{first:?}");
+        for hours in 2..4 {
+            let next = s.sample_due(now + Duration::from_secs(3600 * hours));
+            assert!(!next.iter().any(|l| l.starts_with("meters push 0 ") || l.starts_with("meters presence 0")), "{next:?}");
+            assert!(next.iter().any(|l| l.starts_with("meters push 1 ")), "{next:?}");
+        }
     }
 }
