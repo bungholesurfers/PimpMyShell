@@ -10,8 +10,10 @@
 //!   battery, twice as long between looks, and never live.
 //! - **A look** is one GET, a snapshot of all five items, in a session that ends by itself (made to be kept no time at all). A
 //!   live session's ended when it's done with, as the server would otherwise keep it a while.
-//! - **What moves:** nothing, but the flag rippling for 2 s when a new value comes, and the flush's whirlpool for 3 s: each new
-//!   picture costs Explorer a frame for the whole taskbar.
+//! - **What moves:** the flag rippling for 2 s when a new value comes (the pee sloshing, and a drop falling in if it rose), and
+//!   the flush's whirlpool for 3 s; and, while somebody's at the PC, a little now and then (ambient.rs): the astronaut fidgets,
+//!   the ISS goes over, lower thirds pop on, the bug drips. Between those, nothing is sent: each new picture costs Explorer a
+//!   frame for the whole taskbar. Over it, as a TV show's graphics: LIVE, TAPE DELAY or LOS, top left.
 //! - **A flush**, a drain from 30% or more reaching its bottom (plan.rs): FLUSH! on the flag while it's still low, for up to a
 //!   quarter of an hour, a homage on a toilet, and a notification unless you've said not (`[iss] notify_flush`).
 //! - **A click** takes the flag round the station's other water, 5 s each: the waste water, then the drinking water, then back.
@@ -19,14 +21,17 @@
 //! - `PMS_ISS_SOURCE`, for trying it: a file whose text is taken as the server's answer, read again every few seconds and never
 //!   sent anywhere, the channel on whatever the settings say.
 //!
-//! - **PTV's bumps** (bumps.rs, drawn by solid.rs) take the picture over for a few seconds: an ident on the quarter hour and a
-//!   homage on the hour (local time), an ident when somebody's back after ten minutes away, a homage on a toilet when the station
-//!   flushes, and the showroom the first time the channel's watched in a run; each kind dealt round without repeats, by a hash of
-//!   the day and the turn. Only while somebody'd see one (switched on, not on battery, somebody at the PC, the set awake and in
-//!   sight), each in its first minute or not at all, and those that come of something happening not on top of another.
-//!   `[iss] bumps` says how often ("often", "hourly" for the homages on the hour only, or "off"); `pms bump` and the key on the
-//!   remote's card play one now, whatever it says.
+//! - **PTV's bumps** (bumps.rs, drawn by solid.rs) and **shows** (`SHOWS`) take the picture over for a while, by the programming
+//!   clock (`CLOCK`, local time): a homage on the hour and its video's credit after it, the news at :07 and :37, an ident at :15,
+//!   :30 and :45, a feature at :25 (late at night, the metal show); and an ident when somebody's back after ten minutes away, a
+//!   homage on a toilet when the station flushes, and the showroom the first time the channel's watched in a run. Each kind's
+//!   dealt round without repeats, by a hash of the day and the turn. "UP NEXT" says what's coming half a minute before, and the
+//!   tape's tracking goes for two frames going into it. Only while somebody'd see one (switched on, not on battery, somebody at
+//!   the PC, the set awake and in sight), each in its first minute or not at all, and those that come of something happening not
+//!   on top of another. `[iss] bumps` says how often ("often", "hourly" for the homages on the hour only, or "off", which keeps
+//!   the main program still too); `pms bump` and the key on the remote's card play one now, whatever it says.
 
+mod ambient;
 pub mod bumps;
 pub mod look;
 pub mod plan;
@@ -39,7 +44,7 @@ use std::time::{Duration, Instant};
 
 use crate::lang::iss as t;
 use crate::tv::Canvas;
-use look::{Fill, Scene};
+use look::{Card, Fill, OnAir, Scene, Tone};
 
 /// Its channel.
 pub const CHANNEL: u32 = pms_screen::ISS_CHANNEL;
@@ -103,6 +108,10 @@ pub struct Now {
     pub seq: u64,
     /// When it was last emptied, as seen here.
     pub flushed: Option<i64>,
+    /// When it'll be empty, while it drains (seconds since 1970), as the schedule last worked it out; and whether it's watched
+    /// live.
+    pub empty_at: Option<i64>,
+    pub live: bool,
 }
 
 struct Feed {
@@ -115,7 +124,7 @@ struct Feed {
     news: bool,
 }
 
-static FEED: Mutex<Feed> = Mutex::new(Feed { now: Now { online: false, reading: None, checked: None, failures: 0, seq: 0, flushed: None }, plan: plan::Plan::new(), step: None, news: false });
+static FEED: Mutex<Feed> = Mutex::new(Feed { now: Now { online: false, reading: None, checked: None, failures: 0, seq: 0, flushed: None, empty_at: None, live: false }, plan: plan::Plan::new(), step: None, news: false });
 
 /// What the settings say, and whether it's on battery.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -322,8 +331,11 @@ fn checker() {
         }
         let away = AWAY.load(Ordering::Relaxed) || w.battery;
         let step = FEED.lock().map(|mut f| {
-            let step = f.plan.next(unix(), away);
+            let at = unix();
+            let step = f.plan.next(at, away);
             f.step = Some((step, away));
+            f.now.empty_at = if let plan::Doing::Draining(eta) = step.doing { Some(at + eta as i64) } else { None };
+            f.now.live = step.mode == plan::Mode::Live;
             step
         });
         let Ok(step) = step else { return };
@@ -387,7 +399,7 @@ pub enum Tank {
 /// The picture, as `now` has it: on the tour, if it's on; `phase` and `ripple` for the flag (ripple: how much of it is left),
 /// `turn` for a flush's whirlpool.
 pub fn scene(now: &Now, tour: Option<Tank>, ripple: Option<(f32, f32)>, turn: f32, at: i64) -> Scene {
-    let plain = Scene { level: 0.0, fill: Fill::Urine, words: String::new(), small: None, lost: false, bubbles: false, full: false, swirl: None, ripple, bar: None };
+    let plain = Scene { ripple, ..Scene::default() };
     if !now.online {
         return Scene { words: "OFF".into(), bar: Some("SEE SETTINGS"), ripple: None, ..plain };
     }
@@ -417,14 +429,18 @@ pub fn scene(now: &Now, tour: Option<Tank>, ripple: Option<(f32, f32)>, turn: f3
     }
 }
 
-/// A few seconds in which something else has the channel's picture: PTV's idents, and its homages (bumps.rs). Each frame, `ms`
-/// after the last, it draws the whole picture if there's a new one (Some(true)), or has nothing new (Some(false)); or it's over
-/// (None), and the tank's back.
+/// A while in which something else has the channel's picture: PTV's idents, its homages (bumps.rs), and its shows (`SHOWS`). Each
+/// frame, `ms` after the last, it draws the whole picture if there's a new one (Some(true)), or has nothing new (Some(false)); or
+/// it's over (None), and the tank's back. A frame that has nothing new costs nothing: send as few as what's moving needs.
 pub(crate) trait Bump: Send {
     fn frame(&mut self, ms: i64, c: &mut Canvas) -> Option<bool>;
 }
 
-/// One of PTV's bumps, playing: 15 frames a second, each drawn when it's due, at whatever size the screen is then.
+/// How long a homage's credit is held over its last picture, in ms.
+const CREDIT_MS: i64 = 6_000;
+
+/// One of PTV's bumps, playing: 15 frames a second, each drawn when it's due, at whatever size the screen is then. A homage's
+/// last picture is then held under its video's credit.
 struct Playing {
     kind: bumps::Kind,
     ms: i64,
@@ -432,24 +448,83 @@ struct Playing {
     drawn: Option<(usize, usize, usize)>,
     /// How full the tank he carries is.
     tank: f32,
+    /// A homage's credit, and its last picture, to hold.
+    credit: Option<Vec<String>>,
+    last: Vec<[u8; 3]>,
+}
+
+impl Playing {
+    fn new(kind: bumps::Kind, tank: f32) -> Playing {
+        Playing { kind, ms: 0, drawn: None, tank, credit: kind.is_homage().then(|| ambient::credit(kind)), last: Vec::new() }
+    }
+
+    fn put(c: &mut Canvas, picture: &[[u8; 3]]) {
+        for (px, rgb) in c.px.as_chunks_mut::<4>().0.iter_mut().zip(picture) {
+            px.copy_from_slice(&[rgb[2], rgb[1], rgb[0], 255]);
+        }
+    }
 }
 
 impl Bump for Playing {
     fn frame(&mut self, ms: i64, c: &mut Canvas) -> Option<bool> {
         self.ms += ms;
+        let frames = self.kind.frames();
         let f = (self.ms.max(0) * bumps::FPS as i64 / 1000) as usize;
-        if f >= self.kind.frames() {
-            return None;
+        if f >= frames {
+            // Its video's credit, over its last picture, held: one picture, or another if the screen's changed size.
+            let lines = self.credit.as_ref()?;
+            if self.ms >= frames as i64 * 1000 / bumps::FPS as i64 + CREDIT_MS {
+                return None;
+            }
+            if self.drawn == Some((frames, c.w, c.h)) {
+                return Some(false);
+            }
+            if self.drawn.is_none_or(|(_, w, h)| (w, h) != (c.w, c.h)) || self.last.len() != c.w * c.h {
+                self.last = bumps::picture(self.kind, frames - 1, c.w, c.h, self.tank);
+            }
+            self.drawn = Some((frames, c.w, c.h));
+            Self::put(c, &self.last);
+            look::credit_over(c, lines);
+            return Some(true);
         }
         if self.drawn == Some((f, c.w, c.h)) {
             return Some(false);
         }
         self.drawn = Some((f, c.w, c.h));
         let picture = bumps::picture(self.kind, f, c.w, c.h, self.tank);
-        for (px, rgb) in c.px.as_chunks_mut::<4>().0.iter_mut().zip(picture) {
-            px.copy_from_slice(&[rgb[2], rgb[1], rgb[0], 255]);
+        Self::put(c, &picture);
+        if f + 1 == frames {
+            self.last = picture;
         }
         Some(true)
+    }
+}
+
+/// Going into a bump: the main program's last picture, its tape's tracking gone for two frames; then the bump.
+struct Glitch {
+    still: Vec<u8>,
+    ms: i64,
+    drawn: Option<i64>,
+    then: Box<dyn Bump>,
+}
+
+const GLITCH_FRAME_MS: i64 = 67;
+
+impl Bump for Glitch {
+    fn frame(&mut self, ms: i64, c: &mut Canvas) -> Option<bool> {
+        let before = self.ms;
+        self.ms += ms;
+        if self.ms < 2 * GLITCH_FRAME_MS && self.still.len() == c.px.len() {
+            let n = self.ms / GLITCH_FRAME_MS;
+            if self.drawn == Some(n) {
+                return Some(false);
+            }
+            self.drawn = Some(n);
+            look::tracking(c, &self.still, n as u32);
+            return Some(true);
+        }
+        let given = if before < 2 * GLITCH_FRAME_MS { (self.ms - 2 * GLITCH_FRAME_MS).max(0) } else { ms };
+        self.then.frame(given, c)
     }
 }
 
@@ -468,37 +543,144 @@ fn hash(k: &[i64]) -> u32 {
     h.wrapping_mul(0x2C1B_3C6D) ^ (h >> 12)
 }
 
-/// The `turn`th of `kinds` on `day`: each round of them in an order of its own, the day's and the round's, so that none comes
-/// again until all have been. `deck` keeps one kind of turn from another.
-pub fn deal(kinds: &[bumps::Kind], day: i64, turn: i64, deck: i64) -> bumps::Kind {
-    let n = kinds.len().max(1) as i64;
-    let (round, at) = (turn.div_euclid(n), turn.rem_euclid(n));
-    let mut order: Vec<(u32, usize)> = (0..kinds.len()).map(|i| (hash(&[day, round, deck, i as i64]), i)).collect();
+/// Which of `n` things is the `turn`th on `day`: each round of them in an order of its own, the day's and the round's, so that
+/// none comes again until all have been. `deck` keeps one kind of turn from another.
+fn deal_of(n: usize, day: i64, turn: i64, deck: i64) -> usize {
+    let len = n.max(1) as i64;
+    let (round, at) = (turn.div_euclid(len), turn.rem_euclid(len));
+    let mut order: Vec<(u32, usize)> = (0..n.max(1)).map(|i| (hash(&[day, round, deck, i as i64]), i)).collect();
     order.sort_unstable();
-    kinds[order[at as usize].1]
+    order[at as usize].1
 }
 
-/// When it is, for the bumps: today (days since 1970, here), which quarter of an hour it is and how many seconds into it, how
-/// often the settings say (which of `BUMPS`), whether anybody'd see one (switched on, not on battery, somebody at the PC), and
-/// the last time somebody came back to it after a while away (how many times, and when, in ms since 1970).
+/// The `turn`th of `kinds` on `day`, as `deal_of` deals them.
+pub fn deal(kinds: &[bumps::Kind], day: i64, turn: i64, deck: i64) -> bumps::Kind {
+    kinds[deal_of(kinds.len(), day, turn, deck).min(kinds.len().saturating_sub(1))]
+}
+
+// --- The programming clock ------------------------------------------------------------------------------------------------------
+
+/// What a slot of PTV's hour plays.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Prog {
+    /// A homage, and its credit after it.
+    Homage,
+    Ident,
+    /// One of `SHOWS`, by its name.
+    Show(&'static str),
+    /// The feature: late at night `LATE`, otherwise one of `FEATURES`, dealt.
+    Feature,
+}
+
+/// PTV's hour, local time: what plays when, in seconds into the hour. The hour's homage is the one that "hourly" keeps.
+pub const CLOCK: [(i64, Prog); 7] = [(0, Prog::Homage), (7 * 60, Prog::Show("news")), (15 * 60, Prog::Ident), (25 * 60, Prog::Feature), (30 * 60, Prog::Ident), (37 * 60, Prog::Show("news")), (45 * 60, Prog::Ident)];
+/// The feature at :25: from 22:00 to 02:00 the metal show, otherwise one of these, dealt round by the day and the hour.
+const LATE: &str = "metal";
+const LATE_FROM: i64 = 22;
+const LATE_TO: i64 = 2;
+const FEATURES: [&str; 2] = ["throne", "crib"];
+
+/// A show of PTV's: its name (for `pms bump` and the clock), what it's called on screen (`UP NEXT`), and what plays it, if it's
+/// been made: a show is a `Bump`, made from how it is now when it starts.
+pub(crate) struct Show {
+    pub name: &'static str,
+    pub title: crate::lang::ptv::Id,
+    pub play: Option<Play>,
+}
+
+/// What starts a show: from how it is now, the show, playing.
+pub(crate) type Play = fn(&Now) -> Box<dyn Bump>;
+
+/// Every show the clock names. One that isn't made yet (`play: None`) is left out wherever it's due, as if its slot weren't there;
+/// putting one on the air is its line here: `play: Some(news::news)`, for a `fn news(now: &Now) -> Box<dyn Bump>`.
+pub(crate) const SHOWS: [Show; 4] = [
+    Show { name: "news", title: crate::lang::ptv::SHOW_NEWS, play: None },
+    Show { name: "metal", title: crate::lang::ptv::SHOW_METAL, play: None },
+    Show { name: "throne", title: crate::lang::ptv::SHOW_THRONE, play: None },
+    Show { name: "crib", title: crate::lang::ptv::SHOW_CRIB, play: None },
+];
+
+/// The show called `name`, as it'd start now: None if there's none, or it isn't made yet.
+pub(crate) fn show(name: &str, now: &Now) -> Option<Box<dyn Bump>> {
+    SHOWS.iter().find(|s| s.name == name)?.play.map(|play| play(now))
+}
+
+/// Which of `SHOWS` is called `name` (or `show-<name>`), if it's made.
+fn on_air(name: &str) -> Option<usize> {
+    let name = name.strip_prefix("show-").unwrap_or(name);
+    SHOWS.iter().position(|s| s.name == name && s.play.is_some())
+}
+
+/// What's due, or asked for: one of the bumps, or one of `SHOWS`, by its place there.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Due {
+    Bump(bumps::Kind),
+    Show(usize),
+}
+
+impl Due {
+    pub fn name(self) -> &'static str {
+        match self {
+            Due::Bump(kind) => kind.name(),
+            Due::Show(i) => SHOWS.get(i).map_or("?", |s| s.name),
+        }
+    }
+
+    /// What `UP NEXT` calls it.
+    fn title(self) -> &'static str {
+        use crate::lang::ptv as p;
+        match self {
+            Due::Bump(kind) if kind.is_homage() => p::SHOW_HOMAGE.t(),
+            Due::Bump(_) => p::SHOW_IDENT.t(),
+            Due::Show(i) => SHOWS.get(i).map_or("", |s| s.title.t()),
+        }
+    }
+}
+
+/// The feature at :25, the `hour`th of `day`.
+fn feature(day: i64, hour: i64) -> &'static str {
+    if !(LATE_TO..LATE_FROM).contains(&hour) { LATE } else { FEATURES[deal_of(FEATURES.len(), day, hour, 6)] }
+}
+
+/// What slot `i` of `CLOCK` plays, in the `hour`th hour of `day`; `often` as the settings say (not: the homage only). None for a
+/// show that isn't made yet.
+fn programme(i: usize, day: i64, hour: i64, often: bool) -> Option<Due> {
+    use bumps::Kind;
+    match CLOCK.get(i)?.1 {
+        Prog::Homage => Some(Due::Bump(deal(&Kind::HOMAGES, day, hour, 1))),
+        _ if !often => None,
+        Prog::Ident => {
+            let n = CLOCK[..i].iter().filter(|(_, p)| *p == Prog::Ident).count() as i64;
+            Some(Due::Bump(deal(&Kind::IDENTS, day, hour * 3 + n, 2)))
+        }
+        Prog::Show(name) => on_air(name).map(Due::Show),
+        Prog::Feature => on_air(feature(day, hour)).map(Due::Show),
+    }
+}
+
+/// When it is, for the bumps: today (days since 1970, here), the hour and how many seconds into it, how often the settings say
+/// (which of `BUMPS`), whether anybody'd see one (switched on, not on battery, somebody at the PC), and the last time somebody came
+/// back to it after a while away (how many times, and when, in ms since 1970).
 #[derive(Clone, Copy, Debug)]
 pub struct When {
     pub day: i64,
-    pub quarter: i64,
-    pub into: i64,
+    pub hour: i64,
+    pub second: i64,
     pub often: usize,
     pub seen: bool,
     pub back: (u64, u64),
     pub now_ms: u64,
 }
 
-/// How far into a quarter of an hour its bump may start: one that's missed is skipped, not saved up.
+/// How far into its slot a bump may start: one that's missed is skipped, not saved up.
 const SLOT_GRACE: i64 = 60;
+/// How long before a slot `UP NEXT` says what's coming.
+const NEXT_UP: i64 = 30;
 /// How soon after somebody's back, and after a flush, theirs may start.
 const BACK_GRACE: u64 = 30_000;
 const FLUSH_GRACE: i64 = 60;
 /// How long after a bump one that comes of something happening (somebody back, a flush, the showroom) may start: not one on top
-/// of another. The quarter hours' aren't held back.
+/// of another. The clock's aren't held back.
 const BETWEEN: u64 = 120_000;
 /// Somebody who hasn't touched the PC for this long isn't there; for this long, is away, and coming back is worth a bump.
 const IDLE_MS: u64 = 60_000;
@@ -543,29 +725,60 @@ impl When {
     pub fn now() -> When {
         let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
         let day = tlcp::days(i64::from(t.wYear), i64::from(t.wMonth), i64::from(t.wDay));
-        let (minute, second) = (i64::from(t.wMinute), i64::from(t.wSecond));
         let w = WANTED.lock().map(|w| *w).unwrap_or(QUIET);
         When {
             day,
-            quarter: i64::from(t.wHour) * 4 + minute / 15,
-            into: (minute % 15) * 60 + second,
+            hour: i64::from(t.wHour),
+            second: i64::from(t.wMinute) * 60 + i64::from(t.wSecond),
             often: w.bumps,
             seen: switched_on() && !w.battery && !IDLE.load(Ordering::Relaxed),
             back: (BACK.load(Ordering::Relaxed), BACK_AT.load(Ordering::Relaxed)),
             now_ms: pms_screen::now_ms(),
         }
     }
+
+    /// Seconds into the day, here.
+    fn clock(&self) -> i64 {
+        self.hour * 3600 + self.second
+    }
+
+    /// Which of `CLOCK`'s slots it's in.
+    fn slot(&self) -> usize {
+        CLOCK.iter().rposition(|(at, _)| *at <= self.second).unwrap_or(0)
+    }
+
+    /// The next slot that plays something `keep` takes, within `within` seconds: how long until it, and what. As the settings have
+    /// it.
+    fn next(&self, within: i64, keep: impl Fn(Due) -> bool) -> Option<(i64, Due)> {
+        let often = self.often == 0;
+        (1..=CLOCK.len()).find_map(|ahead| {
+            let at = self.slot() + ahead;
+            let (i, hours) = (at % CLOCK.len(), (at / CLOCK.len()) as i64);
+            let until = CLOCK[i].0 + hours * 3600 - self.second;
+            let hour = self.hour + hours;
+            let (day, hour) = (self.day + hour.div_euclid(24), hour.rem_euclid(24));
+            if until > within || self.often >= 2 {
+                return None;
+            }
+            programme(i, day, hour, often).filter(|due| keep(*due)).map(|due| (until, due))
+        })
+    }
 }
 
-/// `pms bump [<name>|next] [<tv>]`: one of the bumps (or the next of them all), now, on the TV called `tv`, or on every TV the
-/// settings have. Each goes to Number One's channel for it, and stays there after.
+/// `pms bump [<name>|next] [<tv>]`: one of the bumps or shows (or the next of them all), now, on the TV called `tv`, or on every TV
+/// the settings have. Each goes to Number One's channel for it, and stays there after.
 pub fn bump_now(which: Option<&str>, tv: Option<&str>) -> Result<String, String> {
     let code = match which {
         None | Some("next") => pms_screen::BUMP_ANY,
-        Some(name) => {
-            let kind = bumps::Kind::from_name(name).ok_or_else(|| format!("no bump called {name}: {}", bumps::Kind::ALL.map(|k| k.name()).join(", ")))?;
-            pms_screen::BUMP + kind.index() as u32
-        }
+        Some(name) => match (bumps::Kind::from_name(name), on_air(name)) {
+            (Some(kind), _) => pms_screen::BUMP + kind.index() as u32,
+            (None, Some(i)) => pms_screen::BUMP + SHOW_CODES + i as u32,
+            (None, None) => {
+                let names: Vec<&str> = bumps::Kind::ALL.iter().map(|k| k.name()).chain(SHOWS.iter().filter(|s| s.play.is_some()).map(|s| s.name)).collect();
+                let soon: Vec<&str> = SHOWS.iter().filter(|s| s.play.is_none()).map(|s| s.name).collect();
+                return Err(if soon.contains(&name.strip_prefix("show-").unwrap_or(name)) { format!("{name} isn't on the air yet") } else { format!("no bump or show called {name}: {} (and soon {})", names.join(", "), soon.join(", ")) });
+            }
+        },
     };
     let sets: Vec<String> = match tv {
         Some(tv) => vec![tv.to_string()],
@@ -586,24 +799,43 @@ pub fn bump_now(which: Option<&str>, tv: Option<&str>) -> Result<String, String>
     Ok(format!("PTV's on {}", told.join(", ")))
 }
 
-/// The bump to play when one's asked for by hand (a remote's key, `pms bump`): `kind`, or, None, the next of every kind.
-pub fn asked_for(kind: Option<bumps::Kind>) -> bumps::Kind {
-    kind.unwrap_or_else(|| {
-        let day = (pms_screen::now_ms() / 86_400_000) as i64;
-        deal(&bumps::Kind::ALL, day, ASKED.fetch_add(1, Ordering::Relaxed) as i64, 9)
-    })
+/// Asked for as a channel, past `pms_screen::BUMP`: a show from here on, by its place in `SHOWS`.
+const SHOW_CODES: u32 = 0x100;
+
+/// What to play when one's asked for by hand (a remote's key, `pms bump`), as `which` (the tune's code, past `pms_screen::BUMP`)
+/// says: a bump by its place in `bumps::Kind::ALL`, a show past `SHOW_CODES`; or anything else, the next of everything there is.
+pub fn asked_for(which: u32) -> Due {
+    if let Some(kind) = bumps::Kind::ALL.get(which as usize) {
+        return Due::Bump(*kind);
+    }
+    if let Some(i) = which.checked_sub(SHOW_CODES).map(|i| i as usize).filter(|i| SHOWS.get(*i).is_some_and(|s| s.play.is_some())) {
+        return Due::Show(i);
+    }
+    let shows: Vec<usize> = (0..SHOWS.len()).filter(|i| SHOWS[*i].play.is_some()).collect();
+    let day = (pms_screen::now_ms() / 86_400_000) as i64;
+    let n = deal_of(bumps::Kind::ALL.len() + shows.len(), day, ASKED.fetch_add(1, Ordering::Relaxed) as i64, 9);
+    bumps::Kind::ALL.get(n).map_or_else(|| Due::Show(shows[n - bumps::Kind::ALL.len()]), |k| Due::Bump(*k))
 }
+
+/// How long the heavy rotation's credit is up over the main program, and how long the stand-by card when the signal goes.
+const ROTATION_MS: i64 = 6_000;
+const STAND_BY_MS: i64 = 20_000;
+/// A reading younger than this is live; older, a tape delay.
+const FRESH: i64 = 20 * 60;
 
 /// The channel on one set: what it last showed, and what's moving on it.
 #[derive(Default)]
 pub struct NumberOne {
-    /// The last picture sent, at its size, and whether the channel's number was over it.
+    /// The last picture sent, at its size, and whether the channel's number was over it; and its pixels, for a glitch.
     shown: Option<(Scene, usize, usize, bool)>,
-    /// The tank's new values, as far as it's shown them.
+    still: Vec<u8>,
+    /// The tank's new values, as far as it's shown them, and the level it last saw.
     seen: Option<u64>,
-    /// How long the flag's been rippling, and the whirlpool turning.
+    level: Option<f32>,
+    /// How long the flag's been rippling, and the whirlpool turning; when a drop fell into the pee, in ms since 1970.
     ripple: Option<i64>,
     whirl: Option<i64>,
+    dropped: Option<i64>,
     /// The flush it's shown.
     flush_seen: Option<i64>,
     /// The tour: which tank, and how much longer.
@@ -611,13 +843,18 @@ pub struct NumberOne {
     /// Since the last frame of what's moving.
     since: i64,
     bump: Option<Box<dyn Bump>>,
-    /// The quarter of an hour whose bump it's had its chance at (day, quarter), the last coming back it's seen, and the flush it's
+    /// What's playing, or last played.
+    playing: Option<Due>,
+    /// The slot of the clock whose bump it's had its chance at (day, hour, slot), the last coming back it's seen, and the flush it's
     /// bumped.
-    slot: Option<(i64, i64)>,
+    slot: Option<(i64, i64, usize)>,
     back: Option<u64>,
     flush_bumped: Option<i64>,
     /// When its last bump ended, in ms since 1970: those that come of something happening wait a while after another.
     ended: Option<u64>,
+    /// Since when (ms since 1970) the heavy rotation's credit has been up, and the signal's been lost.
+    rotation: Option<i64>,
+    lost_since: Option<i64>,
 }
 
 impl NumberOne {
@@ -639,9 +876,15 @@ impl NumberOne {
         self.tour.map(|t| t.0)
     }
 
-    /// Plays `kind` now, whatever was on, with the tank he carries `tank` full (0 to 1).
-    pub fn play(&mut self, kind: bumps::Kind, tank: f32) {
-        self.bump = Some(Box::new(Playing { kind, ms: 0, drawn: None, tank }));
+    /// Plays `due` now, whatever was on, as `now` has it; with the tape's tracking going first, from the last picture.
+    pub fn play(&mut self, due: Due, now: &Now) {
+        let bump: Option<Box<dyn Bump>> = match due {
+            Due::Bump(kind) => Some(Box::new(Playing::new(kind, tank_of(now)))),
+            Due::Show(i) => SHOWS.get(i).and_then(|s| show(s.name, now)),
+        };
+        let Some(bump) = bump else { return };
+        self.playing = Some(due);
+        self.bump = Some(if self.still.is_empty() { bump } else { Box::new(Glitch { still: std::mem::take(&mut self.still), ms: 0, drawn: None, then: bump }) });
     }
 
     /// Whether a bump's playing.
@@ -649,15 +892,16 @@ impl NumberOne {
         self.bump.is_some()
     }
 
-    /// The bump that's due, as of `when`, if any: an ident on the quarter hour and a homage on the hour; an ident when somebody's
-    /// back after ten minutes or more away; a homage on a toilet when the station flushes; and the showroom when the channel's
-    /// first tuned to, each run. Only if somebody'd see it, and as often as the settings say (hourly: only the homages on the
-    /// hour). Each in its first minute or not at all.
-    fn bump_due(&mut self, now: &Now, when: &When, at: i64) -> Option<bumps::Kind> {
+    /// What's due, as of `when`, if anything: the clock's, by its slots; an ident when somebody's back after ten minutes or more
+    /// away; a homage on a toilet when the station flushes; and the showroom when the channel's first tuned to, each run. Only if
+    /// somebody'd see it, and as often as the settings say (hourly: only the homages on the hour). Each in its first minute or not
+    /// at all.
+    fn bump_due(&mut self, now: &Now, when: &When, at: i64) -> Option<Due> {
         use bumps::Kind;
         // What's happened while it couldn't be shown isn't saved up for when it can.
         let back = self.back.replace(when.back.0);
-        let slot = (when.day, when.quarter);
+        let i = when.slot();
+        let slot = (when.day, when.hour, i);
         let new_slot = self.slot != Some(slot);
         self.slot = Some(slot);
         let flushed = now.flushed.filter(|f| at - f < FLUSH_GRACE && self.flush_bumped != Some(*f));
@@ -668,26 +912,23 @@ impl NumberOne {
             return None;
         }
         let often = when.often == 0;
-        if new_slot && when.into < SLOT_GRACE {
-            let (hour, quarter) = (when.quarter / 4, when.quarter % 4);
-            if quarter == 0 {
-                return Some(deal(&Kind::HOMAGES, when.day, hour, 1));
-            }
-            if often {
-                return Some(deal(&Kind::IDENTS, when.day, hour * 3 + quarter - 1, 2));
-            }
+        if new_slot
+            && when.second - CLOCK[i].0 < SLOT_GRACE
+            && let Some(due) = programme(i, when.day, when.hour, often)
+        {
+            return Some(due);
         }
         if !often || self.ended.is_some_and(|e| when.now_ms.saturating_sub(e) < BETWEEN) {
             return None;
         }
         if let Some(f) = flushed {
-            return Some(deal(&Kind::TOILETS, when.day, f, 4));
+            return Some(Due::Bump(deal(&Kind::TOILETS, when.day, f, 4)));
         }
         if back.is_some_and(|b| b != when.back.0) && when.now_ms.saturating_sub(when.back.1) < BACK_GRACE {
-            return Some(deal(&Kind::IDENTS, when.day, when.back.0 as i64, 3));
+            return Some(Due::Bump(deal(&Kind::IDENTS, when.day, when.back.0 as i64, 3)));
         }
         if !SHOWROOM.swap(true, Ordering::Relaxed) {
-            return Some(Kind::Showroom);
+            return Some(Due::Bump(Kind::Showroom));
         }
         None
     }
@@ -695,17 +936,19 @@ impl NumberOne {
     /// The next frame into `c`, if there's anything new, `dt` ms after the last. `watched`: past the run through the channels,
     /// where a bump may start.
     pub(crate) fn frame(&mut self, dt: i64, c: &mut Canvas, number_up: bool, watched: bool) -> bool {
-        let when = watched.then(When::now);
-        self.frame_as(dt, c, number_up, &now(), unix(), when.as_ref())
+        let when = When::now();
+        self.frame_as(dt, c, number_up, &now(), when.now_ms as i64, &when, watched)
     }
 
-    fn frame_as(&mut self, dt: i64, c: &mut Canvas, number_up: bool, now: &Now, at: i64, when: Option<&When>) -> bool {
+    #[allow(clippy::too_many_arguments)]
+    fn frame_as(&mut self, dt: i64, c: &mut Canvas, number_up: bool, now: &Now, at_ms: i64, when: &When, watched: bool) -> bool {
+        let at = at_ms.div_euclid(1000);
         if self.bump.is_none()
-            && let Some(when) = when
-            && let Some(kind) = self.bump_due(now, when, at)
+            && watched
+            && let Some(due) = self.bump_due(now, when, at)
         {
-            crate::log(format!("Number One: PTV plays {}", kind.name()));
-            self.play(kind, tank_of(now));
+            crate::log(format!("Number One: PTV plays {}", due.name()));
+            self.play(due, now);
         }
         if let Some(bump) = &mut self.bump {
             match bump.frame(dt, c) {
@@ -715,16 +958,29 @@ impl NumberOne {
                 }
                 None => {
                     self.bump = None;
-                    self.ended = Some(pms_screen::now_ms());
+                    self.ended = Some(when.now_ms);
+                    // Back from a show, or now and then an ident: the heavy rotation's credit. A homage has had its own.
+                    let credited = match self.playing.take() {
+                        Some(Due::Show(_)) => true,
+                        Some(Due::Bump(kind)) => !kind.is_homage() && hash(&[at, 36]).is_multiple_of(2),
+                        None => false,
+                    };
+                    self.rotation = (credited && when.seen && when.often < 2).then_some(at_ms);
                 }
             }
         }
-        // A new value: the flag's planted again. Not the one there was on tuning in.
+        // A new value: the flag's planted again, and the pee sloshes; a drop falls in, if it rose. Not the one there was on tuning
+        // in.
+        let level = now.reading.as_ref().and_then(|r| r.urine);
         if self.seen != Some(now.seq) {
             if self.seen.is_some() {
                 self.ripple = Some(0);
+                if level.zip(self.level).is_some_and(|(new, old)| new > old) {
+                    self.dropped = Some(at_ms);
+                }
             }
             self.seen = Some(now.seq);
+            self.level = level;
         }
         let flushed = now.flushed.filter(|_| flushing(now, at));
         if flushed.is_some() && self.flush_seen != flushed {
@@ -744,15 +1000,82 @@ impl NumberOne {
         }
         let ripple = self.ripple.map(|t| (t as f32 * 0.0055, 1.0 - t as f32 / RIPPLE_MS as f32));
         let turn = self.whirl.map_or(0.0, |t| -(t as f32) * 0.004);
-        let scene = scene(now, self.touring(), ripple, turn, at);
+        let mut scene = scene(now, self.touring(), ripple, turn, at);
+        self.dress(&mut scene, now, at_ms, when, watched);
         let key = (scene, c.w, c.h, number_up);
         if self.shown.as_ref() == Some(&key) {
             return false;
         }
         self.since = 0;
         look::draw(c, &key.0);
+        self.still.clear();
+        self.still.extend_from_slice(c.px);
         self.shown = Some(key);
         true
+    }
+
+    /// The main program as a TV show: what's live, the lower thirds and what's next, the credits, and what moves now and then
+    /// (ambient.rs), over the plain picture.
+    fn dress(&mut self, s: &mut Scene, now: &Now, at_ms: i64, when: &When, watched: bool) {
+        use crate::lang::ptv as p;
+        let at = at_ms.div_euclid(1000);
+        s.drift = ambient::drift(at_ms);
+        let Some(r) = now.reading.as_ref().filter(|_| now.online && now.failures < 3) else {
+            self.lost_since = None;
+            return;
+        };
+        let lost = r.signal == Some(false);
+        if !lost {
+            self.lost_since = None;
+        } else if self.lost_since.is_none() {
+            self.lost_since = Some(at_ms);
+        }
+        let fresh = now.live || (now.failures == 0 && now.checked.is_some_and(|c| at - c < FRESH));
+        let level = r.urine.unwrap_or(0.0);
+        let lively = when.seen && when.often < 2;
+        let m = if lively { ambient::moment(at_ms, level >= ambient::BURSTING_AT) } else { ambient::Moment::default() };
+        let blink = self.ripple.is_some() || self.whirl.is_some() || m.pass.is_some();
+        s.onair = Some(if lost {
+            OnAir { words: p::LOS.t().into(), tone: Tone::Lost, dot: false }
+        } else if fresh {
+            OnAir { words: p::LIVE.t().into(), tone: Tone::Live, dot: !blink || (at_ms / 500) % 2 == 0 }
+        } else {
+            OnAir { words: p::DELAY.t().into(), tone: Tone::Delay, dot: false }
+        });
+        if self.tour.is_some() {
+            return;
+        }
+        s.crossed = level >= ambient::BURSTING_AT && !lost;
+        s.pose = m.pose;
+        s.pass = m.pass;
+        s.drip = m.drip;
+        if s.ripple.is_none() {
+            s.ripple = m.ripple;
+        }
+        s.drop = self.dropped.map(|d| (at_ms - d) / ambient::DROP_STAGE_MS).filter(|st| *st < 6).map(|st| st as u8);
+        // The bottom left: the credit, the stand-by, what's next, a lower third; or the bug.
+        if let Some(from) = self.rotation.filter(|from| at_ms - from < ROTATION_MS) {
+            s.credit = Some(ambient::rotation(r.urine, (2 * (at_ms - from) / ROTATION_MS) as usize));
+            return;
+        }
+        self.rotation = None;
+        if self.lost_since.is_some_and(|l| at_ms - l < STAND_BY_MS) {
+            s.lower = Some(Card { kicker: None, line: p::STAND_BY.t().into() });
+            return;
+        }
+        let next = if watched && when.seen { when.next(NEXT_UP, |_| true) } else { None };
+        if let Some((_, due)) = next {
+            s.lower = Some(Card { kicker: Some(p::UP_NEXT.t().into()), line: due.title().into() });
+            return;
+        }
+        if let Some((k, page)) = m.lower {
+            // What's on next, but for the idents: a programme, not a station's own five seconds.
+            let coming = when.next(3600, |due| !matches!(due, Due::Bump(kind) if !kind.is_homage())).map(|(until, due)| (when.clock() + until, due.title().to_string()));
+            let cards = ambient::cards(now, at, when.clock(), fresh, coming);
+            if !cards.is_empty() {
+                s.lower = Some(cards[(k as usize * 2 + page) % cards.len()].clone());
+            }
+        }
     }
 }
 
@@ -843,6 +1166,19 @@ mod tests {
 
     fn feed() -> Feed {
         Feed { now: Now { online: true, ..Now::default() }, plan: plan::Plan::new(), step: None, news: false }
+    }
+
+    /// Nobody about: no bumps, and nothing moving but what the data says.
+    fn quiet(at_ms: i64) -> When {
+        When { day: 20_000, hour: 3, second: 100, often: 0, seen: false, back: (0, 0), now_ms: at_ms as u64 }
+    }
+
+    fn homage(due: Option<Due>) -> bool {
+        matches!(due, Some(Due::Bump(kind)) if kind.is_homage())
+    }
+
+    fn ident(due: Option<Due>) -> bool {
+        matches!(due, Some(Due::Bump(kind)) if !kind.is_homage())
     }
 
     #[test]
@@ -944,7 +1280,7 @@ mod tests {
         let mut px = vec![0; w * h * 4];
         let mut one = NumberOne::default();
         let mut now = Now { online: true, reading: Some(fixture()), checked: Some(10), seq: 1, ..Now::default() };
-        let mut frame = |one: &mut NumberOne, now: &Now, at: i64| one.frame_as(33, &mut Canvas { w, h, px: &mut px }, false, now, at, None);
+        let mut frame = |one: &mut NumberOne, now: &Now, at: i64| one.frame_as(33, &mut Canvas { w, h, px: &mut px }, false, now, at * 1000, &quiet(at * 1000), false);
         assert!(frame(&mut one, &now, 10), "the first picture");
         assert!(!frame(&mut one, &now, 10), "and nothing new after it");
         // A new value: it ripples for two seconds, a frame every 66 ms or so, then holds still again.
@@ -978,12 +1314,12 @@ mod tests {
         let mut px = vec![0; w * h * 4];
         let now = Now { online: true, reading: Some(fixture()), checked: Some(10), seq: 1, ..Now::default() };
         let mut one = NumberOne::default();
-        one.frame_as(33, &mut Canvas { w, h, px: &mut px }, false, &now, 10, None);
+        one.frame_as(33, &mut Canvas { w, h, px: &mut px }, false, &now, 10_000, &quiet(10_000), false);
         one.tour();
         assert_eq!(one.touring(), Some(Tank::Waste));
         let mut seen = vec![];
         for _ in 0..400 {
-            one.frame_as(33, &mut Canvas { w, h, px: &mut px }, false, &now, 10, None);
+            one.frame_as(33, &mut Canvas { w, h, px: &mut px }, false, &now, 10_000, &quiet(10_000), false);
             if seen.last() != Some(&one.touring()) {
                 seen.push(one.touring());
             }
@@ -1026,18 +1362,18 @@ mod tests {
         use bumps::Kind;
         SHOWROOM.store(true, Ordering::Relaxed);
         let now = Now { online: true, ..Now::default() };
-        let at = |quarter: i64, into: i64| When { day: 20_000, quarter, into, often: 0, seen: true, back: (0, 0), now_ms: 1_000_000 };
+        let at = |quarter: i64, into: i64| When { day: 20_000, hour: quarter / 4, second: quarter % 4 * 900 + into, often: 0, seen: true, back: (0, 0), now_ms: 1_000_000 };
         let mut one = NumberOne::default();
-        assert!(one.bump_due(&now, &at(4, 10), 0).is_some_and(Kind::is_homage), "on the hour, a homage");
+        assert!(homage(one.bump_due(&now, &at(4, 10), 0)), "on the hour, a homage");
         assert_eq!(one.bump_due(&now, &at(4, 20), 0), None, "once");
-        assert!(one.bump_due(&now, &at(5, 5), 0).is_some_and(|k| !k.is_homage()), "a quarter past, an ident");
+        assert!(ident(one.bump_due(&now, &at(5, 5), 0)), "a quarter past, an ident");
         assert_eq!(one.bump_due(&now, &at(6, 90), 0), None, "a minute late: missed, and not saved up");
         assert_eq!(one.bump_due(&now, &at(6, 91), 0), None);
         assert_eq!(one.bump_due(&now, &When { seen: false, ..at(7, 5) }, 0), None, "nobody to see it");
         assert_eq!(one.bump_due(&now, &at(7, 6), 0), None, "and it's not kept for later");
         let mut hourly = NumberOne::default();
         assert_eq!(hourly.bump_due(&now, &When { often: 1, ..at(9, 5) }, 0), None, "hourly: no idents");
-        assert!(hourly.bump_due(&now, &When { often: 1, ..at(12, 5) }, 0).is_some_and(Kind::is_homage));
+        assert!(homage(hourly.bump_due(&now, &When { often: 1, ..at(12, 5) }, 0)));
         let mut off = NumberOne::default();
         assert_eq!(off.bump_due(&now, &When { often: 2, ..at(12, 5) }, 0), None, "off");
         // Somebody back after a while away: an ident; but not one who came back before the set was looking.
@@ -1046,12 +1382,12 @@ mod tests {
         assert!(gap.bump_due(&now, &at(12, 3), 0).is_some(), "but the hour's is the hour's");
         let mut back = NumberOne::default();
         assert_eq!(back.bump_due(&now, &When { back: (3, 999_000), ..at(10, 300) }, 0), None);
-        assert!(back.bump_due(&now, &When { back: (4, 999_000), ..at(10, 301) }, 0).is_some_and(|k| !k.is_homage()));
+        assert!(ident(back.bump_due(&now, &When { back: (4, 999_000), ..at(10, 301) }, 0)));
         assert_eq!(back.bump_due(&now, &When { back: (5, 900_000), ..at(10, 302) }, 0), None, "too long ago");
         // A flush: a homage on a toilet, once.
         let mut flush = NumberOne::default();
         let flushed = Now { flushed: Some(1000), ..now.clone() };
-        assert!(flush.bump_due(&flushed, &at(11, 300), 1010).is_some_and(|k| Kind::TOILETS.contains(&k)));
+        assert!(matches!(flush.bump_due(&flushed, &at(11, 300), 1010), Some(Due::Bump(k)) if Kind::TOILETS.contains(&k)));
         assert_eq!(flush.bump_due(&flushed, &at(11, 301), 1011), None);
         assert_eq!(NumberOne::default().bump_due(&flushed, &at(11, 300), 1000 + FLUSH_GRACE), None, "a flush that's old news");
     }
@@ -1062,21 +1398,163 @@ mod tests {
         let mut px = vec![0; w * h * 4];
         let now = Now { online: true, reading: Some(fixture()), checked: Some(10), seq: 1, ..Now::default() };
         let mut one = NumberOne::default();
-        one.frame_as(33, &mut Canvas { w, h, px: &mut px }, false, &now, 10, None);
+        one.frame_as(33, &mut Canvas { w, h, px: &mut px }, false, &now, 10_000, &quiet(10_000), false);
         let still = px.clone();
-        one.play(bumps::Kind::Tumble, 0.3);
+        one.play(Due::Bump(bumps::Kind::Tumble), &now);
         let (mut drawn, mut ms, mut other) = (0, 0, false);
         while one.bumping() {
-            drawn += usize::from(one.frame_as(16, &mut Canvas { w, h, px: &mut px }, false, &now, 10, None));
+            drawn += usize::from(one.frame_as(16, &mut Canvas { w, h, px: &mut px }, false, &now, 10_000, &quiet(10_000), false));
             other |= one.bumping() && px != still;
             ms += 16;
             assert!(ms < 10_000);
         }
         assert!(other, "the bump's picture, not the tank's");
-        assert!((60..=71).contains(&drawn), "15 frames a second, not 60: {drawn}");
+        assert!((60..=73).contains(&drawn), "15 frames a second, not 60, and two of the tape's tracking: {drawn}");
         assert!((4500..4800).contains(&ms), "{ms}");
         assert_eq!(px, still, "and then the tank's back");
-        assert!(!one.frame_as(16, &mut Canvas { w, h, px: &mut px }, false, &now, 10, None), "holding still");
+        assert!(!one.frame_as(16, &mut Canvas { w, h, px: &mut px }, false, &now, 10_000, &quiet(10_000), false), "holding still");
+    }
+
+    #[test]
+    fn the_clock_plays_what_it_says_and_waits_for_shows_not_made_yet() {
+        use bumps::Kind;
+        assert!(CLOCK.windows(2).all(|w| w[0].0 < w[1].0) && CLOCK[0] == (0, Prog::Homage), "in order, the homage on the hour");
+        assert_eq!(CLOCK.iter().filter(|(_, p)| *p == Prog::Ident).count(), 3);
+        for (_, prog) in CLOCK {
+            if let Prog::Show(name) = prog {
+                assert!(SHOWS.iter().any(|s| s.name == name), "{name} is in SHOWS");
+            }
+        }
+        assert!(FEATURES.iter().chain([&LATE]).all(|f| SHOWS.iter().any(|s| s.name == *f)));
+        // Until a show's made, its slot plays nothing.
+        let news = CLOCK.iter().position(|(_, p)| *p == Prog::Show("news")).unwrap();
+        assert_eq!(programme(news, 20_000, 9, true), on_air("news").map(Due::Show));
+        assert!(homage(programme(0, 20_000, 9, false)), "hourly keeps the homage");
+        assert_eq!(programme(2, 20_000, 9, false), None, "and only that");
+        assert!(ident(programme(2, 20_000, 9, true)));
+        // Late at night, the feature's the metal show; by day, the others, dealt.
+        for hour in [22, 23, 0, 1] {
+            assert_eq!(feature(20_000, hour), LATE);
+        }
+        let day: Vec<&str> = (2..22).map(|h| feature(20_000, h)).collect();
+        assert!(day.iter().all(|f| FEATURES.contains(f)) && FEATURES.iter().all(|f| day.contains(f)));
+        // The idents of an hour and the next ones are dealt round without repeats.
+        let slots: Vec<usize> = (0..CLOCK.len()).filter(|i| CLOCK[*i].1 == Prog::Ident).collect();
+        let mut idents: Vec<Kind> = (0..3).flat_map(|h| slots.iter().map(move |i| (h, *i))).filter_map(|(h, i)| if let Some(Due::Bump(k)) = programme(i, 20_000, h, true) { Some(k) } else { None }).take(7).collect();
+        idents.sort_by_key(|k| k.index());
+        idents.dedup();
+        assert_eq!(idents.len(), 7, "{idents:?}");
+        assert_eq!(on_air("nonsense"), None);
+    }
+
+    #[test]
+    fn up_next_looks_ahead_round_the_hour_and_the_day() {
+        let at = |hour: i64, second: i64| When { day: 20_000, hour, second, often: 0, seen: true, back: (0, 0), now_ms: 0 };
+        let all = |_: Due| true;
+        assert!(matches!(at(9, 15 * 60 - 20).next(30, all), Some((20, d)) if ident(Some(d))));
+        assert_eq!(at(9, 15 * 60 - 40).next(30, all), None, "not yet");
+        assert!(matches!(at(9, 3590).next(30, all), Some((10, d)) if homage(Some(d))), "the next hour's homage");
+        assert_eq!(at(23, 3590).next(30, all).map(|(_, d)| d), programme(0, 20_001, 0, true), "and past midnight, the next day's");
+        assert_eq!(When { often: 2, ..at(9, 3590) }.next(30, all), None, "off");
+    }
+
+    #[test]
+    fn half_a_minute_before_it_says_whats_next_and_the_tape_tracks_going_in() {
+        SHOWROOM.store(true, Ordering::Relaxed);
+        let (w, h) = (85, 48);
+        let mut px = vec![0; w * h * 4];
+        let now = Now { online: true, reading: Some(fixture()), checked: Some(1_000), seq: 1, ..Now::default() };
+        let when = |second: i64| When { day: 20_000, hour: 9, second, often: 0, seen: true, back: (0, 0), now_ms: 1_000_000 };
+        let mut one = NumberOne::default();
+        // Half a minute to the :15: UP NEXT, and the ident's name.
+        one.frame_as(33, &mut Canvas { w, h, px: &mut px }, false, &now, 1_000_000, &when(15 * 60 - 25), true);
+        let lower = one.shown.as_ref().and_then(|s| s.0.lower.clone());
+        assert_eq!(lower.map(|c| (c.kicker, c.line)), Some((Some(crate::lang::ptv::UP_NEXT.t().into()), crate::lang::ptv::SHOW_IDENT.t().into())));
+        let still = px.clone();
+        // On the :15, the ident, after two frames of the tape's tracking going over the picture as it was.
+        assert!(one.frame_as(33, &mut Canvas { w, h, px: &mut px }, false, &now, 1_000_033, &when(15 * 60), true));
+        assert!(one.bumping());
+        let glitched = px.clone();
+        assert_ne!(glitched, still);
+        let same = glitched.chunks(4).zip(still.chunks(4)).filter(|(a, b)| a == b).count();
+        assert!(same > w * h / 3, "the old picture, torn: {same}");
+        let mut frames = 1;
+        for _ in 0..6 {
+            frames += usize::from(one.frame_as(33, &mut Canvas { w, h, px: &mut px }, false, &now, 1_000_033, &when(15 * 60), true));
+        }
+        assert!((3..=4).contains(&frames), "two of the tape, then the ident's: {frames}");
+    }
+
+    #[test]
+    fn a_homage_ends_under_its_videos_credit() {
+        let (w, h) = (85, 48);
+        let mut px = vec![0; w * h * 4];
+        let now = Now { online: true, reading: Some(fixture()), checked: Some(10), seq: 1, ..Now::default() };
+        let mut one = NumberOne::default();
+        one.play(Due::Bump(bumps::Kind::Orbit), &now);
+        let (mut drawn, mut ms, mut last) = (0, 0, Vec::new());
+        while one.bumping() {
+            if one.frame_as(20, &mut Canvas { w, h, px: &mut px }, false, &now, 10_000, &quiet(10_000), false) && one.bumping() {
+                drawn += 1;
+                last = px.clone();
+            }
+            ms += 20;
+            assert!(ms < 20_000);
+        }
+        assert_eq!(drawn, 151, "its 150, and one with the credit, held");
+        assert!((15_900..16_100).contains(&ms), "{ms}");
+        assert!(ambient::credit(bumps::Kind::Orbit).contains(&crate::lang::ptv::TITLE_ORBIT.t().to_string()));
+        let mut plain = vec![0; w * h * 4];
+        Playing::put(&mut Canvas { w, h, px: &mut plain }, &bumps::picture(bumps::Kind::Orbit, 149, w, h, tank_of(&now)));
+        assert_ne!(last, plain, "the credit's over it");
+    }
+
+    #[test]
+    fn pms_bump_knows_the_bumps_and_the_shows() {
+        assert_eq!(asked_for(3), Due::Bump(bumps::Kind::ALL[3]));
+        // A show that isn't made is the next of everything instead.
+        assert!(match asked_for(SHOW_CODES) {
+            Due::Bump(_) => true,
+            Due::Show(i) => SHOWS[i].play.is_some(),
+        });
+        assert!(bump_now(Some("nonsense"), Some("no such tv")).is_err_and(|e| e.contains("ident-tumble") && e.contains("news")));
+        if on_air("news").is_none() {
+            assert!(bump_now(Some("news"), Some("no such tv")).is_err_and(|e| e.contains("on the air")));
+        }
+    }
+
+    /// Frames sent in an hour of the main program, as `now` and `when` have it: what it costs Explorer.
+    fn an_hour(now: &Now, when: When, w: usize, h: usize) -> usize {
+        let mut px = vec![0; w * h * 4];
+        let mut one = NumberOne::default();
+        let mut now = now.clone();
+        let (from, mut t, mut frames) = (1_795_000_000_000i64, 0, 0);
+        while t < 3_600_000 {
+            let at_ms = from + t;
+            now.checked = Some(at_ms / 1000 - 60);
+            frames += usize::from(one.frame_as(50, &mut Canvas { w, h, px: &mut px }, false, &now, at_ms, &When { now_ms: at_ms as u64, ..when }, false));
+            t += 50;
+        }
+        frames
+    }
+
+    #[test]
+    fn an_hour_of_it_costs_about_three_hundred_frames() {
+        let when = When { day: 20_000, hour: 3, second: 100, often: 0, seen: true, back: (0, 0), now_ms: 0 };
+        let mut r = fixture();
+        let filling = Now { online: true, reading: Some(r.clone()), seq: 1, ..Now::default() };
+        r.urine = Some(91.0);
+        r.processor = Some(DISTILLING);
+        let bursting = Now { reading: Some(r.clone()), ..filling.clone() };
+        r.signal = Some(false);
+        let lost = Now { reading: Some(r), ..filling.clone() };
+        for (what, now) in [("filling", &filling), ("bursting", &bursting), ("lost", &lost)] {
+            let n = an_hour(now, when, 85, 48);
+            println!("{what}: {n} frames an hour");
+            assert!((150..=340).contains(&n), "{what}: {n}");
+        }
+        assert!(an_hour(&filling, When { seen: false, ..when }, 85, 48) <= 2, "nobody about: still");
+        assert!(an_hour(&filling, When { often: 2, ..when }, 85, 48) <= 2, "the bumps off: still");
     }
 }
 

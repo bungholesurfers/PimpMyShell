@@ -184,6 +184,15 @@ pub(crate) fn glyph(c: char) -> [u8; 5] {
         '-' => [0, 0, 7, 0, 0],
         '[' => [3, 2, 2, 2, 3],
         ']' => [6, 2, 2, 2, 6],
+        '\'' => [2, 2, 0, 0, 0],
+        '"' => [5, 5, 0, 0, 0],
+        '#' => [5, 7, 5, 7, 5],
+        '+' => [0, 2, 7, 2, 0],
+        '>' => [4, 2, 1, 2, 4],
+        '<' => [1, 2, 4, 2, 1],
+        '&' => [2, 5, 2, 5, 3],
+        '=' => [0, 7, 0, 7, 0],
+        '*' => [0, 5, 2, 5, 0],
         _ => [0; 5],
     }
 }
@@ -627,8 +636,8 @@ impl Tv {
         self.on && !self.in_intro && CHANNELS[self.channel] == ISS
     }
 
-    /// Plays one of Number One's bumps, on its channel, now: as it's asked for. A set that's off is switched on for it.
-    pub fn bump(&mut self, kind: crate::iss::bumps::Kind) {
+    /// Plays one of Number One's bumps or shows, on its channel, now: as it's asked for. A set that's off is switched on for it.
+    pub fn bump(&mut self, due: crate::iss::Due) {
         if !self.on {
             self.press(Button::TvPower);
         }
@@ -636,8 +645,8 @@ impl Tv {
         // Not the channel's number over it: it's what was asked for.
         self.snow = 0;
         self.number = 0;
-        crate::log(format!("Number One: PTV plays {}, as asked", kind.name()));
-        self.iss.play(kind, crate::iss::tank_of(&crate::iss::now()));
+        crate::log(format!("Number One: PTV plays {}, as asked", due.name()));
+        self.iss.play(due, &crate::iss::now());
     }
 
     /// The tank Number One's tour is on, if it's on one.
@@ -1222,8 +1231,7 @@ fn run(name: &str, stop: &AtomicBool, shared: &Shared) {
         if let Some(channel) = screen.take_tune() {
             // One of Number One's bumps, asked for: on its channel, now.
             if channel >= pms_screen::BUMP {
-                let which = crate::iss::bumps::Kind::ALL.get((channel - pms_screen::BUMP) as usize).copied();
-                tv.bump(crate::iss::asked_for(which));
+                tv.bump(crate::iss::asked_for(channel - pms_screen::BUMP));
             } else {
                 tv.pick(channel);
                 asked |= channel == GAME;
