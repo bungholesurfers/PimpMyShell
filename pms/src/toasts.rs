@@ -872,10 +872,18 @@ impl Banners {
         self.managed.iter().map(|(a, o)| format!("{a}\t{}\n", o.text())).collect()
     }
 
-    fn save(&self) {
-        if let Err(err) = std::fs::write(state_file(), self.text()) {
-            crate::log(format!("couldn't save {}: {err}", state_file().display()));
+    /// Writes the list down whole (or, empty, takes the file away): whether it's written. A list half written would lose the apps
+    /// whose banners are off, for good.
+    fn save(&self) -> bool {
+        let done = if self.managed.is_empty() {
+            std::fs::remove_file(state_file()).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) }).map_err(|e| format!("{}: {e}", state_file().display()))
+        } else {
+            crate::config::write_whole(&state_file(), self.text())
+        };
+        if let Err(e) = &done {
+            crate::log(format!("couldn't save the list of banners we turned off: {e}"));
         }
+        done.is_ok()
     }
 
     pub fn is_managed(&self, aumid: &str) -> bool {
@@ -912,7 +920,11 @@ impl Banners {
             return;
         }
         self.managed.extend(new.iter().cloned());
-        self.save();
+        // Never off unrecorded: what isn't written down here would never be put back, after a crash.
+        if !self.save() {
+            self.managed.truncate(self.managed.len() - new.len());
+            return;
+        }
         let zero = 0u32.to_le_bytes();
         for (aumid, _) in &new {
             let err = unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, &subkey(aumid), w!("ShowBanner"), REG_DWORD.0, Some(zero.as_ptr() as _), 4) };
@@ -946,30 +958,38 @@ impl Banners {
         }
     }
 
-    /// Put every banner setting we touched back the way we found it.
+    /// Put every banner setting we touched back the way we found it. One that can't be stays on the list, and in `banners.txt`,
+    /// for the next restore (or the next run's) to try again: dropped, that app's banners would stay off for good.
     pub fn restore(&mut self) {
-        for (aumid, orig) in self.managed.drain(..) {
-            if aumid.is_empty() {
-                continue;
-            }
-            let err = match orig {
-                Orig::Unset => unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, &subkey(&aumid), w!("ShowBanner")) },
-                Orig::NoKey => {
-                    let err = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, &subkey(&aumid), w!("ShowBanner")) };
-                    remove_if_empty(&aumid);
-                    err
-                }
-                Orig::Value(v) => {
-                    let b = v.to_le_bytes();
-                    unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, &subkey(&aumid), w!("ShowBanner"), REG_DWORD.0, Some(b.as_ptr() as _), 4) }
-                }
-            };
-            if err != ERROR_SUCCESS && err != windows::Win32::Foundation::ERROR_FILE_NOT_FOUND {
-                crate::log(format!("couldn't turn banners back on for {aumid}: {}", err.to_hresult().message()));
-            }
-        }
-        let _ = std::fs::remove_file(state_file());
+        self.put_back_with(put_back);
+        self.save();
     }
+
+    /// Each on the list put back by `put_back`, which says whether it was: those that weren't stay.
+    fn put_back_with(&mut self, mut put_back: impl FnMut(&str, Orig) -> bool) {
+        self.managed.retain(|(aumid, orig)| !aumid.is_empty() && !put_back(aumid, *orig));
+    }
+}
+
+/// Puts one app's `ShowBanner` back as it was (`orig`): whether it is now.
+fn put_back(aumid: &str, orig: Orig) -> bool {
+    let err = match orig {
+        Orig::Unset => unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, &subkey(aumid), w!("ShowBanner")) },
+        Orig::NoKey => {
+            let err = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, &subkey(aumid), w!("ShowBanner")) };
+            remove_if_empty(aumid);
+            err
+        }
+        Orig::Value(v) => {
+            let b = v.to_le_bytes();
+            unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, &subkey(aumid), w!("ShowBanner"), REG_DWORD.0, Some(b.as_ptr() as _), 4) }
+        }
+    };
+    if err != ERROR_SUCCESS && err != windows::Win32::Foundation::ERROR_FILE_NOT_FOUND {
+        crate::log(format!("couldn't turn banners back on for {aumid}: {}", err.to_hresult().message()));
+        return false;
+    }
+    true
 }
 
 /// A settings key we created ahead of an app's first notification goes again - but only while it's
@@ -1115,5 +1135,19 @@ mod tests {
         let b = Banners::parse(text);
         assert_eq!(b.managed, vec![("A".into(), Orig::Unset), ("B".into(), Orig::NoKey), ("C".into(), Orig::Value(1))]);
         assert_eq!(b.text(), text);
+    }
+
+    /// What couldn't be put back stays on the list, to be tried again; what was put back is off it, and so is an empty name.
+    #[test]
+    fn a_banner_that_cant_be_put_back_stays_on_the_list() {
+        let mut b = Banners { managed: vec![("A".into(), Orig::Unset), ("B".into(), Orig::Value(1)), (String::new(), Orig::NoKey), ("C".into(), Orig::NoKey)] };
+        let mut tried = Vec::new();
+        b.put_back_with(|aumid, _| {
+            tried.push(aumid.to_string());
+            aumid != "B"
+        });
+        assert_eq!(tried, ["A", "B", "C"]);
+        assert_eq!(b.managed, vec![("B".into(), Orig::Value(1))]);
+        assert_eq!(b.text(), "B\t1\n");
     }
 }

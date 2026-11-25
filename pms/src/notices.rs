@@ -186,6 +186,26 @@ pub fn settings_issues(path: &Path, issues: &[String]) -> Notice {
     }
 }
 
+/// The settings file at `path` is from a newer PimpMyShell (config.rs, `newer`): it loaded, as far as this one knows it, but this
+/// one won't save over it.
+pub fn newer_settings(path: &Path) -> Notice {
+    let name = file_name(path, "pms.toml");
+    Notice {
+        key: "newer settings",
+        title: t::NEWER_TITLE.t().into(),
+        body: t::NEWER_BODY.with(&[("name", &name)]),
+        heading: t::NEWER_HEADING.with(&[("name", &name)]),
+        detail: t::NEWER_DETAIL.with(&[("name", &name)]),
+        fix: None,
+        keep_native: false,
+        opens: None,
+        reveal: Some(path.display().to_string()),
+        hint: t::NEWER_HINT.t().into(),
+        again: None,
+        brief: false,
+    }
+}
+
 /// The network settings' file at `path` won't load, so nothing goes online: there's no knowing whether a proxy was wanted, and
 /// going without one might be what mustn't happen.
 pub fn network_settings(path: &Path, error: &str) -> Notice {

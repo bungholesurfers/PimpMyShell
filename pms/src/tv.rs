@@ -1123,9 +1123,12 @@ impl Shared {
         self.console.lock().ok()?.clone()
     }
 
+    /// What the TVs were showing, written whole (a file half written would lose it all at the next start), and said when it can't be.
     fn save(&self) {
-        let Ok(state) = self.state.lock() else { return };
-        let _ = std::fs::write(state_file(), state_text(&state, self.game_on.load(Ordering::Relaxed)));
+        let text = state_text(&self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner), self.game_on.load(Ordering::Relaxed));
+        if let Err(e) = crate::config::write_whole(&state_file(), text) {
+            crate::log(format!("TV: couldn't keep what the TVs were showing: {e}"));
+        }
     }
 }
 
