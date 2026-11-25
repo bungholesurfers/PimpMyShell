@@ -51,11 +51,29 @@ pub fn through(helper: Helper, what: crate::net::Use, container: &pms_spawn::Con
     })
 }
 
-fn relay_port(helper: Helper, what: crate::net::Use, container: &pms_spawn::Container) -> Result<u16, String> {
+/// Held while a relay's being started (by whoever's starting one, and whoever else needs one meanwhile), which can take a while:
+/// RELAYS isn't, so that a helper whose relay is running doesn't wait for another's to start. Taken before RELAYS, never while
+/// holding it.
+static STARTING: Mutex<()> = Mutex::new(());
+
+/// How long a relay that's been started has to say it's listening.
+const START_PATIENCE: Duration = Duration::from_secs(10);
+
+/// The port of `helper`'s relay, if it's running.
+fn running(helper: Helper) -> Result<Option<u16>, String> {
     let mut relays = RELAYS.lock().map_err(|_| "the relays")?;
     relays.retain_mut(|(_, r)| r.child.try_wait().is_none());
-    if let Some((_, r)) = relays.iter().find(|(h, _)| *h == helper) {
-        return Ok(r.port);
+    Ok(relays.iter().find(|(h, _)| *h == helper).map(|(_, r)| r.port))
+}
+
+fn relay_port(helper: Helper, what: crate::net::Use, container: &pms_spawn::Container) -> Result<u16, String> {
+    if let Some(port) = running(helper)? {
+        return Ok(port);
+    }
+    let _starting = STARTING.lock().map_err(|_| "the relays")?;
+    // Started by another while this waited.
+    if let Some(port) = running(helper)? {
+        return Ok(port);
     }
     let Some(exe) = crate::parts::path(crate::fetch::FETCH).filter(|p| p.is_file()) else {
         crate::parts::found_missing(crate::fetch::FETCH);
@@ -71,14 +89,13 @@ fn relay_port(helper: Helper, what: crate::net::Use, container: &pms_spawn::Cont
         .spawn()?;
     let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else { return Err("the relay: no pipes".into()) };
     let pid = child.id();
-    let mut lines = std::io::BufReader::new(stdout).lines();
-    let port: u16 = match lines.next() {
-        Some(Ok(line)) => line.strip_prefix("port ").and_then(|p| p.parse().ok()).ok_or_else(|| format!("the relay said {line:?}"))?,
-        _ => return Err(format!("the relay didn't start (it ended with {:#x})", child.wait())),
-    };
+    // Its first line is read on the thread that goes on to answer its asks, so that a relay that says nothing is given up on.
+    let (first, said_first) = std::sync::mpsc::channel();
     // Its asks, answered as they come, each on a thread of its own: a proxy that's slow to answer holds up only its own.
     let answers = Arc::new(Mutex::new(stdin));
     std::thread::spawn(move || {
+        let mut lines = std::io::BufReader::new(stdout).lines();
+        let _ = first.send(lines.next());
         for line in lines.map_while(Result::ok) {
             let Some(id) = line.strip_prefix("socket ").map(str::to_string) else { continue };
             let answers = answers.clone();
@@ -96,13 +113,30 @@ fn relay_port(helper: Helper, what: crate::net::Use, container: &pms_spawn::Cont
             });
         }
     });
+    let port: u16 = match said_first.recv_timeout(START_PATIENCE) {
+        Ok(Some(Ok(line))) => match line.strip_prefix("port ").and_then(|p| p.parse().ok()) {
+            Some(port) => port,
+            None => {
+                child.kill();
+                return Err(format!("the relay said {line:?}"));
+            }
+        },
+        Ok(_) => return Err(format!("the relay didn't start (it ended with {:#x})", child.wait_timeout(Duration::from_secs(5)).unwrap_or(1))),
+        Err(_) => {
+            // Killed, its pipe ends, and so does the thread reading it.
+            child.kill();
+            return Err(format!("the relay didn't say it was listening within {} s", START_PATIENCE.as_secs()));
+        }
+    };
     crate::log(format!("relay: {}'s sandbox reaches the proxy through a relay of its own", helper.key()));
-    relays.push((helper, Running { child, port }));
+    RELAYS.lock().map_err(|_| "the relays")?.push((helper, Running { child, port }));
     Ok(port)
 }
 
 /// Stops `helper`'s relay, if it has one: its sandbox is being taken down.
 pub fn stop(helper: Helper) {
+    // After any start that's under way, so that a relay started just now is stopped too.
+    let _starting = STARTING.lock();
     if let Ok(mut relays) = RELAYS.lock() {
         relays.retain_mut(|(h, r)| {
             if *h == helper {

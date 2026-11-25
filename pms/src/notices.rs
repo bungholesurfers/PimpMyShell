@@ -338,7 +338,7 @@ pub fn save_report(config: &Path) {
     match crate::system::write_report(config) {
         Ok(file) => {
             crate::log(format!("report saved: {}", file.display()));
-            let _ = std::process::Command::new("explorer.exe").arg("/select,").arg(&file).spawn();
+            let _ = pms_spawn::apart(|| std::process::Command::new("explorer.exe").arg("/select,").arg(&file).spawn());
             if wants_to_post() {
                 let _ = crate::toasts::open(NEW_ISSUE);
             }
@@ -609,13 +609,13 @@ pub fn choose(n: &Notice) -> Choice {
 
 /// A file, picked out in a File Explorer window.
 pub fn show_file(path: &Path) {
-    let _ = std::process::Command::new("explorer.exe").arg("/select,").arg(path).spawn();
+    let _ = pms_spawn::apart(|| std::process::Command::new("explorer.exe").arg("/select,").arg(path).spawn());
 }
 
 /// A file in whatever opens it, or Notepad where nothing does (a .toml often has no app).
 pub fn open_file(path: &str) -> Result<(), String> {
     crate::toasts::open(path).or_else(|_| {
-        std::process::Command::new("notepad.exe").arg(path).spawn().map(drop).map_err(|e| format!("notepad {path}: {e}"))
+        pms_spawn::apart(|| std::process::Command::new("notepad.exe").arg(path).spawn()).map(drop).map_err(|e| format!("notepad {path}: {e}"))
     })
 }
 

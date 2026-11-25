@@ -261,7 +261,11 @@ impl Player {
 impl Drop for Player {
     fn drop(&mut self) {
         self.child.kill();
-        self.child.wait();
+        // A player stuck in a driver doesn't end when it's killed, and waiting for it here would hold up its Twatch group's
+        // thread, and through Group::stop the daemon's loop. It's been killed, and it's in its job: it goes when it can.
+        if self.child.wait_timeout(std::time::Duration::from_secs(2)).is_none() {
+            crate::log(format!("twatch: player {} hasn't ended 2 s after it was killed; not waiting for it", self.child.id()));
+        }
     }
 }
 

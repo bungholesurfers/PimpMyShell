@@ -644,14 +644,11 @@ fn poom(args: &[&std::ffi::OsStr]) -> Result<Option<String>, String> {
         let _ = std::io::Read::read_to_string(&mut out, &mut text);
         text
     });
-    let began = Instant::now();
-    while child.try_wait().is_none() {
-        if began.elapsed() > CHECK_PATIENCE {
-            child.kill();
-            child.wait();
-            return Ok(None);
-        }
-        std::thread::sleep(Duration::from_millis(20));
+    // Waited on, rather than looked at 50 times a second.
+    if child.wait_timeout(CHECK_PATIENCE).is_none() {
+        child.kill();
+        child.wait_timeout(Duration::from_secs(5));
+        return Ok(None);
     }
     Ok(Some(reading.join().unwrap_or_default()))
 }

@@ -291,13 +291,11 @@ fn run(python: &Path, home: &Path, config: &Path, handle: &str, sandbox: Option<
         let _ = std::io::Read::read_to_string(&mut out, &mut text);
         text
     });
-    while child.try_wait().is_none() {
-        if began.elapsed() > PATIENCE {
-            child.kill();
-            child.wait();
-            return Asked::Failed("it took too long".into());
-        }
-        std::thread::sleep(Duration::from_millis(100));
+    // Waited on, rather than looked at ten times a second.
+    if child.wait_timeout(PATIENCE.saturating_sub(began.elapsed())).is_none() {
+        child.kill();
+        child.wait_timeout(Duration::from_secs(5));
+        return Asked::Failed("it took too long".into());
     }
     read(&reading.join().unwrap_or_default())
 }

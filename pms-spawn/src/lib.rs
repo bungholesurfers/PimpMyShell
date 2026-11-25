@@ -5,7 +5,8 @@
 //!   can also cap how many processes the helper may have (itself only, for most), and keep it from the clipboard, global
 //!   atoms, the desktop and the display settings.
 //! - **Only the handles it's given.** Its pipes, and whatever's named in `inherit` (shared memory, say), and nothing else
-//!   the parent happens to have open: `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`.
+//!   the parent happens to have open: `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`. And they're its alone: a program started some other
+//!   way gets none of them, as long as it's started through `apart`.
 //! - **No console**: `DETACHED_PROCESS`. Its standard handles are pipes, or the null device.
 //! - **An environment without proxies or PimpMyShell's own variables**, but for the ones it's given: a helper is told what
 //!   it needs, and Windows' or a shell's proxy settings never decide where its traffic goes.
@@ -282,8 +283,11 @@ impl Command {
         unsafe {
             let job = make_job(self.processes, self.ui_limits, self.with_parent).ok_or_else(|| fail("its job"))?;
             let job = Owned(job);
-            // Its ends of the pipes, and copies of what it inherits, made inheritable for this alone: the handle list then
-            // gives it these and nothing else.
+            // Its ends of the pipes, and what it inherits, made inheritable for this alone: the handle list then gives it these
+            // and nothing else. Nothing started some other way meanwhile gets them (`apart`): held until they're closed, or
+            // aren't inheritable again, when this returns (declared first, it's let go last).
+            let _handing_over = HANDING_OVER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _inheritable = InheritableFor::new(&self.inherit).ok_or_else(|| fail("what it inherits"))?;
             let mut theirs: Vec<Owned> = Vec::new();
             let mut ours: [Option<File>; 3] = [None, None, None];
             for (at, how) in self.stdio.iter().enumerate() {
@@ -376,15 +380,29 @@ impl Command {
     }
 }
 
-/// A handle made ready to hand to a helper: a copy of it that can be inherited, which the helper gets by the same number
-/// (`number`), closed here when this is dropped. Make it just before starting the helper, and drop it just after: a program
-/// started in between by other means than this, that inherits everything it can, would get it too.
+/// Held while a helper's being started, from the moment its pipes' ends are made until they're closed here: they're
+/// inheritable meanwhile, as the handle list wants. A process started some other way (std::process::Command), which inherits
+/// every inheritable handle there is, would get them too, and hold a helper's pipe open after the helper had ended (seen
+/// 2026-11-25: with one started every 100 ms or so, every helper's output pipe stayed open after it, until that process ended).
+/// So everything in PimpMyShell that starts a process some other way does it through `apart`.
+static HANDING_OVER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Starts a process some other way than this (`std::process::Command`'s spawn, say, run in `start`) so that it gets none of the
+/// handles being handed to a helper at that moment. Only the start: what waits for it to end goes after, not in `start`.
+pub fn apart<T>(start: impl FnOnce() -> T) -> T {
+    let _apart = HANDING_OVER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    start()
+}
+
+/// A handle made ready to hand to a helper, which the helper gets by the same number (`number`), closed here when this is
+/// dropped. It's inheritable only while a helper that's given it is being started (`Command::inherit`), so that nothing else
+/// gets it.
 pub struct Shared(Owned);
 
 impl Shared {
     /// `handle` is its number, as this process has it.
     pub fn new(handle: usize) -> Result<Shared, String> {
-        unsafe { inheritable(handle as Handle) }.map(|h| Shared(Owned(h))).ok_or_else(|| format!("a handle to hand over: {}", std::io::Error::last_os_error()))
+        unsafe { duplicate(handle as Handle, false) }.map(|h| Shared(Owned(h))).ok_or_else(|| format!("a handle to hand over: {}", std::io::Error::last_os_error()))
     }
 
     /// The number the helper has it by.
@@ -439,6 +457,15 @@ impl Child {
         unsafe { WaitForSingleObject(self.process.0, u32::MAX) };
         self.try_wait().unwrap_or(1)
     }
+
+    /// Waits for it to end, for no longer than `patience`: its exit code, or None if it's still going. A thread that has
+    /// something else to watch for waits on this rather than looking now and then.
+    pub fn wait_timeout(&mut self, patience: std::time::Duration) -> Option<u32> {
+        // Rounded up, and never INFINITE.
+        let ms = u32::try_from(patience.as_micros().div_ceil(1000)).unwrap_or(u32::MAX - 1).min(u32::MAX - 1);
+        unsafe { WaitForSingleObject(self.process.0, ms) };
+        self.try_wait()
+    }
 }
 
 /// A job for one helper: ended with the last handle to it (the parent's), unless `with_parent` says otherwise, and with no
@@ -469,12 +496,44 @@ unsafe fn make_job(processes: u32, ui_limits: bool, with_parent: bool) -> Option
     }
 }
 
-/// An inheritable copy of `handle`, for one child.
+/// An inheritable copy of `handle`, for one child (made while HANDING_OVER is held).
 unsafe fn inheritable(handle: Handle) -> Option<Handle> {
+    unsafe { duplicate(handle, true) }
+}
+
+/// A copy of `handle`, inheritable or not.
+unsafe fn duplicate(handle: Handle, inherit: bool) -> Option<Handle> {
     unsafe {
         let me = GetCurrentProcess();
         let mut copy = null_mut();
-        (DuplicateHandle(me, handle, me, &mut copy, 0, 1, DUPLICATE_SAME_ACCESS) != 0).then_some(copy)
+        (DuplicateHandle(me, handle, me, &mut copy, 0, i32::from(inherit), DUPLICATE_SAME_ACCESS) != 0).then_some(copy)
+    }
+}
+
+/// Handles made inheritable for one helper's start (`Command::inherit`'s, which a `Shared` holds), and made not so again when
+/// this is dropped, whichever way the start goes.
+struct InheritableFor(Vec<Handle>);
+
+const HANDLE_FLAG_INHERIT: u32 = 1;
+
+impl InheritableFor {
+    unsafe fn new(handles: &[Handle]) -> Option<InheritableFor> {
+        let mut made = InheritableFor(Vec::new());
+        for &h in handles {
+            if unsafe { SetHandleInformation(h, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) } == 0 {
+                return None;
+            }
+            made.0.push(h);
+        }
+        Some(made)
+    }
+}
+
+impl Drop for InheritableFor {
+    fn drop(&mut self) {
+        for &h in &self.0 {
+            unsafe { SetHandleInformation(h, HANDLE_FLAG_INHERIT, 0) };
+        }
     }
 }
 
@@ -699,6 +758,7 @@ unsafe extern "system" {
     fn CreatePipe(read: *mut Handle, write: *mut Handle, sa: *const SecurityAttributes, size: u32) -> i32;
     fn CreateFileW(name: *const u16, access: u32, share: u32, sa: *const SecurityAttributes, disposition: u32, flags: u32, template: Handle) -> Handle;
     fn DuplicateHandle(from: Handle, handle: Handle, to: Handle, copy: *mut Handle, access: u32, inherit: i32, options: u32) -> i32;
+    fn SetHandleInformation(handle: Handle, mask: u32, flags: u32) -> i32;
     fn GetCurrentProcess() -> Handle;
     fn CreateJobObjectW(sa: *const c_void, name: *const u16) -> Handle;
     fn SetInformationJobObject(job: Handle, class: u32, info: *const c_void, len: u32) -> i32;
@@ -751,6 +811,85 @@ mod tests {
         let mut said = String::new();
         child.stdout.take().unwrap().read_to_string(&mut said).unwrap();
         assert_ne!(child.wait(), 0, "it ran whoami: {said}");
+    }
+
+    /// Helpers started while programs are started the std way on another thread, `apart` or not, for `secs`: how many helpers'
+    /// output pipes stayed open after the helper ended, of how many, with how many started the other way. Each of those lives
+    /// until its stdin's closed (cmd reads its commands from it), a dozen at a time, holding whatever it inherited.
+    fn held_open(through_apart: bool, secs: u64) -> (usize, usize, usize) {
+        let cmd = PathBuf::from(std::env::var("ComSpec").unwrap_or_else(|_| r"C:\Windows\System32\cmd.exe".into()));
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (stopped, theirs) = (stop.clone(), cmd.clone());
+        let other = std::thread::spawn(move || {
+            let mut started = 0;
+            let mut alive: std::collections::VecDeque<std::process::Child> = Default::default();
+            while !stopped.load(std::sync::atomic::Ordering::Relaxed) {
+                let mut c = std::process::Command::new(&theirs);
+                c.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+                let c = if through_apart { apart(|| c.spawn()) } else { c.spawn() }.unwrap();
+                started += 1;
+                alive.push_back(c);
+                // Each lives about half a second, longer than a helper's pipe is waited on.
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                if alive.len() >= 50 {
+                    let mut oldest = alive.pop_front().unwrap();
+                    drop(oldest.stdin.take());
+                    let _ = oldest.wait();
+                }
+            }
+            for mut c in alive {
+                drop(c.stdin.take());
+                let _ = c.wait();
+            }
+            started
+        });
+        let (mut open, mut helpers) = (0, 0);
+        let began = std::time::Instant::now();
+        while began.elapsed() < std::time::Duration::from_secs(secs) {
+            let mut child = Command::new(&cmd).args(["/c", "exit"]).stdout(Stdio::Piped).mitigations(mitigate::THEIRS).spawn().unwrap();
+            // Ended: its end of the pipe is closed, unless another process has it too.
+            child.wait();
+            let (reader, mut said) = (child.stdout.take().unwrap(), Vec::new());
+            let read = std::thread::spawn(move || {
+                let mut reader = reader;
+                reader.read_to_end(&mut said).map(|_| ())
+            });
+            let t = std::time::Instant::now();
+            while !read.is_finished() && t.elapsed() < std::time::Duration::from_millis(200) {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            open += usize::from(!read.is_finished());
+            helpers += 1;
+            // One held open is let go when what holds it ends, as they all do here.
+            let _ = read.join();
+        }
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        (open, helpers, other.join().unwrap())
+    }
+
+    /// A program started the std way while a helper's started (`apart`) doesn't get the helper's pipes: it would hold them open
+    /// after the helper ended, and whoever reads the helper would never hear it end.
+    #[test]
+    fn what_starts_apart_gets_no_helpers_pipes() {
+        let (open, helpers, theirs) = held_open(true, 3);
+        assert!(helpers > 5 && theirs > 10, "{helpers} helpers, {theirs} others");
+        assert_eq!(open, 0, "{open} of {helpers} helpers' pipes stayed open after them");
+        // And the same, not `apart`, does get them (5 of 5 here, 2026-11-25): else this would measure nothing.
+        let (open, helpers, _) = held_open(false, 3);
+        assert!(open > 0, "none of {helpers} helpers' pipes stayed open, even without `apart`");
+    }
+
+    /// Waiting a while: None while it's going, its code once it's ended.
+    #[test]
+    fn a_wait_can_give_up() {
+        let cmd = PathBuf::from(std::env::var("ComSpec").unwrap_or_else(|_| r"C:\Windows\System32\cmd.exe".into()));
+        // cmd waits on its stdin, which is kept open here, until it's killed.
+        let mut child = Command::new(&cmd).stdin(Stdio::Piped).stdout(Stdio::Piped).mitigations(mitigate::THEIRS).spawn().unwrap();
+        let started = std::time::Instant::now();
+        assert_eq!(child.wait_timeout(std::time::Duration::from_millis(200)), None);
+        assert!(started.elapsed() >= std::time::Duration::from_millis(190));
+        child.kill();
+        assert_eq!(child.wait_timeout(std::time::Duration::from_secs(10)), Some(1));
     }
 
     #[test]

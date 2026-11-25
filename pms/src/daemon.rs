@@ -898,7 +898,7 @@ impl Daemon {
             if !self.drilled {
                 self.drilled = true;
                 use std::os::windows::process::CommandExt as _;
-                match std::process::Command::new(&exe).arg("8").creation_flags(CREATE_DEFAULT_ERROR_MODE.0).spawn() {
+                match pms_spawn::apart(|| std::process::Command::new(&exe).arg("8").creation_flags(CREATE_DEFAULT_ERROR_MODE.0).spawn()) {
                     Ok(c) => {
                         let app = exe.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                         log(format!("watchdog drill: watching {app} (pid {}) in place of Explorer; it crashes in 8 s", c.id()));
@@ -1163,7 +1163,9 @@ impl Daemon {
         waiting.store(true, Ordering::Release);
         log(if first { "first run: the welcome" } else { "what's new, for somebody who's been here before" });
         std::thread::spawn(move || {
-            if let Err(e) = std::process::Command::new(exe).arg(if first { "--welcome" } else { "--whats-new" }).arg(config).status() {
+            // Started apart from the helpers (pms_spawn::apart), and waited for after.
+            let started = pms_spawn::apart(|| std::process::Command::new(exe).arg(if first { "--welcome" } else { "--whats-new" }).arg(config).spawn());
+            if let Err(e) = started.and_then(|mut gui| gui.wait()) {
                 log(format!("no welcome: {e}"));
             }
             let _ = std::fs::write(&mark, "");

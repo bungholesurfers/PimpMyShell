@@ -1117,7 +1117,7 @@ fn state_file() -> PathBuf {
 fn open_settings(config: &Path, page: &str) {
     use windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
     let Ok(me) = std::env::current_exe() else { return };
-    match std::process::Command::new(me.with_file_name("pms-gui.exe")).arg(format!("--page={page}")).arg(config).spawn() {
+    match pms_spawn::apart(|| std::process::Command::new(me.with_file_name("pms-gui.exe")).arg(format!("--page={page}")).arg(config).spawn()) {
         Ok(gui) => {
             let _ = unsafe { AllowSetForegroundWindow(gui.id()) };
         }

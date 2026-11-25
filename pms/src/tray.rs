@@ -230,7 +230,7 @@ fn modern_ask(heading: &str, text: &str, link: Option<&str>, buttons: &[&str], c
     ask.arg("--ask").stdin(std::process::Stdio::piped());
     // Its window comes up in front: the daemon may give it the foreground (it can't take it itself).
     let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
-    let mut child = match ask.spawn() {
+    let mut child = match pms_spawn::apart(|| ask.spawn()) {
         Ok(child) => child,
         Err(e) => {
             log(format!("tray: pms-gui --ask: {e}"));
@@ -382,7 +382,7 @@ fn read_in_notepad(heading: &str, content: &str) -> Option<String> {
     }
     let file = std::env::temp_dir().join("PimpMyShell, to read.txt");
     std::fs::write(&file, format!("{heading}\r\n\r\n{}", content.replace('\n', "\r\n"))).ok()?;
-    std::process::Command::new("notepad.exe").arg(&file).spawn().ok()?;
+    pms_spawn::apart(|| std::process::Command::new("notepad.exe").arg(&file).spawn()).ok()?;
     Some(t::IN_NOTEPAD.t().into())
 }
 
@@ -744,7 +744,7 @@ pub(crate) fn open_settings_on(page: &str) {
 }
 
 fn spawn(exe: &str, args: &[std::ffi::OsString]) {
-    if let Err(e) = std::process::Command::new(exe).args(args).spawn() {
+    if let Err(e) = pms_spawn::apart(|| std::process::Command::new(exe).args(args).spawn()) {
         log(format!("tray: couldn't start {exe}: {e}"));
     }
 }
