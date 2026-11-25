@@ -238,7 +238,9 @@ const VGA_CYAN: [u8; 3] = [85, 255, 255];
 const VGA_YELLOW: [u8; 3] = [255, 255, 85];
 const VGA_BLUE: [u8; 3] = [85, 85, 255];
 const VGA_RED: [u8; 3] = [170, 0, 0];
-const BEASTIE: [u8; 3] = [255, 85, 85];
+const VGA_MAGENTA: [u8; 3] = [170, 0, 170];
+const VGA_PINK: [u8; 3] = [255, 85, 255];
+const VGA_LIGHT_RED: [u8; 3] = [255, 85, 85];
 const BLUE_SCREEN: [u8; 3] = [8, 36, 148];
 const BLACK: [u8; 3] = [0, 0, 0];
 
@@ -516,7 +518,8 @@ const LOADER: u32 = 0x10ad;
 const DMESG: u32 = 0xd3e5;
 const LOADER_LINES: u32 = 9;
 
-/// FreeBSD booting: the loader, its menu with the daemon, then the kernel's lines and rc's, scrolling.
+/// FreeBSD booting: the loader, its menu with the PIMPBOX's Purple Hat where FreeBSD has its daemon, then the kernel's lines and
+/// rc's, scrolling.
 fn unix(c: &mut Canvas, ms: i64) {
     c.fill(BLACK);
     let (pitch, tall, wide) = console(c);
@@ -526,7 +529,7 @@ fn unix(c: &mut Canvas, ms: i64) {
             said(c, (LOADER, n), n as usize, 0, long(LOADER, n).min(60), VGA_GRAY);
         }
     } else if ms < KERNEL {
-        // The box of what to boot, left, and the daemon, right.
+        // The box of what to boot, left, and the hat, right.
         let (x1, y0, y1) = (44 * wide, 3 * pitch + pitch / 2, 17 * pitch + pitch / 2);
         rect(c, wide, y0, x1 - wide, 1, VGA_GRAY);
         rect(c, wide, y1, x1 - wide, 1, VGA_GRAY);
@@ -539,10 +542,15 @@ fn unix(c: &mut Canvas, ms: i64) {
         }
         said(c, (LOADER, 120), 20, 1, 34, VGA_GRAY);
         said(c, (LOADER, 121), 21, 1, 28, VGA_GRAY);
-        for y in 0..rows.min(25) {
-            for col in 46..79 {
-                if daemon(col as f32, y as f32) && !hash2(col as u32, y as u32).is_multiple_of(4) {
-                    rect(c, col * wide, y * pitch, wide, tall, BEASTIE);
+        // Each of its dots two letters wide, as a letter's twice as tall as it's wide; and drawn in letters, so a few are gaps.
+        for (row, dots) in HAT_DOTS.iter().enumerate() {
+            for (dot, kind) in dots.bytes().enumerate() {
+                let Some(color) = hat_color(kind) else { continue };
+                for col in [46 + 2 * dot, 47 + 2 * dot] {
+                    let y = 6 + row;
+                    if y < rows && !hash2(col as u32, y as u32).is_multiple_of(9) {
+                        rect(c, col * wide, y * pitch, wide, tall, color);
+                    }
                 }
             }
         }
@@ -557,22 +565,29 @@ fn unix(c: &mut Canvas, ms: i64) {
     }
 }
 
-/// Whether the daemon's outline, drawn in letters, passes through the console's column `x` and row `y`: horns, head,
-/// body, feet and fork, roughly.
-fn daemon(x: f32, y: f32) -> bool {
-    let ring = |cx: f32, cy: f32, rx: f32, ry: f32| {
-        let r = (((x - cx) / rx).powi(2) + ((y - cy) / ry).powi(2)).sqrt();
-        (r - 1.0).abs() * rx.min(ry * 2.0) < 1.0
-    };
-    let horn = |side: f32| {
-        let t = (y - 1.0) / 3.0;
-        (0.0..=1.0).contains(&t) && (x - (59.0 + side * (6.0 - 2.0 * t))).abs() < 0.8
-    };
-    let fork = (x - 72.0).abs() < 0.5 && (3.0..=21.0).contains(&y)
-        || (y - 3.0).abs() < 0.5 && (70.0..=74.0).contains(&x)
-        || (1.0..3.0).contains(&y) && [70.0, 72.0, 74.0].iter().any(|t: &f32| (x - t).abs() < 0.5);
-    ring(59.0, 6.5, 7.0, 3.0) || horn(-1.0) || horn(1.0) || ring(59.0, 14.5, 6.0, 4.5) || ring(55.0, 20.5, 3.0, 1.0)
-        || ring(63.0, 20.5, 3.0, 1.0) || fork
+/// The PIMPBOX's hat (pms-pimpbox/boot's `HAT_DOTS`, the one that drops onto its mark), as dots: its crown and brim (p), the
+/// shade under the brim (d), its band (g), and a feather (f).
+const HAT_DOTS: [&str; 9] = [
+    "...........ff....",
+    ".....pppp...ff...",
+    "....pppppp..ff...",
+    "....pppppp.ff....",
+    "....ggggggff.....",
+    "....pppppp.......",
+    ".pppppppppppp....",
+    "ppppppppppppppp..",
+    ".dddddddddddd....",
+];
+
+/// What color the console draws a dot of the hat in, from the sixteen it has: none for where there's no hat.
+fn hat_color(kind: u8) -> Option<[u8; 3]> {
+    match kind {
+        b'p' => Some(VGA_PINK),
+        b'd' => Some(VGA_MAGENTA),
+        b'g' => Some(VGA_YELLOW),
+        b'f' => Some(VGA_LIGHT_RED),
+        _ => None,
+    }
 }
 
 /// The picture rolling back in, `ms` into the roll: from below the screen to past its top, before it locks.
