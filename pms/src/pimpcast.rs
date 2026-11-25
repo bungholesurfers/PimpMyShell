@@ -1,8 +1,10 @@
 //! Channel 5, the PimpCast: a local-weather channel of the sort that ran on cable boxes, in a space this small only by
 //! impression. It boots first, a logo tumbling on a gray screen over a band of the box's details, as the real thing did (at
-//! the same rates, on the same three axes), and then shows the forecast, which is always the same.
+//! the same rates, on the same three axes), and then shows the forecast, which is always the same. 42 seconds in, the PC
+//! inside the box crashes and boots again, POST, FreeBSD and all, and the set rolls the picture back in.
 //!
-//! Drawn at 64 by 48, whatever size the screen is, and scaled up: its letters are three pixels wide.
+//! Drawn at 64 by 48, whatever size the screen is, and scaled up: its letters are three pixels wide. The crash is drawn at
+//! the screen's own size, as its console's lines are far finer than that.
 
 use crate::tv::{Canvas, glyph, text_width};
 
@@ -175,39 +177,488 @@ fn forecast(c: &mut Canvas, ms: i64) {
     }
 }
 
+// Every so often the box underneath goes down, and what's seen is what its own screen would have shown: the picture going
+// wrong as a framebuffer does, a PC's POST, FreeBSD booting, the program's blue screen, and the picture rolling back in as
+// the set finds the signal again.
+
+/// How long the loop runs before it crashes, from the boot.
+const CRASH: i64 = 42_000;
+const GLITCH: i64 = 3000;
+const DARK: i64 = 1000;
+const POST: i64 = 3600;
+const UNIX: i64 = 3600;
+const BLUE: i64 = 1000;
+const ROLL: i64 = 450;
+const LOOP: i64 = CRASH + GLITCH + DARK + POST + UNIX + BLUE + ROLL;
+
+/// In the glitch: the frame holds, then the card reads it with the wrong pitch, then as two of its 16-bit pixels to one of
+/// its own, then the scan-out sticks on a line.
+const FROZEN: i64 = 900;
+const PITCHED: i64 = 1300;
+const PACKED: i64 = 1700;
+const STUCK: i64 = 2600;
+
+/// In the boot: the loader's lines, its menu, and the kernel's.
+const MENU: i64 = 700;
+const KERNEL: i64 = 1300;
+/// How many of the kernel's lines are its own, in white, before rc's start, in gray.
+const PROBES: u32 = 56;
+
+const VGA_GRAY: [u8; 3] = [170, 170, 170];
+const VGA_WHITE: [u8; 3] = [255, 255, 255];
+const VGA_CYAN: [u8; 3] = [85, 255, 255];
+const VGA_YELLOW: [u8; 3] = [255, 255, 85];
+const VGA_BLUE: [u8; 3] = [85, 85, 255];
+const VGA_RED: [u8; 3] = [170, 0, 0];
+const BEASTIE: [u8; 3] = [255, 85, 85];
+const BLUE_SCREEN: [u8; 3] = [8, 36, 148];
+const BLACK: [u8; 3] = [0, 0, 0];
+
+/// A number from a number, the same every time: what the boot's irregular in.
+fn hash(mut x: u32) -> u32 {
+    x ^= x >> 16;
+    x = x.wrapping_mul(0x7feb_352d);
+    x ^= x >> 15;
+    x = x.wrapping_mul(0x846c_a68b);
+    x ^ (x >> 16)
+}
+
+fn hash2(a: u32, b: u32) -> u32 {
+    hash(a.wrapping_mul(0x9e37_79b9) ^ hash(b))
+}
+
+/// What the screen shows at `t` into the loop.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Phase {
+    Boot(i64),
+    Forecast(i64),
+    Glitch(i64),
+    Dark(i64),
+    Post(i64),
+    Unix(i64),
+    Blue(i64),
+    Roll(i64),
+}
+
+fn phase(t: i64) -> Phase {
+    let mut t = t.rem_euclid(LOOP);
+    let phases = [Phase::Boot, Phase::Forecast, Phase::Glitch, Phase::Dark, Phase::Post, Phase::Unix, Phase::Blue];
+    for (long, phase) in [BOOT, CRASH - BOOT, GLITCH, DARK, POST, UNIX, BLUE].into_iter().zip(phases) {
+        if t < long {
+            return phase(t);
+        }
+        t -= long;
+    }
+    Phase::Roll(t)
+}
+
+/// The glitch, from the forecast as it froze in `small`.
+fn glitch(small: &[u8], out: &mut Canvas, ms: i64) {
+    let (w, h) = (out.w, out.h);
+    let (u, size) = ((h / H).max(1), w * h);
+    // The frame as the card's memory has it, one pixel after another at the screen's size, and nothing past its end.
+    let memory = |at: usize| -> [u8; 4] {
+        if at >= size {
+            return [0, 0, 0, 255];
+        }
+        let i = ((at / w * H / h) * W + at % w * W / w) * 4;
+        [small[i], small[i + 1], small[i + 2], 255]
+    };
+    let rgb565 = |p: [u8; 4]| (u16::from(p[2] >> 3) << 11) | (u16::from(p[1] >> 2) << 5) | u16::from(p[0] >> 3);
+    // A few pixels off, then rounded up to 32, as a card that wants its lines aligned would.
+    let pitch = if ms < PITCHED { w + 3 * u } else { (w / 32 + 1) * 32 };
+    let stuck = if ms < STUCK {
+        h
+    } else if ms < STUCK + 200 {
+        h * 5 / 8
+    } else {
+        h * 3 / 8
+    };
+    for y in 0..h {
+        let line = y.min(stuck);
+        for x in 0..w {
+            let p = if ms < FROZEN {
+                memory(y * w + x)
+            } else if ms < PACKED {
+                memory(line * pitch + x)
+            } else if line < h / 2 {
+                // Packed to 16 bits a pixel and read as 32: two pixels in one, both halves of the picture side by side.
+                let at = 2 * (line * w + x);
+                let (a, b) = (rgb565(memory(at)), rgb565(memory(at + 1)));
+                [a as u8, (a >> 8) as u8, b as u8, 255]
+            } else {
+                // What's past what was packed is still the frame as it was.
+                memory(line * w + x)
+            };
+            out.px[(y * w + x) * 4..][..4].copy_from_slice(&p);
+        }
+    }
+}
+
+/// The cursive in the PimpStar's logo, a letter at a time, seven rows each from the top of the tallest.
+const CURSIVE: [[&str; 7]; 8] = [
+    ["....", "....", "###.", "#..#", "###.", "#...", "#..."],
+    ["#", ".", "#", "#", "#", "#", "."],
+    [".....", ".....", "##.#.", "#.#.#", "#.#.#", "#.#.#", "....."],
+    ["....", "....", "###.", "#..#", "###.", "#...", "#..."],
+    ["...", "...", ".##", "#..", "..#", "##.", "..."],
+    [".#.", "###", ".#.", ".#.", ".#.", ".##", "..."],
+    ["....", "....", ".###", "#..#", "#..#", ".###", "...."],
+    ["...", "...", "#.#", "##.", "#..", "#..", "..."],
+];
+const STAR_W: usize = 36;
+const STAR_H: usize = 12;
+
+/// The PimpStar, `u` pixels a dot, with its corner at (`x0`, `y0`): an arc swooping over the cursive to a star.
+fn pimpstar(c: &mut Canvas, x0: usize, y0: usize, u: usize) {
+    let scale = u as f32;
+    let (cx, cy, rx, ry) = (17.5f32, 12.0f32, 16.5f32, 11.5f32);
+    let (from, to) = (50f32.to_radians(), 150f32.to_radians());
+    let (sx, sy, outer, inner) = (30.0f32, 2.6f32, 2.9f32, 1.2f32);
+    for py in 0..STAR_H * u {
+        for px in 0..STAR_W * u {
+            let (mut arc, mut star) = (0f32, 0);
+            for (ox, oy) in [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)] {
+                let (bx, by) = ((px as f32 + ox) / scale, (py as f32 + oy) / scale);
+                // The arc, thick at its top and thin at its ends.
+                let (nx, ny) = ((bx - cx) / rx, (cy - by) / ry);
+                let angle = ny.atan2(nx);
+                if (from..to).contains(&angle) {
+                    let along = (angle - from) / (to - from);
+                    let half = 0.35 + 0.75 * (along * std::f32::consts::PI).sin();
+                    let radius = rx * ry / ((ry * angle.cos()).powi(2) + (rx * angle.sin()).powi(2)).sqrt();
+                    if (((nx * nx + ny * ny).sqrt() - 1.0) * radius).abs() < half {
+                        arc += 0.25;
+                    }
+                }
+                // The star, five points, one up.
+                let (dx, dy) = (bx - sx, sy - by);
+                let k = ((dy.atan2(dx).to_degrees() - 90.0).rem_euclid(72.0) - 36.0).abs() / 36.0;
+                if (dx * dx + dy * dy).sqrt() < inner + (outer - inner) * k * k {
+                    star += 1;
+                }
+            }
+            if star > 1 {
+                c.set(x0 + px, y0 + py, VGA_YELLOW);
+            } else if arc > 0.0 {
+                c.set(x0 + px, y0 + py, VGA_CYAN.map(|v| (f32::from(v) * arc) as u8));
+            }
+        }
+    }
+    let mut x = 2;
+    for (i, letter) in CURSIVE.iter().enumerate() {
+        for (ry, row) in letter.iter().enumerate() {
+            for (rx, dot) in row.bytes().enumerate() {
+                if dot == b'#' {
+                    rect(c, x0 + (x + rx) * u, y0 + (3 + ry) * u, u, u, VGA_CYAN);
+                }
+            }
+        }
+        x += letter[0].len();
+        if i + 1 < CURSIVE.len() {
+            // Joined at the foot, as handwriting is.
+            rect(c, x0 + x * u, y0 + 8 * u, u, u, VGA_CYAN);
+        }
+        x += 1;
+    }
+    rect(c, x0, y0 + 11 * u, STAR_W * u, u, VGA_CYAN);
+}
+
+/// The BIOS's own badge, top left: a rosette with its tails.
+fn rosette(c: &mut Canvas, x0: usize, y0: usize, u: usize) {
+    for py in 0..9 * u {
+        for px in 0..7 * u {
+            let (bx, by) = ((px as f32 + 0.5) / u as f32, (py as f32 + 0.5) / u as f32);
+            let r = ((bx - 3.5).powi(2) + (by - 3.5).powi(2)).sqrt();
+            let tail = by > 5.5 && ((bx - 2.5 + (by - 5.5) * 0.5).abs() < 0.8 || (bx - 4.5 - (by - 5.5) * 0.5).abs() < 0.8);
+            if r < 1.2 {
+                c.set(x0 + px, y0 + py, VGA_WHITE);
+            } else if r < 3.5 {
+                c.set(x0 + px, y0 + py, VGA_BLUE);
+            } else if tail {
+                c.set(x0 + px, y0 + py, VGA_RED);
+            }
+        }
+    }
+}
+
+/// The PC's power-on self test: its BIOS, its memory counted, its drives found.
+fn post(c: &mut Canvas, ms: i64) {
+    c.fill(BLACK);
+    let u = (c.h / H).max(1);
+    let row = |r: usize| u + r * 6 * u;
+    let x0 = c.w.saturating_sub(STAR_W * u);
+    rosette(c, u, u, u);
+    // The first two lines as far as they go before the logo, in whole letters.
+    let fits = (x0.saturating_sub(10 * u) / (4 * u)).min(46);
+    c.text(&"PIMPWARD MODULAR BIOS V4.20PG, A PIMPSTAR ALLY"[..fits], 10 * u, row(0), u, VGA_GRAY, false);
+    c.text(&"COPYRIGHT (C) 1984-99, PIMPWARD SOFTWARE, INC."[..fits], 10 * u, row(1), u, VGA_GRAY, false);
+    if ms >= 200 {
+        c.text("PIMP-II CPU AT 420MHZ", u, row(2), u, VGA_GRAY, false);
+    }
+    if ms >= 400 {
+        // Counted up a megabyte at a time, as it's found.
+        let found = ((ms - 400) * 64 / 1300).min(64) as u32 * 1024;
+        let mut line = *b"MEM TEST:      K OK";
+        let mut n = found;
+        for at in (10..15).rev() {
+            line[at] = b'0' + (n % 10) as u8;
+            n /= 10;
+            if n == 0 {
+                break;
+            }
+        }
+        let shown = if found == 65536 && ms >= 1800 { line.len() } else { 16 };
+        c.text(std::str::from_utf8(&line[..shown]).unwrap_or(""), u, row(3), u, VGA_GRAY, false);
+    }
+    if ms >= 2100 {
+        c.text("HDD0: MACKDADDY 6.9G", u, row(4), u, VGA_GRAY, false);
+    }
+    if ms >= 2600 {
+        c.text("CD: BLING-BLING 52X", u, row(5), u, VGA_GRAY, false);
+    }
+    c.text("PRESS DEL TO PIMP IT", u, row(6), u, VGA_GRAY, false);
+    c.text("11/24/99-I69PX-PIMP-2A69KM4EC-00", u, row(7), u, VGA_GRAY, false);
+    pimpstar(c, x0, 0, u);
+}
+
+/// How the console's laid out at this size: a line's height, how much of it is letters, a letter's width.
+fn console(c: &Canvas) -> (usize, usize, usize) {
+    let pitch = (c.h / 24).max(2);
+    (pitch, (pitch * 3 / 4).max(1), (c.w / 80).max(1))
+}
+
+/// A line far too small to read, `seed`'s `n`th, `long` letters at the console's row `y` from column `col`: words of
+/// letters of dots.
+fn said(c: &mut Canvas, (seed, n): (u32, u32), y: usize, col: usize, long: usize, color: [u8; 3]) {
+    let (pitch, tall, wide) = console(c);
+    for at in 0..long {
+        let k = hash2(seed ^ n.wrapping_mul(0x85eb_ca6b), at as u32);
+        if at > 0 && k.is_multiple_of(6) {
+            continue;
+        }
+        for dy in 0..tall {
+            for dx in 0..wide {
+                if hash2(k, (dy * wide + dx) as u32) % 8 < 5 {
+                    c.set((col + at) * wide + dx, y * pitch + dy, color);
+                }
+            }
+        }
+    }
+}
+
+/// How long the `n`th line is, in letters.
+fn long(seed: u32, n: u32) -> usize {
+    let r = hash2(seed.wrapping_add(7), n);
+    (match r % 8 {
+        0 | 1 => 4 + (r >> 8) % 16,
+        2 => 70 + (r >> 8) % 12,
+        _ => 22 + (r >> 8) % 46,
+    }) as usize
+}
+
+/// How long after the one before it the `n`th line comes, in ms: mostly in bursts, now and then after a device that takes
+/// its time.
+fn gap(seed: u32, n: u32) -> i64 {
+    if n < 3 {
+        return 15;
+    }
+    let r = hash2(seed, n);
+    i64::from(match r % 16 {
+        0 | 1 => 90 + (r >> 8) % 260,
+        2..=8 => (r >> 8) % 4,
+        _ => 6 + (r >> 8) % 34,
+    })
+}
+
+/// How many lines are out `ms` in, up to `most`.
+fn told(seed: u32, ms: i64, most: u32) -> u32 {
+    let (mut n, mut at) = (0, 0);
+    while n < most {
+        at += gap(seed, n);
+        if at > ms {
+            break;
+        }
+        n += 1;
+    }
+    n
+}
+
+const LOADER: u32 = 0x10ad;
+const DMESG: u32 = 0xd3e5;
+const LOADER_LINES: u32 = 9;
+
+/// FreeBSD booting: the loader, its menu with the daemon, then the kernel's lines and rc's, scrolling.
+fn unix(c: &mut Canvas, ms: i64) {
+    c.fill(BLACK);
+    let (pitch, tall, wide) = console(c);
+    let rows = (c.h / pitch).max(1);
+    if ms < MENU {
+        for n in 0..told(LOADER, ms * 3 / 2, LOADER_LINES) {
+            said(c, (LOADER, n), n as usize, 0, long(LOADER, n).min(60), VGA_GRAY);
+        }
+    } else if ms < KERNEL {
+        // The box of what to boot, left, and the daemon, right.
+        let (x1, y0, y1) = (44 * wide, 3 * pitch + pitch / 2, 17 * pitch + pitch / 2);
+        rect(c, wide, y0, x1 - wide, 1, VGA_GRAY);
+        rect(c, wide, y1, x1 - wide, 1, VGA_GRAY);
+        rect(c, wide, y0, 1, y1 - y0, VGA_GRAY);
+        rect(c, x1, y0, 1, y1 - y0 + 1, VGA_GRAY);
+        said(c, (LOADER, 99), 1, 2, 19, VGA_WHITE);
+        for (i, y) in [5usize, 7, 8, 9, 10, 11, 12, 14].into_iter().enumerate() {
+            let n = 100 + i as u32;
+            said(c, (LOADER, n), y, 4, long(LOADER, n).min(30), VGA_GRAY);
+        }
+        said(c, (LOADER, 120), 20, 1, 34, VGA_GRAY);
+        said(c, (LOADER, 121), 21, 1, 28, VGA_GRAY);
+        for y in 0..rows.min(25) {
+            for col in 46..79 {
+                if daemon(col as f32, y as f32) && !hash2(col as u32, y as u32).is_multiple_of(4) {
+                    rect(c, col * wide, y * pitch, wide, tall, BEASTIE);
+                }
+            }
+        }
+    } else {
+        let out = told(DMESG, ms - KERNEL, 400);
+        let first = out.saturating_sub(rows as u32);
+        for n in first..out {
+            // The kernel's own lines are bright, rc's gray, with the kernel still having its say now and then.
+            let bright = n < PROBES || hash2(DMESG + 1, n).is_multiple_of(9);
+            said(c, (DMESG, n), (n - first) as usize, 0, long(DMESG, n), if bright { VGA_WHITE } else { VGA_GRAY });
+        }
+    }
+}
+
+/// Whether the daemon's outline, drawn in letters, passes through the console's column `x` and row `y`: horns, head,
+/// body, feet and fork, roughly.
+fn daemon(x: f32, y: f32) -> bool {
+    let ring = |cx: f32, cy: f32, rx: f32, ry: f32| {
+        let r = (((x - cx) / rx).powi(2) + ((y - cy) / ry).powi(2)).sqrt();
+        (r - 1.0).abs() * rx.min(ry * 2.0) < 1.0
+    };
+    let horn = |side: f32| {
+        let t = (y - 1.0) / 3.0;
+        (0.0..=1.0).contains(&t) && (x - (59.0 + side * (6.0 - 2.0 * t))).abs() < 0.8
+    };
+    let fork = (x - 72.0).abs() < 0.5 && (3.0..=21.0).contains(&y)
+        || (y - 3.0).abs() < 0.5 && (70.0..=74.0).contains(&x)
+        || (1.0..3.0).contains(&y) && [70.0, 72.0, 74.0].iter().any(|t: &f32| (x - t).abs() < 0.5);
+    ring(59.0, 6.5, 7.0, 3.0) || horn(-1.0) || horn(1.0) || ring(59.0, 14.5, 6.0, 4.5) || ring(55.0, 20.5, 3.0, 1.0)
+        || ring(63.0, 20.5, 3.0, 1.0) || fork
+}
+
+/// The picture rolling back in, `ms` into the roll: from below the screen to past its top, before it locks.
+fn roll(small: &[u8], out: &mut Canvas, ms: i64) {
+    let (w, h) = (out.w, out.h);
+    let off = rolled(h, ms);
+    for y in 0..h {
+        let from = y as i64 - off;
+        for x in 0..w {
+            let p = if (0..h as i64).contains(&from) {
+                let i = ((from as usize * H / h) * W + x * W / w) * 4;
+                [small[i], small[i + 1], small[i + 2], 255]
+            } else {
+                [0, 0, 0, 255]
+            };
+            out.px[(y * w + x) * 4..][..4].copy_from_slice(&p);
+        }
+    }
+}
+
+/// How far down the picture's top is, `ms` into the roll, on a screen `h` tall.
+fn rolled(h: usize, ms: i64) -> i64 {
+    h as i64 - 2 * h as i64 * ms / ROLL
+}
+
+/// What's on the screen in the crash, as a number, to tell whether it's changed. A tenth of a second counts too, so that
+/// the set's own number over it comes and goes in time.
+fn crash_state(phase: Phase, h: usize) -> u64 {
+    let tenths = |ms: i64| (ms / 100) as u64;
+    match phase {
+        Phase::Glitch(ms) => (1 << 40) | tenths(ms),
+        Phase::Dark(ms) => (2 << 40) | tenths(ms),
+        Phase::Post(ms) => (3 << 40) | (tenths(ms) << 8) | ((ms - 400).clamp(0, 1300) * 64 / 1300) as u64,
+        Phase::Unix(ms) if ms < MENU => (4 << 40) | (tenths(ms) << 12) | u64::from(told(LOADER, ms * 3 / 2, LOADER_LINES)),
+        Phase::Unix(ms) if ms < KERNEL => (5 << 40) | tenths(ms),
+        Phase::Unix(ms) => (6 << 40) | (tenths(ms) << 12) | u64::from(told(DMESG, ms - KERNEL, 400)),
+        Phase::Blue(ms) => (7 << 40) | tenths(ms),
+        Phase::Roll(ms) => (8 << 40) | (rolled(h, ms) + h as i64) as u64,
+        Phase::Boot(_) | Phase::Forecast(_) => 0,
+    }
+}
+
 /// The channel: how long it's been on.
 pub struct PimpCast {
     on: i64,
     drawn: i64,
+    /// What the crash last drew, and at what size.
+    crashed: Option<(u64, usize, usize)>,
     shape: Vec<Option<[u8; 3]>>,
     small: Vec<u8>,
 }
 
 impl PimpCast {
     pub fn new() -> PimpCast {
-        PimpCast { on: 0, drawn: -STEP, shape: logo(), small: vec![255; W * H * 4] }
+        PimpCast { on: 0, drawn: -STEP, crashed: None, shape: logo(), small: vec![255; W * H * 4] }
     }
 
     /// Tuned in: it boots again.
     pub fn restart(&mut self) {
         self.on = 0;
         self.drawn = -STEP;
+        self.crashed = None;
     }
 
     /// Draws the next frame, if it's time for one.
     pub fn frame(&mut self, dt: i64, out: &mut Canvas) -> bool {
         self.on += dt;
-        let booting = self.on < BOOT;
-        if !booting && self.on - self.drawn < STEP {
-            return false;
+        let now = phase(self.on);
+        if let Phase::Boot(_) | Phase::Forecast(_) = now {
+            self.crashed = None;
+        } else {
+            let state = (crash_state(now, out.h), out.w, out.h);
+            if self.crashed == Some(state) {
+                return false;
+            }
+            self.crashed = Some(state);
+        }
+        let mut c = Canvas { w: W, h: H, px: &mut self.small };
+        match now {
+            Phase::Boot(ms) => boot(&mut c, &self.shape, ms),
+            Phase::Forecast(ms) => {
+                if self.on - self.drawn < STEP {
+                    return false;
+                }
+                forecast(&mut c, ms);
+            }
+            Phase::Glitch(ms) => {
+                forecast(&mut c, CRASH - BOOT);
+                glitch(&self.small, out, ms);
+                return true;
+            }
+            Phase::Dark(_) => {
+                out.fill(BLACK);
+                return true;
+            }
+            Phase::Post(ms) => {
+                post(out, ms);
+                return true;
+            }
+            Phase::Unix(ms) => {
+                unix(out, ms);
+                return true;
+            }
+            Phase::Blue(_) => {
+                out.fill(BLUE_SCREEN);
+                return true;
+            }
+            Phase::Roll(ms) => {
+                boot(&mut c, &self.shape, 0);
+                roll(&self.small, out, ms);
+                return true;
+            }
         }
         self.drawn = self.on;
-        let mut c = Canvas { w: W, h: H, px: &mut self.small };
-        if booting {
-            boot(&mut c, &self.shape, self.on);
-        } else {
-            forecast(&mut c, self.on - BOOT);
-        }
         for y in 0..out.h {
             for x in 0..out.w {
                 let from = ((y * H / out.h.max(1)) * W + x * W / out.w.max(1)) * 4;
@@ -279,5 +730,103 @@ mod tests {
         let (mut cast, mut px) = (PimpCast::new(), vec![0; 112 * 84 * 4]);
         assert!(cast.frame(33, &mut Canvas { w: 112, h: 84, px: &mut px }));
     }
-}
 
+    /// The screen at each of `times`, watched from tuning in a frame at a time, as a set would.
+    fn watch(times: &[i64]) -> Vec<Vec<u8>> {
+        let (mut cast, mut px, mut shots) = (PimpCast::new(), vec![0; W * H * 4], vec![]);
+        for &t in times {
+            while cast.on + 16 <= t {
+                cast.frame(16, &mut Canvas { w: W, h: H, px: &mut px });
+            }
+            shots.push(px.clone());
+        }
+        shots
+    }
+
+    fn all(px: &[u8], color: [u8; 3]) -> bool {
+        px.chunks(4).all(|p| [p[2], p[1], p[0]] == color)
+    }
+
+    fn some(px: &[u8], color: [u8; 3]) -> usize {
+        px.chunks(4).filter(|p| [p[2], p[1], p[0]] == color).count()
+    }
+
+    #[test]
+    fn it_crashes_42_seconds_in() {
+        assert_eq!(phase(CRASH - 1), Phase::Forecast(CRASH - 1 - BOOT));
+        assert_eq!(phase(CRASH), Phase::Glitch(0));
+        assert_eq!(phase(LOOP), Phase::Boot(0), "and boots again after");
+        let shots = watch(&[CRASH - 500, CRASH + 200, CRASH + 800, CRASH + 1100, CRASH + 2000]);
+        assert_eq!(at(&shots[0], 19, 26), NAVY);
+        assert_eq!(shots[1], shots[2], "the frame holds");
+        assert_ne!(shots[2], shots[3], "then it's read wrong");
+        assert!(some(&shots[4], NAVY) < some(&shots[1], NAVY) / 2, "two pixels in one: its colors are off");
+    }
+
+    #[test]
+    fn then_black_a_post_freebsd_and_blue() {
+        let post = CRASH + GLITCH + DARK;
+        let shots = watch(&[post - 500, post + 3000, post + POST + 500, post + POST + 3000, post + POST + UNIX + 500]);
+        assert!(all(&shots[0], BLACK));
+        assert!(some(&shots[1], VGA_GRAY) > 300, "its lines");
+        assert!(some(&shots[1], VGA_YELLOW) > 4, "the PimpStar's star");
+        assert!(some(&shots[1], BLACK) > W * H / 2);
+        assert!(some(&shots[2], VGA_GRAY) > 20 && some(&shots[2], VGA_WHITE) == 0, "the loader");
+        assert!(some(&shots[3], VGA_WHITE) > 100, "the kernel's lines, bright");
+        assert!(all(&shots[4], BLUE_SCREEN));
+    }
+
+    #[test]
+    fn then_it_rolls_back_in_and_boots() {
+        let roll = LOOP - ROLL;
+        let shots = watch(&[roll + ROLL / 4, roll + ROLL * 3 / 4, LOOP + 500]);
+        assert_eq!(at(&shots[0], 1, 1), BLACK, "the picture's still coming up from below");
+        assert_eq!(at(&shots[0], 1, H / 2 + 6), GRAY);
+        assert_eq!(at(&shots[1], 1, H - 1), BLACK, "it's gone past the top");
+        assert_eq!(at(&shots[1], 1, 18), BAND);
+        assert_eq!(at(&shots[2], 1, 1), GRAY);
+        assert_eq!(at(&shots[2], 1, 47), BAND);
+    }
+
+    #[test]
+    fn it_draws_what_moves_and_not_what_holds() {
+        let (mut cast, mut px) = (PimpCast::new(), vec![0; W * H * 4]);
+        let mut frame = |cast: &mut PimpCast, dt| cast.frame(dt, &mut Canvas { w: W, h: H, px: &mut px });
+        cast.on = LOOP - ROLL;
+        for _ in 0..ROLL / 16 {
+            assert!(frame(&mut cast, 16), "it rolls every frame");
+        }
+        cast.on = CRASH + GLITCH + 100;
+        assert!(frame(&mut cast, 16));
+        assert!(!frame(&mut cast, 16), "black is black");
+        // Tuned in mid-crash: it boots.
+        cast.restart();
+        assert!(frame(&mut cast, 16));
+        assert_eq!(at(&px, 1, 1), GRAY);
+    }
+
+    #[test]
+    fn the_boot_comes_in_bursts_and_pauses_the_same_every_time() {
+        let gaps: Vec<i64> = (0..200).map(|n| gap(DMESG, n)).collect();
+        assert!(gaps.iter().filter(|g| **g < 4).count() > 40, "bursts");
+        assert!(gaps.iter().filter(|g| **g >= 90).count() > 10, "pauses");
+        assert_eq!(gaps, (0..200).map(|n| gap(DMESG, n)).collect::<Vec<_>>());
+        let out: Vec<u32> = (0..UNIX - KERNEL).step_by(50).map(|ms| told(DMESG, ms, 400)).collect();
+        assert!(out.windows(2).all(|w| w[0] <= w[1]));
+        assert!(*out.last().unwrap() > PROBES, "rc gets its turn");
+        let lengths: Vec<usize> = (0..100).map(|n| long(DMESG, n)).collect();
+        assert!(lengths.iter().any(|l| *l < 12) && lengths.iter().any(|l| *l > 70));
+    }
+
+    #[test]
+    fn the_post_has_its_letters() {
+        for line in ["PIMPWARD MODULAR BIOS V4.20PG, A PIMPSTAR ALLY", "COPYRIGHT (C) 1984-99, PIMPWARD SOFTWARE, INC.",
+            "PIMP-II CPU AT 420MHZ", "MEM TEST: 65536K OK", "HDD0: MACKDADDY 6.9G", "CD: BLING-BLING 52X", "PRESS DEL TO PIMP IT",
+            "11/24/99-I69PX-PIMP-2A69KM4EC-00"]
+        {
+            for ch in line.chars().filter(|c| *c != ' ') {
+                assert_ne!(glyph(ch), [0; 5], "{ch}");
+            }
+        }
+    }
+}
