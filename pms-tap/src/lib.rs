@@ -39,7 +39,7 @@ use std::fmt::Write as _;
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{LazyLock, Mutex, MutexGuard, Once, OnceLock, mpsc};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, Once, OnceLock, mpsc};
 use std::time::Duration;
 
 use windows::UI::Core::{CoreDispatcher, CoreDispatcherPriority, DispatchedHandler};
@@ -295,16 +295,23 @@ thread_local! {
     static ON_UI: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Run `f` on the XAML UI thread and wait for its result.
+/// How long a job waits for the UI thread to run it. After that it never runs: what asked has been told it failed, and may since
+/// have asked again, or given up on this TAP.
+const UI_WAIT: Duration = Duration::from_secs(5);
+
+/// Run `f` on the XAML UI thread and wait for its result, up to UI_WAIT.
 pub(crate) fn run_on_ui<R: Send + 'static>(f: impl FnOnce(&Ctx) -> R + Send + 'static) -> Result<R, String> {
     let ctx = CTX.get().ok_or("TAP not initialised yet")?;
     if ON_UI.get() {
         return std::panic::catch_unwind(AssertUnwindSafe(|| f(ctx))).map_err(|_| "panicked on UI thread".to_string());
     }
     let (tx, rx) = mpsc::channel::<Result<R, String>>();
-    let job = Mutex::new(Some((f, tx)));
+    // Shared with the handler, so that a wait that gives up can take the job back: the handler then finds nothing to run, rather
+    // than a burst of stale jobs running on the UI thread once it's free again.
+    let job = Arc::new(Mutex::new(Some((f, tx))));
+    let queued = job.clone();
     let handler = DispatchedHandler::new(move || crate::guard(|| {
-        if let (Some((f, tx)), Some(ctx)) = (lock(&job).take(), CTX.get()) {
+        if let (Some((f, tx)), Some(ctx)) = (lock(&queued).take(), CTX.get()) {
             // A panic unwinding into XAML would take explorer down with it.
             ON_UI.set(true);
             let r = std::panic::catch_unwind(AssertUnwindSafe(|| f(ctx))).map_err(|_| "panicked on UI thread".to_string());
@@ -314,7 +321,18 @@ pub(crate) fn run_on_ui<R: Send + 'static>(f: impl FnOnce(&Ctx) -> R + Send + 's
         Ok(())
     }));
     ctx.dispatcher.RunAsync(CoreDispatcherPriority::Normal, &handler).map_err(|e| format!("RunAsync: {e}"))?;
-    rx.recv_timeout(Duration::from_secs(5)).map_err(|_| "UI thread didn't run the command within 5s".to_string())?
+    match rx.recv_timeout(UI_WAIT) {
+        Ok(r) => r,
+        Err(_) => {
+            // Taken back (and dropped here, on the thread that made it), unless the UI thread has just started on it: then it
+            // runs to its end, as nothing can stop it partway, and its result goes nowhere.
+            let started = lock(&job).take().is_none();
+            if started && let Ok(r) = rx.try_recv() {
+                return r;
+            }
+            Err(format!("UI thread didn't run the command within {}s{}", UI_WAIT.as_secs(), if started { " (it started just as the wait ended)" } else { "; it won't run now" }))
+        }
+    }
 }
 
 /// A build's fingerprint: FNV-1a (64-bit) of its TAP DLL's bytes, in hex. The daemon compares the one the TAP in explorer

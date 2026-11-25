@@ -137,7 +137,7 @@ struct Daemon {
     path: PathBuf,
     /// The strip the TAP has, as the commands that made it.
     strip: Vec<String>,
-    modified: Option<SystemTime>,
+    modified: Modified,
     config: Config,
     sampler: Sampler,
     /// `tap=.. taskbar=..` of the TAP state our config was last applied to.
@@ -492,9 +492,13 @@ fn note_ignored(path: &Path, config: &Config) {
     }
 }
 
-fn modified(path: &Path) -> Option<SystemTime> {
+/// When the settings, the favorites and the network settings were last written, each: any of them changing is a reload, even to a
+/// time older than another's.
+type Modified = [Option<SystemTime>; 3];
+
+fn modified(path: &Path) -> Modified {
     let when = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
-    when(path).max(when(&config::watchlist_path(path))).max(when(&config::network_path(path)))
+    [when(path), when(&config::watchlist_path(path)), when(&config::network_path(path))]
 }
 
 /// `key=value` field of a status line.
@@ -585,23 +589,19 @@ impl Daemon {
                 if self.applied.is_none() {
                     return;
                 }
-                let mut cmds = Vec::new();
-                if old.backdrop != new.backdrop {
-                    cmds.push("backdrop off".to_string());
-                    cmds.extend(new.backdrop.iter().flat_map(|b| b.commands(self.light)));
-                }
-                if old.start_glow != new.start_glow || old.app_glow != new.app_glow {
-                    cmds.push("buttonglow off".to_string());
-                    cmds.extend(new.start_glow.iter().map(|g| g.command()));
-                    cmds.extend(new.app_glow.iter().map(|g| g.command()));
-                }
-                // (A changed frame-rate cap is follow_power()'s, on the next tick.)
-                if old.hotmic != new.hotmic && self.mic_state.is_some() {
-                    cmds.extend(["alert off".to_string(), "meters mic off".to_string()]);
+                let plan = reload_plan(&old, new, self.light, same_meters && !self.strip.is_empty(), self.mic_state.is_some());
+                let mut cmds = plan.cmds;
+                if plan.mic_again {
                     self.mic_state = None;
                     self.sent_muted = None;
                     self.sent_level = -1.0;
                     self.sent_tide = -1.0;
+                }
+                // The strip as it's been told, for comparing with the next one.
+                if let Some(at) = plan.mic_at {
+                    for line in self.strip.iter_mut().filter(|l| l.starts_with("meters micat ")) {
+                        *line = format!("meters micat {at}");
+                    }
                 }
                 if !same_meters {
                     let strip = self.sampler.define(&self.config.meter_height, &self.config.bar_height, self.config.mic_position());
@@ -642,42 +642,40 @@ impl Daemon {
         self.inject_tap(false);
     }
 
-    /// What a TV's remote asked for that's in the settings: the file gets it, and everything goes on from there as if the settings
-    /// window had done it.
-    /// Whether the settings file can be written over with what a remote's asked for. Not while it doesn't load: then it's
-    /// somebody's edit, half done or gone wrong, and what's running is an older file's settings. Writing those out would
-    /// take their edit away. What was asked is let go, and said.
-    fn file_is_ours_to_write(&self, who: &str) -> bool {
-        match config::load(&self.path) {
-            Ok(_) => true,
-            Err(e) => {
-                log(format!("{who}: not saved, as the settings file doesn't load just now and is left as it is ({e})"));
-                false
-            }
+    /// What a remote's asked for goes into the settings as they are in the file now, and `change` makes it: what's running may be
+    /// older than the file (the settings window may have saved since the last reload), and writing that out would undo the save.
+    /// The write lock keeps the settings window from saving between this reading and writing. Not while the file doesn't load:
+    /// then it's somebody's edit, half done or gone wrong, and is left as it is. Nor over a newer PimpMyShell's file (config.rs,
+    /// `newer`). What was asked is let go, and said. Everything goes on from the save as if the settings window had made it.
+    fn save_what_was_asked(&self, who: &str, change: impl FnOnce(&mut Config)) {
+        let _writing = config::WriteLock::take();
+        let mut config = match config::load(&self.path) {
+            Ok(c) => c,
+            Err(e) => return log(format!("{who}: not saved, as the settings file doesn't load just now and is left as it is ({e})")),
+        };
+        change(&mut config);
+        if let Err(e) = config::save(&self.path, &config) {
+            log(format!("{who}: couldn't save that: {e}"));
         }
     }
 
+    /// What a TV's remote asked for that's in the settings: the file gets it.
     fn do_what_the_tvs_asked(&mut self) {
         let asked = self.screens.take_asked();
         if asked == crate::tv::Asked::default() {
             return;
         }
-        let mut config = self.config.clone();
-        if asked.add_tv {
-            crate::tv::add_tv(&mut config);
-        }
-        for name in &asked.nuked {
-            crate::tv::nuke_tv(&mut config, name);
-        }
-        if let Some(video) = asked.video {
-            config.console_video = video.into();
-        }
-        if !self.file_is_ours_to_write("TV") {
-            return;
-        }
-        if let Err(e) = config::save(&self.path, &config) {
-            log(format!("TV: couldn't save that: {e}"));
-        }
+        self.save_what_was_asked("TV", |config| {
+            if asked.add_tv {
+                crate::tv::add_tv(config);
+            }
+            for name in &asked.nuked {
+                crate::tv::nuke_tv(config, name);
+            }
+            if let Some(video) = asked.video {
+                config.console_video = video.into();
+            }
+        });
     }
 
     /// Restarts Explorer if you've asked for that, on a thread, as it takes seconds: what happens to the taskbar after that is what
@@ -721,8 +719,18 @@ impl Daemon {
         self.check_issues();
     }
 
-    /// Settings that couldn't be used (config.rs, `leniently`): said, while the file has any.
+    /// Settings that couldn't be used (config.rs, `leniently`): said, while the file has any. And a file from a newer PimpMyShell,
+    /// which this one won't save over: said, while it is one.
     fn check_issues(&mut self) {
+        match config::newer(&self.path).filter(|_| !self.stand_in) {
+            Some(version) => {
+                if !self.notices.is_raised("newer settings") {
+                    log(format!("the settings are from a newer PimpMyShell (config_version {version}; this one knows up to {}): they aren't saved over", config::CONFIG_VERSION));
+                    self.notices.raise(notices::newer_settings(&self.path));
+                }
+            }
+            None => self.notices.clear("newer settings"),
+        }
         if self.config.issues.is_empty() || self.stand_in {
             self.notices.clear("settings issues");
         } else {
@@ -748,25 +756,26 @@ impl Daemon {
     fn do_what_the_sets_asked(&mut self) {
         let asked = crate::twatch::take_asked();
         if asked.add_set || asked.more_sets.is_some() || !asked.removed.is_empty() || asked.quality != 0 || asked.volume != 0 {
-            let mut config = self.config.clone();
-            if asked.add_set {
-                crate::twatch::add_set(&mut config);
-            }
             if let Some((how_many, on)) = asked.more_sets {
-                crate::twatch::set_more_sets(&mut config, how_many, on);
                 log(format!("Twatch TV: up to {how_many} sets that come by themselves, switched {}, from the taskbar", if on { "on" } else { "off" }));
             }
-            for (name, fixed) in &asked.removed {
+            for (name, _) in &asked.removed {
                 log(format!("{name}: taken off the taskbar from its remote"));
-                crate::twatch::remove_set(&mut config, name, *fixed);
             }
-            crate::twatch::step_quality(&mut config, asked.quality);
-            crate::twatch::step_volume(&mut config, asked.volume);
-            if !self.file_is_ours_to_write("Twatch TV") {
-                // Not saved, but the rest of what the sets asked is still done.
-            } else if let Err(e) = config::save(&self.path, &config) {
-                log(format!("Twatch TV: couldn't save that: {e}"));
-            }
+            // Not saved or saved, the rest of what the sets asked is still done.
+            self.save_what_was_asked("Twatch TV", |config| {
+                if asked.add_set {
+                    crate::twatch::add_set(config);
+                }
+                if let Some((how_many, on)) = asked.more_sets {
+                    crate::twatch::set_more_sets(config, how_many, on);
+                }
+                for (name, fixed) in &asked.removed {
+                    crate::twatch::remove_set(config, name, *fixed);
+                }
+                crate::twatch::step_quality(config, asked.quality);
+                crate::twatch::step_volume(config, asked.volume);
+            });
         }
         if !asked.went_live.is_empty() {
             self.notices.raise(notices::favorite_live(&asked.went_live));
@@ -1357,15 +1366,9 @@ impl Daemon {
 
     fn apply(&mut self, key: String) {
         self.tell_language();
-        let mut cmds = vec!["reset".to_string()];
         self.light = self.wants_light();
-        cmds.push(format!("theme {}", if self.light { "light" } else { "dark" }));
         self.fps = self.wanted_fps();
-        cmds.push(format!("pace {}", self.fps));
-        cmds.push(format!("toast position {}", self.config.toasts().map_or("tray", |t| t.position.as_str())));
-        cmds.extend(self.config.backdrop.iter().flat_map(|b| b.commands(self.light)));
-        cmds.extend(self.config.start_glow.iter().map(|g| g.command()));
-        cmds.extend(self.config.app_glow.iter().map(|g| g.command()));
+        let mut cmds = taskbar_commands(&self.config, self.light, self.fps);
         self.strip.clear();
         if !self.sampler.is_empty() {
             self.strip = self.sampler.define(&self.config.meter_height, &self.config.bar_height, self.config.mic_position());
@@ -2386,9 +2389,120 @@ fn on_battery() -> bool {
     // ACLineStatus 0 = offline; BatteryFlag 128 = no battery, 255 = unknown.
     unsafe { GetSystemPowerStatus(&mut status) }.is_ok() && status.ACLineStatus == 0 && status.BatteryFlag != 128 && status.BatteryFlag != 255
 }
+/// What `apply` tells the TAP of `config`, the strip (`Sampler::define`'s) aside: from a taskbar reset, the look (`light`, the theme
+/// Windows has or the settings say), the animations' frame rate (`fps`), where toasts go, the backdrop and the glows.
+fn taskbar_commands(config: &Config, light: bool, fps: u32) -> Vec<String> {
+    let mut cmds = vec!["reset".to_string(), format!("theme {}", if light { "light" } else { "dark" }), format!("pace {fps}")];
+    cmds.push(format!("toast position {}", toast_position(config)));
+    cmds.extend(config.backdrop.iter().flat_map(|b| b.commands(light)));
+    cmds.extend(config.start_glow.iter().map(|g| g.command()));
+    cmds.extend(config.app_glow.iter().map(|g| g.command()));
+    cmds
+}
+
+fn toast_position(config: &Config) -> &str {
+    config.toasts().map_or("tray", |t| t.position.as_str())
+}
+
+/// What a reload tells the TAP (`reload_plan`).
+#[derive(Debug, Default, PartialEq)]
+struct Plan {
+    /// Sent as one batch.
+    cmds: Vec<String>,
+    /// What's shown of the microphone was taken down (the Hot Mic settings changed): it's said again, as new (`sync_mic`).
+    mic_again: bool,
+    /// The microphone's label was moved along the strip, which stays: where to.
+    mic_at: Option<String>,
+}
+
+/// What a reload from settings `old` to `new` tells the TAP: what `apply` would tell it of `new` (`taskbar_commands`, and the
+/// strip) where that's different from `old`, and only that, so that a save doesn't flash the whole taskbar back to stock. Not here:
+/// the theme and the frame rate (`follow_theme` and `follow_power` see to those on the next tick, from the settings now), the
+/// toasts' feed (started again on any change to `[toasts]`), and a strip whose meters changed (`Sampler::define`, which the caller
+/// has). `strip`: there's a strip on the taskbar, and its meters are the same. `mic_shown`: something of the microphone shows.
+fn reload_plan(old: &Config, new: &Config, light: bool, strip: bool, mic_shown: bool) -> Plan {
+    let mut plan = Plan::default();
+    if toast_position(old) != toast_position(new) {
+        plan.cmds.push(format!("toast position {}", toast_position(new)));
+    }
+    if old.backdrop != new.backdrop {
+        plan.cmds.push("backdrop off".to_string());
+        plan.cmds.extend(new.backdrop.iter().flat_map(|b| b.commands(light)));
+    }
+    if old.start_glow != new.start_glow || old.app_glow != new.app_glow {
+        plan.cmds.push("buttonglow off".to_string());
+        plan.cmds.extend(new.start_glow.iter().map(|g| g.command()));
+        plan.cmds.extend(new.app_glow.iter().map(|g| g.command()));
+    }
+    if old.hotmic != new.hotmic && mic_shown {
+        plan.cmds.extend(["alert off".to_string(), "meters mic off".to_string()]);
+        plan.mic_again = true;
+    }
+    // Where the microphone's label goes is the strip's (`define` says it first), but needs no new strip.
+    if strip && old.mic_position() != new.mic_position() {
+        plan.cmds.push(format!("meters micat {}", new.mic_position()));
+        plan.mic_at = Some(new.mic_position().to_string());
+    }
+    plan
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn settings(text: &str) -> Config {
+        let config = config::parse(&format!("config_version = 2\n{text}")).unwrap();
+        assert!(config.issues.is_empty(), "{:?}", config.issues);
+        config
+    }
+
+    /// Every change to a setting that `apply` tells the TAP comes to it on a reload as well: what apply would send for the new settings
+    /// and not for the old is in the reload's plan. (Two that didn't, toast and microphone positions, needed a full apply to show.)
+    #[test]
+    fn a_reload_tells_the_taskbar_what_apply_would() {
+        let before = settings("");
+        let changes = [
+            "[toasts]\nposition = \"tv\"",
+            "[toasts]\nenabled = false",
+            "[hotmic]\nposition = \"start\"",
+            "[hotmic]\ncolor = \"#00FF00\"",
+            "[backdrop]\ngrain = 0.5",
+            "[start_glow]\ncolor = \"#00FF00\"",
+        ];
+        for change in changes {
+            let after = settings(change);
+            assert!(before != after, "{change}: changes nothing");
+            for (light, strip, mic_shown) in [(false, true, true), (true, true, false), (false, false, false)] {
+                let plan = reload_plan(&before, &after, light, strip, mic_shown);
+                let (was, now) = (taskbar_commands(&before, light, 0), taskbar_commands(&after, light, 0));
+                for cmd in now.iter().filter(|c| !was.contains(c)) {
+                    assert!(plan.cmds.contains(cmd), "{change}: a reload doesn't send `{cmd}`: {plan:?}");
+                }
+                // And `define`'s line for the microphone, while there's a strip to say it to.
+                if strip && before.mic_position() != after.mic_position() {
+                    let micat = format!("meters micat {}", after.mic_position());
+                    assert!(plan.cmds.contains(&micat) && plan.mic_at.as_deref() == Some(after.mic_position()), "{change}: {plan:?}");
+                }
+                assert_eq!(plan.mic_again, mic_shown && before.hotmic != after.hotmic, "{change}");
+            }
+            // And back again.
+            let plan = reload_plan(&after, &before, false, true, false);
+            let (was, now) = (taskbar_commands(&after, false, 0), taskbar_commands(&before, false, 0));
+            for cmd in now.iter().filter(|c| !was.contains(c)) {
+                assert!(plan.cmds.contains(cmd), "back from {change}: a reload doesn't send `{cmd}`: {plan:?}");
+            }
+        }
+    }
+
+    /// A save that changes nothing the taskbar shows (a TV's favorites, say) tells it nothing, and no strip, no `micat`.
+    #[test]
+    fn a_reload_that_changes_nothing_on_the_taskbar_sends_nothing() {
+        let before = settings("");
+        assert_eq!(reload_plan(&before, &before, false, true, true), Plan::default());
+        assert_eq!(reload_plan(&before, &settings("shuffle_seconds = 77"), false, true, true), Plan::default());
+        let moved = settings("[hotmic]\nposition = \"start\"");
+        assert!(!reload_plan(&before, &moved, false, false, false).cmds.iter().any(|c| c.starts_with("meters micat")), "no strip, no label to move");
+    }
 
     #[test]
     fn sign_in_entry_loses_the_old_config_path() {

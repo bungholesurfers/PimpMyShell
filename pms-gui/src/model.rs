@@ -381,7 +381,15 @@ impl Model {
             }
             self.checked = Some(config.clone());
         }
+        // From the look at what's on disk to the save, the daemon doesn't write the file (what a TV's remote asked for).
+        let _writing = config::WriteLock::take();
         if !self.follow_disk() {
+            return;
+        }
+        // A newer PimpMyShell's settings, which this one doesn't wholly know: saving would leave out what it doesn't.
+        if config::newer(&self.path).is_some() {
+            self.message = (s::MODEL_NEWER.t().to_string(), true);
+            self.saved = text; // don't retry until the next edit
             return;
         }
         // Keep the hand-written original (with its comments) the first time we overwrite it.

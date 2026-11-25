@@ -1127,8 +1127,11 @@ impl Running {
         self.watches.iter().filter(|w| w.live).map(|w| w.handle.clone()).collect()
     }
 
+    /// What the sets were tuned to, written whole (a file half written would lose it all at the next start), and said when it can't be.
     fn save(&self) {
-        let _ = std::fs::write(state_file(), kept_text(&self.sets));
+        if let Err(e) = crate::config::write_whole(&state_file(), kept_text(&self.sets)) {
+            crate::log(format!("Twatch TV: couldn't keep what the sets were tuned to: {e}"));
+        }
     }
 
     /// Streamlink couldn't open a channel that Twitch says is live: most likely Twitch changed something, and the fix is a newer

@@ -120,6 +120,79 @@ const HEADER: &str = "# Your PimpMyShell settings: only what you've changed. Eve
 config_version = 2
 ";
 
+/// The newest `config_version` this build knows, which HEADER writes. A file a newer PimpMyShell wrote (one an older build finds,
+/// on a roaming profile, or after going back a version) can hold settings this build doesn't know, which it would leave out as it
+/// saved: so it never writes over one, and says so (`newer`).
+pub const CONFIG_VERSION: i64 = 2;
+
+/// The `config_version` of the file at `path`, when it's newer than this build knows: a file this build leaves alone.
+pub fn newer(path: &Path) -> Option<i64> {
+    newer_in(&std::fs::read_to_string(path).ok()?)
+}
+
+fn newer_in(text: &str) -> Option<i64> {
+    let table: toml::Table = text.parse().ok()?;
+    table.get(LAYERED)?.as_integer().filter(|v| *v > CONFIG_VERSION)
+}
+
+/// Why a newer file isn't written over, for the log.
+fn newer_says(path: &Path, version: i64) -> String {
+    format!("{}: left alone, as a newer PimpMyShell wrote it (config_version {version}; this one knows up to {CONFIG_VERSION})", path.display())
+}
+
+/// Writes `contents` to `path` whole, through a temporary file beside it, so that what reads it (the daemon's reload, the settings
+/// window) finds the old file or the new one and never half of one. The temporary file is named for this process, as the daemon and
+/// the settings window both write these files, and two writers sharing one could each rename the other's half-written file into place.
+pub fn write_whole(path: &Path, contents: impl AsRef<[u8]>) -> Result<(), String> {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".{}.tmp", std::process::id()));
+    let tmp = path.with_file_name(name);
+    std::fs::write(&tmp, contents).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("{}: {e}", path.display())
+    })
+}
+
+/// Held while a process reads the settings file, decides what to change, and writes it: the daemon (for what a TV's remote asked)
+/// and the settings window each go by what's in the file, and neither may write between the other's reading and writing. One for
+/// the session, whatever the file. Taken with a short wait, and gone without after that: a writer that's stuck mustn't stop the rest.
+pub struct WriteLock(windows::Win32::Foundation::HANDLE);
+
+impl WriteLock {
+    pub fn take() -> Option<WriteLock> {
+        use windows::Win32::Foundation::{CloseHandle, WAIT_ABANDONED, WAIT_OBJECT_0};
+        use windows::Win32::System::Threading::{CreateMutexW, WaitForSingleObject};
+        let handle = match unsafe { CreateMutexW(None, false, windows_core::w!(r"Local\PimpMyShellConfigWrite")) } {
+            Ok(h) => h,
+            Err(e) => {
+                crate::log(format!("the settings' write lock: {e}; writing without it"));
+                return None;
+            }
+        };
+        // An abandoned one (its writer died) is ours all the same: the file was written whole, or not at all.
+        match unsafe { WaitForSingleObject(handle, 2_000) } {
+            WAIT_OBJECT_0 | WAIT_ABANDONED => Some(WriteLock(handle)),
+            _ => {
+                crate::log("the settings' write lock is still held after 2 s: writing without it");
+                let _ = unsafe { CloseHandle(handle) };
+                None
+            }
+        }
+    }
+}
+
+impl Drop for WriteLock {
+    fn drop(&mut self) {
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::System::Threading::ReleaseMutex;
+        unsafe {
+            let _ = ReleaseMutex(self.0);
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
 /// A first run: no config yet at `path`, so start from the example.
 pub fn ensure(path: &Path) -> Result<(), String> {
     if path.exists() {
@@ -334,9 +407,7 @@ pub fn save_network(path: &Path, network: &Network) -> Result<(), String> {
     let usual = toml::Table::try_from(Network::default()).map_err(|e| e.to_string())?;
     mine.retain(|key, value| usual.get(key) != Some(value));
     let text = format!("{NETWORK_HEADER}{}", toml::to_string(&mine).map_err(|e| e.to_string())?);
-    let tmp = file.with_extension("toml.tmp");
-    std::fs::write(&tmp, text).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, &file).map_err(|e| format!("{}: {e}", file.display()))
+    write_whole(&file, text)
 }
 
 fn is_history(s: &Style) -> bool {
@@ -423,7 +494,11 @@ impl Config {
 /// too: an existing line `key = ...` before the first table is replaced, else the line goes first. The result must
 /// load, or the file is left alone; it is written via a temporary file.
 pub fn set_top_level(path: &Path, key: &str, value: &str) -> Result<(), String> {
+    let _writing = WriteLock::take();
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if let Some(version) = newer_in(&text) {
+        return Err(newer_says(path, version));
+    }
     let line = format!("{key} = {value}");
     let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
     let tables = lines.iter().position(|l| l.trim_start().starts_with('[')).unwrap_or(lines.len());
@@ -436,9 +511,7 @@ pub fn set_top_level(path: &Path, key: &str, value: &str) -> Result<(), String> 
     }
     let new = lines.join("\n") + "\n";
     strictly(&new, key).map_err(|e| format!("setting {key}: {e}"))?;
-    let tmp = path.with_extension("toml.tmp");
-    std::fs::write(&tmp, new).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+    write_whole(path, new)
 }
 
 /// Sets `key = value` (TOML) in the table `[table]` of the file at `path`, keeping the rest as `set_top_level` does:
@@ -446,7 +519,11 @@ pub fn set_top_level(path: &Path, key: &str, value: &str) -> Result<(), String> 
 /// changes, a table that isn't there yet comes at the end (it means the defaults, not "off", as in a file holding every
 /// setting: there the table must be there). And the result must load, or the file is left alone.
 pub fn set_in_table(path: &Path, table: &str, key: &str, value: &str) -> Result<(), String> {
+    let _writing = WriteLock::take();
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if let Some(version) = newer_in(&text) {
+        return Err(newer_says(path, version));
+    }
     let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
     let header = format!("[{table}]");
     let found = lines.iter().position(|l| l.split('#').next().is_some_and(|h| h.trim() == header));
@@ -467,9 +544,7 @@ pub fn set_in_table(path: &Path, table: &str, key: &str, value: &str) -> Result<
     }
     let new = lines.join("\n") + "\n";
     strictly(&new, &format!("{table}.{key}")).map_err(|e| format!("setting {table}.{key}: {e}"))?;
-    let tmp = path.with_extension("toml.tmp");
-    std::fs::write(&tmp, new).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+    write_whole(path, new)
 }
 
 pub fn load(path: &Path) -> Result<Config, String> {
@@ -504,13 +579,16 @@ pub fn last_good(path: &Path) -> Option<PathBuf> {
     Some(last_good_path(path)).filter(|p| p.is_file())
 }
 
-/// Puts the last settings that loaded back. What's there now stays beside them as `.toml.broken`, as it's someone's work.
+/// Puts the last settings that loaded back. What's there now stays beside them as `.toml.broken`, as it's someone's work. Written
+/// whole, as a new file: a copy would keep the last good one's time, older than what it replaces, and a reload that goes by times
+/// could miss it.
 pub fn restore_last_good(path: &Path) -> Result<(), String> {
     let good = last_good(path).ok_or("there are no earlier settings to go back to")?;
     if path.is_file() {
         std::fs::copy(path, path.with_extension("toml.broken")).map_err(|e| format!("{}: {e}", path.display()))?;
     }
-    std::fs::copy(&good, path).map(drop).map_err(|e| format!("{}: {e}", path.display()))
+    let text = std::fs::read(&good).map_err(|e| format!("{}: {e}", good.display()))?;
+    write_whole(path, text)
 }
 
 /// What a reset keeps: the answer about updates, which is yours more than a setting is. The favorites and the network settings have
@@ -530,9 +608,7 @@ pub fn reset(path: &Path) -> Result<(), String> {
     let _ = parse_at(path, &was);
     let old: toml::Table = toml::from_str(&was).unwrap_or_default();
     let kept: toml::Table = KEPT_BY_RESET.iter().filter_map(|key| Some((key.to_string(), old.get(*key)?.clone()))).collect();
-    let tmp = path.with_extension("toml.tmp");
-    std::fs::write(&tmp, file_text(&kept)?).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+    write_whole(path, file_text(&kept)?)
 }
 
 /// The favorites' own file, beside the settings: a line of it gone wrong can't stop the rest from loading.
@@ -598,9 +674,7 @@ pub fn save_watchlist(path: &Path, favorites: &[String]) -> Result<(), String> {
     let top: String = was.iter().flat_map(|t| t.lines()).take_while(|l| l.trim_start().starts_with('#')).map(|l| format!("{l}\n")).collect();
     let top = if top.is_empty() { WATCHLIST_HEADER.to_string() } else { top };
     let text = format!("{top}{}", favorites.iter().map(|f| format!("{f}\n")).collect::<String>());
-    let tmp = file.with_extension("txt.tmp");
-    std::fs::write(&tmp, text).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, &file).map_err(|e| format!("{}: {e}", file.display()))
+    write_whole(&file, text)
 }
 
 /// `config` in a form to compare: the settings file, and the favorites and network settings, which aren't in it.
@@ -934,9 +1008,7 @@ pub fn adopt_layers(path: &Path) -> Result<bool, String> {
     if !backup.exists() {
         std::fs::write(&backup, &text).map_err(|e| format!("{}: {e}", backup.display()))?;
     }
-    let tmp = path.with_extension("toml.tmp");
-    std::fs::write(&tmp, file_text(&crate::layers::diff(defaults(), &adopted))?).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))?;
+    write_whole(path, file_text(&crate::layers::diff(defaults(), &adopted))?)?;
     Ok(true)
 }
 
@@ -944,6 +1016,9 @@ pub fn adopt_layers(path: &Path) -> Result<bool, String> {
 /// the defaults. Comments in the old file are not kept.
 pub fn save(path: &Path, config: &Config) -> Result<(), String> {
     let text = to_toml(config)?;
+    if let Some(version) = newer(path) {
+        return Err(newer_says(path, version));
+    }
     // First: the settings stop holding the favorites as soon as they're written, and they mustn't go missing.
     if let Some(t) = &config.twatch {
         save_watchlist(path, &t.favorites)?;
@@ -951,9 +1026,7 @@ pub fn save(path: &Path, config: &Config) -> Result<(), String> {
     if let Some(n) = &config.network {
         save_network(path, n)?;
     }
-    let tmp = path.with_extension("toml.tmp");
-    std::fs::write(&tmp, text).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+    write_whole(path, text)
 }
 
 /// Whether `config` is all defaults.
@@ -1624,6 +1697,61 @@ mod tests {
         assert_eq!(load(&path).unwrap().meters.len(), parse(EXAMPLE).unwrap().meters.len());
         std::fs::remove_file(&path).unwrap();
         std::fs::remove_file(&backup).unwrap();
+    }
+
+    /// A folder of the test's own, for files that are written beside the settings; each is taken away by its name.
+    fn own_folder(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("pms-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A file from a newer PimpMyShell loads, as far as this one knows it, but nothing here writes over it; one of this version is
+    /// written as ever.
+    #[test]
+    fn a_newer_versions_file_is_left_alone() {
+        let dir = own_folder("newer");
+        let path = dir.join("pms.toml");
+        let newer_file = "config_version = 3\ninterval_ms = 500\n";
+        std::fs::write(&path, newer_file).unwrap();
+        assert_eq!(newer(&path), Some(3));
+        let config = load(&path).unwrap();
+        assert_eq!(config.interval_ms, 500);
+        assert!(save(&path, &config).unwrap_err().contains("newer"));
+        assert!(set_top_level(&path, "update_check", "true").is_err());
+        assert!(set_in_table(&path, "toasts", "enabled", "false").is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), newer_file, "untouched");
+        std::fs::write(&path, HEADER).unwrap();
+        assert_eq!(newer(&path), None);
+        save(&path, &Config { interval_ms: 500, ..load(&path).unwrap() }).unwrap();
+        assert_eq!(load(&path).unwrap().interval_ms, 500);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "and no temporary file is left beside it");
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
+    }
+
+    /// The last good settings come back as a file written now, not with the time they were last good at: a reload that goes by
+    /// times sees it.
+    #[test]
+    fn the_last_good_settings_come_back_new() {
+        let dir = own_folder("last-good");
+        let path = dir.join("pms.toml");
+        let good = format!("{HEADER}interval_ms = 500\n");
+        std::fs::write(&path, &good).unwrap();
+        remember_good(&path);
+        let kept = last_good(&path).unwrap();
+        let long_ago = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        std::fs::File::options().write(true).open(&kept).unwrap().set_modified(long_ago).unwrap();
+        std::fs::write(&path, "interval_ms = [").unwrap();
+        restore_last_good(&path).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), good);
+        assert!(std::fs::metadata(&path).unwrap().modified().unwrap() > long_ago + std::time::Duration::from_secs(365 * 24 * 3600));
+        let broken = path.with_extension("toml.broken");
+        assert_eq!(std::fs::read_to_string(&broken).unwrap(), "interval_ms = [");
+        for file in [&path, &kept, &broken] {
+            std::fs::remove_file(file).unwrap();
+        }
+        std::fs::remove_dir(&dir).unwrap();
     }
 
     /// The daemon's stand-in for a config that doesn't load: empty, a stock taskbar.
