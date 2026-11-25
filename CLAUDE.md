@@ -7,6 +7,8 @@ inside: ARCHITECTURE.md. This file is the rules that aren't obvious from either.
 
 - `cargo xtask check`: clippy with warnings as errors, every test, the PIMPBOX's own, and the checks below.
 - `cargo xtask build` for the release binaries. Everyday builds are quick ones; PGO and LTO are for releases only.
+- xtask's builds sweep `target` after themselves: what no build has used for 7 days, or an older compiler made. Disk space
+  is short here: for more room, `cargo xtask sweep --max-gb N` rather than `cargo clean`, which costs a whole rebuild.
 - There's no rustfmt here: follow the code's own style (long lines, comments in plain sentences).
 
 ## What people read goes in `lang/`

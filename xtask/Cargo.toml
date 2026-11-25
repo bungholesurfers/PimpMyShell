@@ -8,7 +8,8 @@ publish = false
 [dependencies]
 # For `cargo xtask lang`: how far along each language is.
 pms-lang = { path = "../pms-lang" }
-# For `cargo xtask ktime`: what the kernel counts for each processor, process and thread, and its own trace sessions.
+# For `cargo xtask ktime`: what the kernel counts for each processor, process and thread, and its own trace sessions; and for
+# `cargo xtask sweep`, whether Windows keeps last-access times.
 windows-core = "0.62.2"
 windows = { version = "0.62.2", features = [
     "Wdk_System_SystemInformation",
@@ -19,6 +20,7 @@ windows = { version = "0.62.2", features = [
     "Win32_System_Diagnostics_Etw",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Performance",
+    "Win32_System_Registry",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
     "Win32_System_Time",
