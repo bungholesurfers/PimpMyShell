@@ -35,6 +35,8 @@ mod ambient;
 pub mod bumps;
 mod crib;
 pub mod look;
+mod metal;
+mod news;
 pub mod plan;
 mod reel;
 mod solid;
@@ -196,6 +198,9 @@ fn took(feed: &mut Feed, r: Reading, now: i64, notify: bool) {
     if let Some(level) = r.urine {
         if before != Some(level) {
             feed.now.seq += 1;
+        }
+        if r.signal != Some(false) {
+            news::heard(now, level, r.processor);
         }
         if feed.plan.take(now, level, r.processor, r.signal != Some(false)) {
             feed.now.flushed = Some(now);
@@ -596,11 +601,13 @@ pub(crate) type Play = fn(&Now) -> Box<dyn Bump>;
 
 /// Every show the clock names. One that isn't made yet (`play: None`) is left out wherever it's due, as if its slot weren't there;
 /// putting one on the air is its line here: `play: Some(news::news)`, for a `fn news(now: &Now) -> Box<dyn Bump>`.
-pub(crate) const SHOWS: [Show; 4] = [
-    Show { name: "news", title: crate::lang::ptv::SHOW_NEWS, play: None },
-    Show { name: "metal", title: crate::lang::ptv::SHOW_METAL, play: None },
+pub(crate) const SHOWS: [Show; 5] = [
+    Show { name: "news", title: crate::lang::ptv::SHOW_NEWS, play: Some(news::news) },
+    Show { name: "metal", title: crate::lang::ptv::SHOW_METAL, play: Some(metal::metal) },
     Show { name: "throne", title: crate::lang::ptv::SHOW_THRONE, play: Some(throne::throne) },
     Show { name: "crib", title: crate::lang::ptv::SHOW_CRIB, play: Some(crib::crib) },
+    // Not on the clock: it breaks in when the tank goes up.
+    Show { name: "news-flash", title: crate::lang::ptv::SHOW_NEWS, play: Some(news::news_flash) },
 ];
 
 /// The show called `name`, as it'd start now: None if there's none, or it isn't made yet.
@@ -820,6 +827,11 @@ pub fn asked_for(which: u32) -> Due {
     bumps::Kind::ALL.get(n).map_or_else(|| Due::Show(shows[n - bumps::Kind::ALL.len()]), |k| Due::Bump(*k))
 }
 
+/// How long after a rise its news flash breaks in (the drop's fallen in by then), how long it may wait for somebody to see it,
+/// and how long till another rise gets one.
+const FLASH_AFTER: i64 = 3_000;
+const FLASH_STALE: i64 = 60_000;
+const FLASH_EVERY: i64 = 15 * 60_000;
 /// How long the heavy rotation's credit is up over the main program, and how long the stand-by card when the signal goes.
 const ROTATION_MS: i64 = 6_000;
 const STAND_BY_MS: i64 = 20_000;
@@ -853,6 +865,10 @@ pub struct NumberOne {
     slot: Option<(i64, i64, usize)>,
     back: Option<u64>,
     flush_bumped: Option<i64>,
+    /// When the tank's last rise is due its news flash (news.rs), once the drop's fallen in; and when the last one played, in ms
+    /// since 1970.
+    flash_at: Option<i64>,
+    flashed: Option<i64>,
     /// When its last bump ended, in ms since 1970: those that come of something happening wait a while after another.
     ended: Option<u64>,
     /// Since when (ms since 1970) the heavy rotation's credit has been up, and the signal's been lost.
@@ -913,6 +929,15 @@ impl NumberOne {
         }
         if !when.seen || when.often >= 2 {
             return None;
+        }
+        // The tank just went up: PTV NEWS breaks in, a few seconds after the drop's fallen in, at most once in a while. A rise that
+        // nobody saw in time is old news.
+        if let Some(t) = self.flash_at.filter(|t| when.now_ms as i64 >= *t) {
+            self.flash_at = None;
+            if (when.now_ms as i64) - t < FLASH_STALE && let Some(i) = on_air("news-flash") {
+                self.flashed = Some(when.now_ms as i64);
+                return Some(Due::Show(i));
+            }
         }
         let often = when.often == 0;
         if new_slot
@@ -980,6 +1005,9 @@ impl NumberOne {
                 self.ripple = Some(0);
                 if level.zip(self.level).is_some_and(|(new, old)| new > old) {
                     self.dropped = Some(at_ms);
+                    if self.flashed.is_none_or(|f| at_ms - f >= FLASH_EVERY) {
+                        self.flash_at = Some(at_ms + FLASH_AFTER);
+                    }
                 }
             }
             self.seen = Some(now.seq);
