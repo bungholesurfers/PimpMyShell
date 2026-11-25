@@ -654,6 +654,18 @@ impl Tv {
         self.iss.play(kind, crate::iss::tank_of(&crate::iss::now()));
     }
 
+    /// One of PTV's shows, asked for: on Number One's channel, now.
+    pub(crate) fn show(&mut self, name: &str, show: Box<dyn crate::iss::Bump>) {
+        if !self.on {
+            self.press(Button::TvPower);
+        }
+        self.pick(ISS);
+        self.snow = 0;
+        self.number = 0;
+        crate::log(format!("Number One: PTV plays {name}, as asked"));
+        self.iss.show(show);
+    }
+
     /// The tank Number One's tour is on, if it's on one.
     pub fn iss_tour(&self) -> Option<crate::iss::Tank> {
         self.iss.touring()
@@ -1259,7 +1271,9 @@ fn run(name: &str, stop: &AtomicBool, shared: &Shared) {
         }
         if let Some(channel) = screen.take_tune() {
             // One of Number One's bumps, asked for: on its channel, now.
-            if channel >= pms_screen::BUMP {
+            if let Some((name, show)) = channel.checked_sub(pms_screen::BUMP).and_then(crate::iss::show_asked) {
+                tv.show(name, show);
+            } else if channel >= pms_screen::BUMP {
                 let which = crate::iss::bumps::Kind::ALL.get((channel - pms_screen::BUMP) as usize).copied();
                 tv.bump(crate::iss::asked_for(which));
             } else {

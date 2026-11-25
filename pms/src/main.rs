@@ -12,7 +12,8 @@
 //!   pms gui [file]               settings window (edits the config live)
 //!   pms bump [<name>|next] [<tv>]
 //!                                one of Number One's bumps on TV channel 37, now: ident-tumble, homage-orbit and so on (or
-//!                                just tumble, orbit), or the next of them all; on the TV called <tv>, or every TV
+//!                                just tumble, orbit), a show (pimp-my-throne, crib-in-orbit), or the next of them all; on the
+//!                                TV called <tv>, or every TV
 //!   pms autostart on [file]|off|status
 //!                                     run the windowless daemon (pmsd.exe) at logon
 

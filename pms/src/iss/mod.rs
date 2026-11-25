@@ -28,9 +28,12 @@
 //!   remote's card play one now, whatever it says.
 
 pub mod bumps;
+mod crib;
 pub mod look;
 pub mod plan;
+mod reel;
 mod solid;
+mod throne;
 pub mod tlcp;
 
 use std::sync::Mutex;
@@ -562,10 +565,14 @@ impl When {
 pub fn bump_now(which: Option<&str>, tv: Option<&str>) -> Result<String, String> {
     let code = match which {
         None | Some("next") => pms_screen::BUMP_ANY,
-        Some(name) => {
-            let kind = bumps::Kind::from_name(name).ok_or_else(|| format!("no bump called {name}: {}", bumps::Kind::ALL.map(|k| k.name()).join(", ")))?;
-            pms_screen::BUMP + kind.index() as u32
-        }
+        Some(name) => match BY_HAND.iter().position(|(n, _)| *n == name) {
+            Some(show) => pms_screen::BUMP + BY_HAND_CODE + show as u32,
+            None => {
+                let names: Vec<&str> = bumps::Kind::ALL.iter().map(|k| k.name()).chain(BY_HAND.iter().map(|s| s.0)).collect();
+                let kind = bumps::Kind::from_name(name).ok_or_else(|| format!("no bump called {name}: {}", names.join(", ")))?;
+                pms_screen::BUMP + kind.index() as u32
+            }
+        },
     };
     let sets: Vec<String> = match tv {
         Some(tv) => vec![tv.to_string()],
@@ -584,6 +591,19 @@ pub fn bump_now(which: Option<&str>, tv: Option<&str>) -> Result<String, String>
         return Err(format!("no TV to show it on (looked for {}): is the daemon running?", sets.join(", ")));
     }
     Ok(format!("PTV's on {}", told.join(", ")))
+}
+
+/// PTV's shows (throne.rs, crib.rs) by the names `pms bump` knows them by, each made of how the station is when it starts: for
+/// trying them, till the schedule's show registry plays them.
+#[allow(clippy::type_complexity)]
+pub(crate) const BY_HAND: [(&str, fn(&Now) -> Box<dyn Bump>); 2] = [("pimp-my-throne", throne::throne), ("crib-in-orbit", crib::crib)];
+/// Asked for as a bump (`pms_screen::BUMP` plus this, plus which), one of `BY_HAND`.
+const BY_HAND_CODE: u32 = 0x100;
+
+/// The show asked for by a bump's number (less `pms_screen::BUMP`), if it's one, made of how the station is now.
+pub(crate) fn show_asked(n: u32) -> Option<(&'static str, Box<dyn Bump>)> {
+    let (name, make) = BY_HAND.get(n.checked_sub(BY_HAND_CODE)? as usize)?;
+    Some((name, make(&now())))
 }
 
 /// The bump to play when one's asked for by hand (a remote's key, `pms bump`): `kind`, or, None, the next of every kind.
@@ -642,6 +662,11 @@ impl NumberOne {
     /// Plays `kind` now, whatever was on, with the tank he carries `tank` full (0 to 1).
     pub fn play(&mut self, kind: bumps::Kind, tank: f32) {
         self.bump = Some(Box::new(Playing { kind, ms: 0, drawn: None, tank }));
+    }
+
+    /// Plays `show` (one of PTV's shows) now, whatever was on.
+    pub(crate) fn show(&mut self, show: Box<dyn Bump>) {
+        self.bump = Some(show);
     }
 
     /// Whether a bump's playing.
