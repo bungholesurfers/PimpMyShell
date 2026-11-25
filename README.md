@@ -86,7 +86,8 @@ it needs the real thing to be there.
 The last thing on the strip is a `screen`: a little TV, on by default, in the spirit of WindowMaker's dockapps. Point at it for
 its remote: channel up and down, Smart-o-Matic™, and power. Smart-o-Matic™ Channel Intelligence knows when you've seen enough:
 a TV left to itself gives each channel as long as it deserves (a glance at the test card, a good long look at the PimpCast), and
-a random while more, so no two sets keep step. There's nothing to set, which is the point. Add as many sets as you like in
+a random while more, so no two sets keep step. When the space station's tank goes up, it cuts to channel 37 for the news flash.
+There's nothing to set, which is the point. Add as many sets as you like in
 Settings > TV, and move them along the taskbar on Settings > Widgets.
 
 On starting, each set flips up through its channels, from Captain Midnight's 1295 round to channel 304, and stays there. Settings > TV
@@ -177,7 +178,8 @@ with), channel up and down, and your favorites, live ones lit. Clicking the pict
   hours, and tells you: getting it is your call, in Settings. Prefer no extra program? Turn on pictures, and the set shows a still
   every minute instead.
 - Off the mains, a set shows a new picture every minute instead of video, and goes back to video when you plug in.
-- It plays up to 480p by default, and up to 1080p60 if you ask. While your PC stays busy, or the stream keeps stalling, it steps down, a very small light
+- It plays up to 480p by default, and up to 1080p60, or no more than 160p, if you ask. A stream that has nothing as low as you've
+  asked (Twitch doesn't make the lower ones for every channel) plays the lowest it has. While your PC stays busy, or the stream keeps stalling, it steps down, a very small light
   shows on the set, and the remote says why. The network can lower it too, by itself.
 - As more favorites go live and their streams start, more sets appear, and go away afterwards: up to three, unless you say otherwise (none to nine).
 - When a stream has a problem, the set shows No Signal and keeps trying.

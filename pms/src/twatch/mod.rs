@@ -50,8 +50,10 @@ const WANTED_FOR: Duration = Duration::from_secs(5);
 const ANNOUNCED: Duration = Duration::from_secs(8);
 /// How long before a favorite that went live is news again, if it drops out and comes back.
 const TOLD_AGAIN: Duration = Duration::from_secs(30 * 60);
-/// The highest qualities there are to choose from, lowest first.
-pub const QUALITIES: [&str; 5] = ["360p", "480p", "720p", "720p60", "1080p60"];
+/// The highest qualities there are to choose from, lowest first, and the one that's chosen unless you say. Twitch has 160p only
+/// for a stream it transcodes: one that has nothing as low as you've chosen plays the lowest it has (player::Pace).
+pub const QUALITIES: [&str; 6] = ["160p", "360p", "480p", "720p", "720p60", "1080p60"];
+pub const USUAL_QUALITY: &str = "480p";
 /// The most frames a second a set can be told to show (`frame_rate`): 0 is every one the stream has.
 pub const FRAME_RATES: [&str; 3] = ["0", "30", "15"];
 /// What a set looks at when it has nothing moving.
@@ -250,7 +252,8 @@ pub fn add_set(config: &mut Config) {
 pub fn step_quality(config: &mut Config, by: i32) {
     if by != 0 {
         let t = config.twatch.get_or_insert_with(Default::default);
-        let at = QUALITIES.iter().position(|q| *q == t.top_quality).unwrap_or(1) as i32;
+        // One that isn't any of them steps from the usual.
+        let at = QUALITIES.iter().position(|q| *q == t.top_quality).or_else(|| QUALITIES.iter().position(|q| *q == USUAL_QUALITY)).unwrap_or(0) as i32;
         t.top_quality = QUALITIES[(at + by).clamp(0, QUALITIES.len() as i32 - 1) as usize].to_string();
     }
 }
@@ -2041,7 +2044,12 @@ mod tests {
         step_quality(&mut c, 9);
         assert_eq!(c.twatch.as_ref().unwrap().top_quality, "1080p60");
         step_quality(&mut c, -9);
+        assert_eq!(c.twatch.as_ref().unwrap().top_quality, "160p");
+        step_quality(&mut c, 1);
         assert_eq!(c.twatch.as_ref().unwrap().top_quality, "360p");
+        c.twatch.as_mut().unwrap().top_quality = "8k".into();
+        step_quality(&mut c, -1);
+        assert_eq!(c.twatch.as_ref().unwrap().top_quality, "360p", "one that's none of them steps from the usual");
     }
 
     #[test]

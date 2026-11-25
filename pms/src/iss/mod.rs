@@ -117,6 +117,46 @@ pub struct Now {
     /// live.
     pub empty_at: Option<i64>,
     pub live: bool,
+    /// The news flashes, which every set shares.
+    pub flashes: Flashes,
+}
+
+/// A rise of the tank: which of its new values it was (`Now::seq`), and when it came, in ms since 1970.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct Rise {
+    pub seq: u64,
+    pub at_ms: i64,
+}
+
+impl Rise {
+    /// Whether it's still news as of `now_ms`: a flash for a rise that nobody saw in time is old news.
+    pub fn news(&self, now_ms: i64) -> bool {
+        now_ms - self.at_ms < FLASH_STALE
+    }
+}
+
+/// The news flashes, which every set shares: the tank's last rise that's worth one, and the last whose flash was on a set. A rise
+/// is one piece of news, which every set that can shows, as a station's news is on every set at once; and a rise within
+/// `FLASH_EVERY` of the last one that was shown isn't worth another, whichever set it was shown on. Kept here and not on the sets,
+/// as a set's Number One starts afresh each time it's tuned in, and a set that wandered off and back would have its flash again.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct Flashes {
+    pub due: Option<Rise>,
+    pub shown: Option<Rise>,
+}
+
+impl Flashes {
+    /// The tank's gone up: a flash for it, unless there was one too lately.
+    pub fn rose(&mut self, rise: Rise) {
+        if self.shown.is_none_or(|s| rise.at_ms - s.at_ms >= FLASH_EVERY) {
+            self.due = Some(rise);
+        }
+    }
+
+    /// `rise`'s flash is on a set.
+    pub fn aired(&mut self, rise: Rise) {
+        self.shown = Some(rise);
+    }
 }
 
 struct Feed {
@@ -129,7 +169,7 @@ struct Feed {
     news: bool,
 }
 
-static FEED: Mutex<Feed> = Mutex::new(Feed { now: Now { online: false, reading: None, checked: None, failures: 0, seq: 0, flushed: None, empty_at: None, live: false }, plan: plan::Plan::new(), step: None, news: false });
+static FEED: Mutex<Feed> = Mutex::new(Feed { now: Now { online: false, reading: None, checked: None, failures: 0, seq: 0, flushed: None, empty_at: None, live: false, flashes: Flashes { due: None, shown: None } }, plan: plan::Plan::new(), step: None, news: false });
 
 /// What the settings say, and whether it's on battery.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -184,6 +224,21 @@ pub fn now() -> Now {
     now
 }
 
+/// The tank's rise whose news flash may break in now on a set that's showing another channel in Smart-o-Matic: one that's still
+/// news, while somebody'd see its flash as they'd see a bump (switched on, not on battery, somebody at the PC, the bumps not off).
+pub fn breaking() -> Option<Rise> {
+    let rise = FEED.lock().ok()?.now.flashes.due?;
+    let when = When::now();
+    (rise.news(when.now_ms as i64) && when.seen && when.often < 2 && on_air("news-flash").is_some()).then_some(rise)
+}
+
+/// `rise`'s flash is on a set: another rise isn't news again for a while, on any set.
+fn aired(rise: Rise) {
+    if let Ok(mut feed) = FEED.lock() {
+        feed.now.flashes.aired(rise);
+    }
+}
+
 /// A flush that's still to be told, if the settings want it told: once.
 pub fn take_flushed() -> Option<f32> {
     let mut feed = FEED.lock().ok()?;
@@ -199,6 +254,13 @@ fn took(feed: &mut Feed, r: Reading, now: i64, notify: bool) {
     if let Some(level) = r.urine {
         if before != Some(level) {
             feed.now.seq += 1;
+            // Gone up, and fresh: the first reading has nothing to have gone up from, and one the station says changed a while ago,
+            // or that it has no signal for, is a tape of something old. A set on the channel sees the rise when it next looks;
+            // one on another channel only learns of it from here (Tv::breaking_news).
+            let fresh = r.urine_at.is_none_or(|at| now - at < FRESH) && r.signal != Some(false);
+            if before.is_some_and(|b| level > b) && fresh {
+                feed.now.flashes.rose(Rise { seq: feed.now.seq, at_ms: now * 1000 });
+            }
         }
         if r.signal != Some(false) {
             news::heard(now, level, r.processor);
@@ -897,10 +959,8 @@ pub struct NumberOne {
     slot: Option<(i64, i64, usize)>,
     back: Option<u64>,
     flush_bumped: Option<i64>,
-    /// When the tank's last rise is due its news flash (news.rs), once the drop's fallen in; and when the last one played, in ms
-    /// since 1970.
-    flash_at: Option<i64>,
-    flashed: Option<i64>,
+    /// When the tank's last rise is due its news flash (news.rs), once the drop's fallen in, in ms since 1970; and the rise.
+    flash_at: Option<(i64, Rise)>,
     /// When its last bump ended, in ms since 1970: those that come of something happening wait a while after another.
     ended: Option<u64>,
     /// Since when (ms since 1970) the heavy rotation's credit has been up, and the signal's been lost.
@@ -945,6 +1005,19 @@ impl NumberOne {
         self.bump.is_some()
     }
 
+    /// The tank's just gone up, and the set's cut to the channel for it from another (Smart-o-Matic): PTV NEWS breaks in at once,
+    /// with no drop to wait for, as that fell in while the set was elsewhere.
+    pub fn break_in(&mut self, rise: Rise) {
+        let Some(i) = on_air("news-flash") else { return };
+        aired(rise);
+        self.play(Due::Show(i), &now());
+    }
+
+    /// Whether a news flash is due or playing: Smart-o-Matic doesn't leave in the middle of the news.
+    pub fn flashing(&self) -> bool {
+        self.flash_at.is_some() || (self.bump.is_some() && self.playing.is_some() && self.playing == on_air("news-flash").map(Due::Show))
+    }
+
     /// What's due, as of `when`, if anything: the clock's, by its slots; an ident when somebody's back after ten minutes or more
     /// away; a homage on a toilet when the station flushes; and the showroom when the channel's first tuned to, each run. Only if
     /// somebody'd see it, and as often as the settings say (hourly: only the homages on the hour). Each in its first minute or not
@@ -966,10 +1039,10 @@ impl NumberOne {
         }
         // The tank just went up: PTV NEWS breaks in, a few seconds after the drop's fallen in, at most once in a while. A rise that
         // nobody saw in time is old news.
-        if let Some(t) = self.flash_at.filter(|t| when.now_ms as i64 >= *t) {
+        if let Some((t, rise)) = self.flash_at.filter(|(t, _)| when.now_ms as i64 >= *t) {
             self.flash_at = None;
             if (when.now_ms as i64) - t < FLASH_STALE && let Some(i) = on_air("news-flash") {
-                self.flashed = Some(when.now_ms as i64);
+                aired(rise);
                 return Some(Due::Show(i));
             }
         }
@@ -1049,7 +1122,7 @@ impl NumberOne {
             due = due.min(left);
         }
         // A flash that's due but nobody's there to see is looked at again each second, with the rest.
-        if let Some(left) = self.flash_at.map(|t| t - when.now_ms as i64).filter(|left| *left > 0) {
+        if let Some(left) = self.flash_at.map(|(t, _)| t - when.now_ms as i64).filter(|left| *left > 0) {
             due = due.min(left);
         }
         due.max(0)
@@ -1096,8 +1169,9 @@ impl NumberOne {
                 self.ripple = Some(-dt);
                 if level.zip(self.level).is_some_and(|(new, old)| new > old) {
                     self.dropped = Some(at_ms);
-                    if self.flashed.is_none_or(|f| at_ms - f >= FLASH_EVERY) {
-                        self.flash_at = Some(at_ms + FLASH_AFTER);
+                    // If it's news (Flashes, which every set shares, say whether), a few seconds on.
+                    if let Some(rise) = now.flashes.due.filter(|r| r.seq == now.seq) {
+                        self.flash_at = Some((at_ms + FLASH_AFTER, rise));
                     }
                 }
             }
@@ -1361,6 +1435,35 @@ mod tests {
         assert_eq!(f.now.seq, 1);
         took(&mut f, at(30.0), 3, false);
         assert_eq!((f.now.seq, f.now.checked, f.now.failures), (2, Some(3), 0));
+    }
+
+    #[test]
+    fn a_rise_is_news_now_and_then_but_not_the_first_reading_nor_a_stale_one() {
+        let mut f = feed();
+        let at = |level: f32, changed: i64| Reading { urine: Some(level), urine_at: Some(changed), signal: Some(true), ..Reading::default() };
+        let t = 1_795_000_000;
+        took(&mut f, at(29.0, t), t, false);
+        assert_eq!(f.now.flashes.due, None, "the first reading has nothing to have gone up from");
+        took(&mut f, at(28.0, t + 900), t + 900, false);
+        assert_eq!(f.now.flashes.due, None, "down isn't news");
+        took(&mut f, at(30.0, t + 1800 - 25 * 60), t + 1800, false);
+        assert_eq!(f.now.flashes.due, None, "a rise the station had 25 minutes ago is a tape");
+        took(&mut f, Reading { signal: Some(false), ..at(31.0, t + 2700) }, t + 2700, false);
+        assert_eq!(f.now.flashes.due, None, "and so is one with no signal");
+        took(&mut f, at(32.0, t + 3600), t + 3600, false);
+        let rise = f.now.flashes.due.expect("news");
+        assert_eq!(rise, Rise { seq: f.now.seq, at_ms: (t + 3600) * 1000 });
+        assert!(rise.news(rise.at_ms + FLASH_STALE - 1) && !rise.news(rise.at_ms + FLASH_STALE), "for a minute");
+        // Shown on a set: another within a quarter of an hour isn't news, on any set; then it is again.
+        f.now.flashes.aired(rise);
+        took(&mut f, at(33.0, t + 4200), t + 4200, false);
+        assert_eq!(f.now.flashes.due, Some(rise), "ten minutes on: still the last");
+        took(&mut f, at(34.0, t + 4500), t + 4500, false);
+        assert_eq!(f.now.flashes.due.map(|r| r.seq), Some(f.now.seq), "a quarter of an hour on: news");
+        // One that nobody saw doesn't hold the next back.
+        let unseen = f.now.flashes.due;
+        took(&mut f, at(35.0, t + 4560), t + 4560, false);
+        assert!(f.now.flashes.due != unseen && f.now.flashes.due.map(|r| r.seq) == Some(f.now.seq));
     }
 
     #[test]
@@ -1662,7 +1765,8 @@ mod tests {
         while at < from + ms {
             if at >= rise && now.seq == 1 {
                 r.urine = r.urine.map(|u| u + 1.0);
-                now = Now { reading: Some(r.clone()), seq: 2, ..now };
+                // News, as took() would have it: the flash comes too.
+                now = Now { reading: Some(r.clone()), seq: 2, flashes: Flashes { due: Some(Rise { seq: 2, at_ms: at }), shown: None }, ..now };
             }
             now.checked = Some(at / 1000 - 60);
             let drew = one.frame_as(at - last, &mut Canvas { w, h, px: &mut px }, false, &now, at, &When { now_ms: at as u64, ..when }, false);

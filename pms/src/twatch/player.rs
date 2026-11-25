@@ -51,15 +51,24 @@ impl Tier {
     }
 }
 
-/// The video renditions in a master playlist, lowest first.
+/// The video renditions in a master playlist, lowest first. Twitch calls them by name (`VIDEO="480p30"`, or "chunked" for the
+/// source), and has an audio-only one, which has no picture and is never one of these: a rendition is known by its size and its
+/// frames a second, and one without a size isn't video. The size is its shorter side, which is what "480p" means whichever way
+/// up the picture is.
 pub fn tiers(master: &str) -> Vec<Tier> {
     let mut out: Vec<Tier> = master
         .lines()
         .filter_map(|line| line.strip_prefix("#EXT-X-STREAM-INF:"))
         .filter_map(|attributes| {
             let get = |key: &str| attributes.split(',').find_map(|a| a.split_once('=').filter(|(k, _)| *k == key).map(|(_, v)| v.trim_matches('"')));
-            let height = get("RESOLUTION")?.split_once('x')?.1.parse().ok()?;
-            let fps = get("FRAME-RATE").and_then(|f| f.parse::<f32>().ok()).unwrap_or(30.0).round() as u32;
+            if get("VIDEO") == Some("audio_only") {
+                return None;
+            }
+            let (width, height) = get("RESOLUTION")?.split_once('x')?;
+            let height = height.parse::<u32>().ok()?.min(width.parse().ok()?);
+            // Without its frame rate, the rate its name says ("720p60"), or else 30.
+            let named = get("VIDEO").and_then(Quality::parse).map(|q| q.fps as f32);
+            let fps = get("FRAME-RATE").and_then(|f| f.parse::<f32>().ok()).or(named).unwrap_or(30.0).round() as u32;
             Some(Tier { bandwidth: get("BANDWIDTH")?.parse().ok()?, height, fps })
         })
         .collect();
@@ -88,6 +97,8 @@ pub struct Pace {
 }
 
 impl Pace {
+    /// Within `best`: the highest rendition that's no bigger and no quicker. A stream with none as low (one Twitch doesn't
+    /// transcode has only its source, say) plays the lowest it has, rather than nothing: a setting never stops a stream playing.
     pub fn new(tiers: Vec<Tier>, best: Quality, now: Instant) -> Pace {
         let top = tiers.iter().rposition(|t| t.height <= best.height && t.fps <= best.fps).unwrap_or(0);
         Pace { tiers, top, at: top, why: None, moved: now, began: now, stalls: Vec::new() }
@@ -347,6 +358,74 @@ mod tests {
         assert!(p.below(1_400_000, t0 + SETTLE * 2));
         assert!(!p.below(3_400_000, t0 + SETTLE * 2));
         assert!(!p.below(0, t0 + SETTLE * 2), "nothing's known yet");
+    }
+
+    /// A master playlist as Twitch gives it: each rendition its `VIDEO` name, size, rate and bandwidth, and the audio-only one.
+    fn twitch(renditions: &[(&str, &str, &str, u32)]) -> String {
+        let mut out = String::from("#EXTM3U\n#EXT-X-TWITCH-INFO:NODE=\"video-edge\",MANIFEST-NODE-TYPE=\"weaver_cluster\"\n");
+        for (name, size, rate, bandwidth) in renditions {
+            let shown = if *name == "chunked" { "1080p60 (source)" } else { *name };
+            out += &format!("#EXT-X-MEDIA:TYPE=VIDEO,GROUP-ID=\"{name}\",NAME=\"{shown}\",AUTOSELECT=YES,DEFAULT=YES\n");
+            out += &format!("#EXT-X-STREAM-INF:BANDWIDTH={bandwidth},RESOLUTION={size},CODECS=\"avc1.4D401F,mp4a.40.2\",VIDEO=\"{name}\",FRAME-RATE={rate}\nhttps://a/{name}.m3u8\n");
+        }
+        out + "#EXT-X-MEDIA:TYPE=VIDEO,GROUP-ID=\"audio_only\",NAME=\"audio_only\",AUTOSELECT=NO,DEFAULT=NO\n#EXT-X-STREAM-INF:BANDWIDTH=160000,CODECS=\"mp4a.40.2\",VIDEO=\"audio_only\"\nhttps://a/audio_only.m3u8\n"
+    }
+
+    /// Under each of the settings' qualities, lowest first, what plays, and the lowest it may step down to.
+    fn under_each(master: &str) -> Vec<(String, String)> {
+        let now = Instant::now();
+        super::super::QUALITIES
+            .iter()
+            .map(|q| {
+                let p = Pace::new(tiers(master), Quality::parse(q).unwrap(), now);
+                assert!(p.limit() > 160_000 && p.floor() > 160_000, "{q}: a picture, never the audio alone, and a limit");
+                (p.playing(p.limit()).unwrap().name(), p.playing(p.floor()).unwrap().name())
+            })
+            .collect()
+    }
+
+    fn each(names: [&str; 6], floor: &str) -> Vec<(String, String)> {
+        names.iter().map(|n| (n.to_string(), floor.to_string())).collect()
+    }
+
+    #[test]
+    fn a_transcoded_stream_plays_the_best_under_each_setting() {
+        let master = twitch(&[
+            ("chunked", "1920x1080", "60.000", 6_500_000),
+            ("720p60", "1280x720", "60.000", 3_400_000),
+            ("480p30", "852x480", "30.000", 1_400_000),
+            ("360p30", "640x360", "30.000", 630_000),
+            ("160p30", "284x160", "30.000", 230_000),
+        ]);
+        assert_eq!(tiers(&master).iter().map(Tier::name).collect::<Vec<_>>(), ["160p30", "360p30", "480p30", "720p60", "1080p60"], "and not the audio");
+        // 720p is 720p at 30 frames a second, which this stream hasn't: 480p30 is the best that fits.
+        assert_eq!(under_each(&master), each(["160p30", "360p30", "480p30", "480p30", "720p60", "1080p60"], "160p30"));
+    }
+
+    #[test]
+    fn a_stream_with_only_its_source_plays_it_whatever_the_setting() {
+        let source = twitch(&[("chunked", "1920x1080", "60.000", 6_500_000)]);
+        assert_eq!(under_each(&source), each(["1080p60"; 6], "1080p60"));
+        let small = twitch(&[("chunked", "1280x720", "30.000", 2_500_000)]);
+        assert_eq!(under_each(&small), each(["720p30"; 6], "720p30"));
+    }
+
+    #[test]
+    fn a_stream_with_a_few_plays_the_best_that_fits_or_else_its_lowest() {
+        let master = twitch(&[("chunked", "1920x1080", "60.000", 6_500_000), ("480p30", "852x480", "30.000", 1_400_000), ("360p30", "640x360", "30.000", 630_000)]);
+        assert_eq!(under_each(&master), each(["360p30", "360p30", "480p30", "480p30", "480p30", "1080p60"], "360p30"));
+        // And source with one of 60 frames a second under it: 720p at 30 has nothing to fit, nor has 160p.
+        let quick = twitch(&[("chunked", "1920x1080", "60.000", 6_500_000), ("720p60", "1280x720", "60.000", 3_400_000)]);
+        assert_eq!(under_each(&quick), each(["720p60", "720p60", "720p60", "720p60", "720p60", "1080p60"], "720p60"));
+    }
+
+    #[test]
+    fn a_rendition_is_known_by_its_shorter_side_and_its_name_when_it_has_no_rate() {
+        let master = "#EXTM3U\n\
+            #EXT-X-STREAM-INF:BANDWIDTH=6000000,RESOLUTION=1080x1920,VIDEO=\"chunked\",FRAME-RATE=30.000\nhttps://a/s.m3u8\n\
+            #EXT-X-STREAM-INF:BANDWIDTH=3400000,RESOLUTION=1280x720,VIDEO=\"720p60\"\nhttps://a/720.m3u8\n\
+            #EXT-X-STREAM-INF:BANDWIDTH=200000,RESOLUTION=284x160,VIDEO=\"audio_only\"\nhttps://a/audio.m3u8\n";
+        assert_eq!(tiers(master).iter().map(Tier::name).collect::<Vec<_>>(), ["720p60", "1080p30"], "upright, and audio by its name");
     }
 
     #[test]
