@@ -374,8 +374,9 @@ fn uri_path(s: &str) -> String {
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
+        // The two after it as bytes, not as a slice of the text: one that ends inside a letter (`%2日`) would panic.
         if b[i] == b'%' && i + 2 < b.len()
-            && let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+            && let Some(v) = std::str::from_utf8(&b[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok()) {
                 out.push(v);
                 i += 3;
                 continue;
@@ -1072,6 +1073,17 @@ fn collect_apps(key: HKEY, prefix: &str, out: &mut Vec<String>) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_file_uri_reads_as_a_path_whatever_follows_a_percent() {
+        use super::uri_path;
+        assert_eq!(uri_path("C:/Pictures/a%20b.png"), "C:\\Pictures\\a b.png");
+        assert_eq!(uri_path("C:/%E6%97%A5.png"), "C:\\日.png");
+        // A percent before a letter that takes more than one byte: it's left as it is, where it once took the daemon down.
+        assert_eq!(uri_path("C:/%2日.png"), "C:\\%2日.png");
+        assert_eq!(uri_path("C:/%日日"), "C:\\%日日");
+        assert_eq!(uri_path("50%"), "50%");
+    }
+
     #[test]
     fn arguments_read_as_pairs_where_they_are_pairs() {
         use super::readable;

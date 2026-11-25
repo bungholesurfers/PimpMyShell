@@ -280,8 +280,13 @@ impl Component for Settings {
                 StackPanel::new().margin(Thickness::xy(0.0, 4.0)).children((title, state(self.m.daemon_running).font_size(12.0)))
             } else if has_under && wide {
                 // Its key for showing or hiding what's under it: a chevron on a small circle, at the end of the row.
-                // Drawn, at the size it's to be: up while what's under it shows (it closes them), down while it doesn't.
-                let chevron = PathIcon::new().data(if self.tv_open { "M0,4 L4,0 L8,4 L7,5 L4,2 L1,5 Z" } else { "M0,1 L1,0 L4,3 L7,0 L8,1 L4,5 Z" }).width(8.0).height(5.0);
+                // Drawn, at the size it's to be: up while what's under it shows (it closes them), down while it doesn't. It's
+                // whole pixels, a staircase two thick, and as tall as leaves it on a whole pixel in the circle: drawn with
+                // slanted edges, half a pixel off, it came out smudged and lopsided.
+                let chevron = PathIcon::new()
+                    .data(if self.tv_open { "M3,0 L5,0 L5,1 L6,1 L6,2 L7,2 L7,3 L8,3 L8,4 L6,4 L6,3 L5,3 L5,2 L3,2 L3,3 L2,3 L2,4 L0,4 L0,3 L1,3 L1,2 L2,2 L2,1 L3,1 Z" } else { "M3,4 L5,4 L5,3 L6,3 L6,2 L7,2 L7,1 L8,1 L8,0 L6,0 L6,1 L5,1 L5,2 L3,2 L3,1 L2,1 L2,0 L0,0 L0,1 L1,1 L1,2 L2,2 L2,3 L3,3 Z" })
+                    .width(8.0)
+                    .height(4.0);
                 // The circle is the key's face: a button of no look of its own around it takes the click, so that it doesn't
                 // select the page too, its padding taken back so that it's no bigger than the circle.
                 let circle = Border::new()
