@@ -1201,6 +1201,94 @@ fn parse_state(text: &str) -> (HashMap<String, Kept>, bool) {
     (sets, game_on)
 }
 
+/// Where a set's pictures go: straight to the taskbar on a surface of the daemon's (straight.rs), once Explorer's said it's showing
+/// that; until then, and whenever it can't be, through the screen's memory as ever.
+#[derive(Default)]
+struct Out {
+    straight: Option<crate::straight::Straight>,
+    /// The surface's offer (`offer_surface`): its number, 0 none; and whether Explorer's showing it.
+    offer: u64,
+    direct: bool,
+    /// While it is, the size of the see-through picture last put in the screen's memory, for its bitmap.
+    cleared: Option<(u32, u32)>,
+    /// The size of the last picture, which the caller keeps: for going back to the usual way with it.
+    last: Option<(u32, u32)>,
+    /// When to try a surface again, after one couldn't be had or shown; and how many times that's been, for how long to wait.
+    retry_at: Option<Instant>,
+    failures: u32,
+}
+
+impl Out {
+    /// Puts up the picture `px`, `w` by `h`.
+    fn show(&mut self, name: &str, screen: &Screen, w: u32, h: u32, px: &[u8]) {
+        self.last = Some((w, h));
+        if self.straight.is_none() && self.retry_at.is_none_or(|at| Instant::now() >= at) {
+            self.retry_at = None;
+            match crate::straight::Straight::new(w, h) {
+                Ok(s) => {
+                    self.offer = screen.offer_surface(std::process::id(), s.handle());
+                    self.straight = Some(s);
+                }
+                Err(e) => self.give_up(name, screen, px, &e),
+            }
+        }
+        if let Some(s) = &mut self.straight
+            && let Err(e) = s.present(w, h, px)
+        {
+            self.give_up(name, screen, px, &e);
+        }
+        self.follow(name, screen, px);
+        if !self.direct {
+            screen.publish(w, h, px);
+        } else if self.cleared != Some((w, h)) {
+            // The surface has it: the bitmap over it shows nothing, and so stays as it is for every frame after.
+            screen.publish(w, h, &vec![0; (w * h * 4) as usize]);
+            self.cleared = Some((w, h));
+        }
+    }
+
+    /// What Explorer's made of the offer, as far as it's said: straight, once it's showing it; and back to the usual way at once
+    /// with `px`, the picture that's up, if it's said it can't (a new TAP that won't, say), with another try in a while.
+    fn follow(&mut self, name: &str, screen: &Screen, px: &[u8]) {
+        if self.offer == 0 {
+            return;
+        }
+        match screen.answer(self.offer) {
+            Some(true) if !self.direct => {
+                crate::log(format!("TV `{name}`: its picture goes to the taskbar straight from the GPU"));
+                (self.direct, self.cleared, self.failures) = (true, None, 0);
+            }
+            Some(false) => self.give_up(name, screen, px, "Explorer couldn't show it"),
+            _ => {}
+        }
+    }
+
+    /// No surface, for now: the picture goes the usual way, `px` straight away if Explorer was showing the surface, and the
+    /// surface is withdrawn. Another's tried in a minute, then twice as long each time, up to an hour.
+    fn give_up(&mut self, name: &str, screen: &Screen, px: &[u8], why: &str) {
+        if self.direct
+            && let Some((w, h)) = self.last
+        {
+            screen.publish(w, h, px);
+        }
+        if self.offer != 0 {
+            screen.offer_surface(0, 0);
+        }
+        let wait = Duration::from_secs(60 << self.failures.min(6)).min(Duration::from_secs(3600));
+        crate::log(format!("TV `{name}`: its picture goes the usual way, not straight to the taskbar ({why}); trying again in {} min", wait.as_secs() / 60));
+        self.failures += 1;
+        (self.straight, self.offer, self.direct, self.cleared, self.retry_at) = (None, 0, false, None, Some(Instant::now() + wait));
+    }
+
+    /// The set's going: its surface goes with it.
+    fn stop(&mut self, screen: &Screen) {
+        if self.offer != 0 {
+            screen.offer_surface(0, 0);
+        }
+        self.straight = None;
+    }
+}
+
 fn run(name: &str, stop: &AtomicBool, shared: &Shared) {
     let screen = match Screen::create(name) {
         Ok(s) => s,
@@ -1209,6 +1297,11 @@ fn run(name: &str, stop: &AtomicBool, shared: &Shared) {
             return;
         }
     };
+    // A surface offered before (by a daemon before this one, whose screen Explorer kept) is no more: this one offers its own.
+    if screen.surface().2 != 0 {
+        screen.offer_surface(0, 0);
+    }
+    let mut out = Out::default();
     let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.subsec_nanos());
     let kept = shared.state.lock().ok().and_then(|s| s.get(name).copied()).unwrap_or_default();
     let mut tv = Tv::new(seed, kept, shared.has_game.load(Ordering::Relaxed));
@@ -1228,6 +1321,8 @@ fn run(name: &str, stop: &AtomicBool, shared: &Shared) {
     // What Number One's card says, when that was, and on which tank of its tour.
     let mut iss_said: Option<(Instant, Option<crate::iss::Tank>, String)> = None;
     while !stop.load(Ordering::Relaxed) {
+        // Explorer may have changed its mind about the surface while the set rested (a new TAP that won't take it).
+        out.follow(name, &screen, &px);
         let (has_game, game_on, battery) = (shared.has_game.load(Ordering::Relaxed), shared.game_on.load(Ordering::Relaxed), shared.battery.load(Ordering::Relaxed));
         let autostart = shared.autostart.load(Ordering::Relaxed);
         tv.set_game(has_game, has_game && (game_on || autostart));
@@ -1375,7 +1470,7 @@ fn run(name: &str, stop: &AtomicBool, shared: &Shared) {
                 let mut c = Canvas { w: w as usize, h: h as usize, px: &mut px };
                 c.fill(BLACK);
                 evicted(&mut c, "GAME ON");
-                screen.publish(w, h, &px);
+                out.show(name, &screen, w, h, &px);
                 rested = Some((w, h));
             }
             last = Instant::now();
@@ -1399,7 +1494,7 @@ fn run(name: &str, stop: &AtomicBool, shared: &Shared) {
         px.resize((w * h * 4) as usize, 0);
         let drew = tv.frame(dt, w as usize, h as usize, &mut px, console.as_deref());
         if drew {
-            screen.publish(w, h, &px);
+            out.show(name, &screen, w, h, &px);
         }
         let rate = if battery {
             BATTERY_FPS
@@ -1415,6 +1510,7 @@ fn run(name: &str, stop: &AtomicBool, shared: &Shared) {
         let now = pms_screen::now_ms();
         screen.rest(pms_screen::tick(now, rate, wait) - now);
     }
+    out.stop(&screen);
 }
 
 /// The sets, one for each `screen` meter, and the console behind them.
@@ -1929,6 +2025,34 @@ mod tests {
         shows_the_same(&awake, &rested);
         // Every frame of the collapse, a fifth of a second; then four a second.
         assert!(rested_woke < 70, "{rested_woke}");
+    }
+
+    /// On a machine with a GPU: a set's picture goes straight to the taskbar once Explorer says it's showing the surface, the
+    /// screen's memory then holding one see-through picture; and back the usual way at once, with what's up, when it says it can't.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn a_picture_goes_straight_once_explorer_shows_it_and_back_when_it_cant() {
+        let name = format!("test-straight-{}", std::process::id());
+        let (screen, explorer) = (Screen::create(&name).unwrap(), Screen::open(&name).unwrap());
+        explorer.want(W as u32, H as u32);
+        let (mut out, red, mut got) = (Out::default(), [0u8, 0, 255, 255].repeat(W * H), vec![0u8; W * H * 4]);
+        out.show("test", &screen, W as u32, H as u32, &red);
+        let (n, from, handle) = explorer.surface();
+        assert!(n != 0 && from == std::process::id() && handle != 0, "offered");
+        assert!(explorer.latest(0, W as u32, H as u32, &mut got).is_some() && got == red, "and the usual way, until it's shown");
+        explorer.surface_taken(n, true);
+        out.show("test", &screen, W as u32, H as u32, &red);
+        let seen = explorer.latest(0, W as u32, H as u32, &mut got).unwrap();
+        assert!(out.direct && got.iter().all(|b| *b == 0), "straight: nothing over it");
+        out.show("test", &screen, W as u32, H as u32, &red);
+        assert_eq!(explorer.latest(seen, W as u32, H as u32, &mut got), None, "and nothing more for the bitmap, frame after frame");
+        // A new TAP that won't: the picture that's up goes the usual way, and the surface is withdrawn.
+        explorer.surface_taken(n, false);
+        out.follow("test", &screen, &red);
+        assert!(explorer.latest(seen, W as u32, H as u32, &mut got).is_some() && got == red);
+        assert_eq!(explorer.surface().2, 0);
+        assert!(!out.direct && out.retry_at.is_some(), "tried again in a while");
+        out.stop(&screen);
     }
 
     #[test]

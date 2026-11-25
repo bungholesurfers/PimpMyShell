@@ -23,6 +23,7 @@ pub mod system;
 mod load;
 pub mod parts;
 mod pimpcast;
+mod straight;
 pub mod pressure;
 pub mod problem;
 pub mod procs;
