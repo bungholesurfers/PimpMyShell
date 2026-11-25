@@ -1835,7 +1835,9 @@ fn run(stop: &AtomicBool, setup: &Mutex<Option<Setup>>, events: Sender<Event>, i
             (true, true) => crate::tv::BUSY_FPS,
             (true, false) => crate::tv::FPS,
         };
-        std::thread::sleep(Duration::from_secs(1).div_f64(f64::from(rate)).saturating_sub(began.elapsed()));
+        // On the ticks the daemon's own sets keep (tv.rs), so that what they send Explorer goes in the same frame of its taskbar.
+        let now = pms_screen::now_ms();
+        std::thread::sleep(Duration::from_millis(pms_screen::tick(now, rate, 0) - now));
     }
     if let Ok(mut c) = CELLS.lock() {
         c.clear();

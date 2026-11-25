@@ -1,6 +1,7 @@
 //! `screen` meters' pictures: live ones, drawn by another process and handed over in shared memory (pms-screen). For each, a
 //! thread of ours waits for frames and asks the UI thread to take the newest, once at a time, so a busy taskbar skips frames
-//! rather than queueing them. All the UI thread does is copy a few KB into a bitmap the size of the cell's pixels.
+//! rather than queueing them; and one job takes them for every screen that has one, so that sets drawing on the same tick cost
+//! one frame of XAML between them. All the UI thread does is copy a few KB into a bitmap the size of the cell's pixels.
 //!
 //! Live video can come another way, under that picture: a Twatch TV's player presents each frame to a DirectComposition
 //! surface of its own, straight from its GPU, and the screen offers it here (`offer_surface`). Shown on a sprite, its frames
@@ -10,7 +11,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -32,7 +33,7 @@ struct Feed {
     stop: AtomicBool,
     /// The picture's size in pixels, for the thread to ask for.
     size: [AtomicU32; 2],
-    /// The UI thread has been asked for a frame and hasn't taken it yet.
+    /// It has a frame for the UI thread, which hasn't taken it yet (`paint_asked`).
     asked: AtomicBool,
     open: Mutex<Option<Arc<Screen>>>,
 }
@@ -407,9 +408,8 @@ fn pump(f: &Arc<Feed>) {
                 let settled = beside.as_ref().is_some_and(|b| b.0.is_some()) || now.0.is_none();
                 beside = Some(if settled { now } else { (now.0, u32::MAX, String::new()) });
             }
-            if fresh && !f.asked.swap(true, Ordering::AcqRel) {
-                let feed = f.clone();
-                crate::meters::on_ui(move || paint(&feed));
+            if fresh {
+                ask_paint(f);
             }
         }
     }
@@ -419,6 +419,32 @@ fn pump(f: &Arc<Feed>) {
     }
     if let Ok(mut open) = f.open.lock() {
         *open = None;
+    }
+}
+
+/// A job's been asked of the UI thread to paint every feed that has something new (`Feed::asked`), and it hasn't begun yet; and
+/// when it was asked, in case it's never run. One job for all of them: sets that move together (pms_screen::tick) then cost the
+/// taskbar one frame of XAML between them, not a frame each.
+static PAINTING: AtomicBool = AtomicBool::new(false);
+static PAINT_ASKED: AtomicU64 = AtomicU64::new(0);
+
+fn ask_paint(f: &Feed) {
+    f.asked.store(true, Ordering::Release);
+    let now = pms_screen::now_ms();
+    // A job the dispatcher never ran (it was going away) mustn't hold every picture still for good.
+    if !PAINTING.swap(true, Ordering::AcqRel) || now.saturating_sub(PAINT_ASKED.load(Ordering::Relaxed)) > 1000 {
+        PAINT_ASKED.store(now, Ordering::Relaxed);
+        crate::meters::on_ui(paint_asked);
+    }
+}
+
+/// Paints every feed that's asked. On the UI thread.
+fn paint_asked() {
+    // Cleared first: a frame that comes while these are painted asks for a job of its own, rather than being missed.
+    PAINTING.store(false, Ordering::Release);
+    let feeds: Vec<Arc<Feed>> = FEEDS.lock().map(|f| f.clone()).unwrap_or_default();
+    for f in feeds.iter().filter(|f| f.asked.load(Ordering::Acquire)) {
+        paint(f);
     }
 }
 

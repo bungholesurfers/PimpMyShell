@@ -1176,7 +1176,6 @@ fn run(name: &str, stop: &AtomicBool, shared: &Shared) {
     // What Number One's card says, when that was, and on which tank of its tour.
     let mut iss_said: Option<(Instant, Option<crate::iss::Tank>, String)> = None;
     while !stop.load(Ordering::Relaxed) {
-        let began = Instant::now();
         let (has_game, game_on, battery) = (shared.has_game.load(Ordering::Relaxed), shared.game_on.load(Ordering::Relaxed), shared.battery.load(Ordering::Relaxed));
         let autostart = shared.autostart.load(Ordering::Relaxed);
         tv.set_game(has_game, has_game && (game_on || autostart));
@@ -1352,7 +1351,9 @@ fn run(name: &str, stop: &AtomicBool, shared: &Shared) {
         } else {
             FPS
         };
-        std::thread::sleep(Duration::from_secs(1).div_f64(f64::from(rate)).saturating_sub(began.elapsed()));
+        // To the next tick of the clock every set keeps: sets that move then move together, and cost the taskbar a frame between them.
+        let now = pms_screen::now_ms();
+        std::thread::sleep(Duration::from_millis(pms_screen::tick(now, rate, 0) - now));
     }
 }
 

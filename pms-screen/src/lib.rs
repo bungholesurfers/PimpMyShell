@@ -217,6 +217,16 @@ pub fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
+/// When the next frame is, at `fps` frames a second, on the clock every process keeps (`now_ms`): the first tick after `now`
+/// that's at least `wait` ms on. Tick k is at k / `fps` seconds since 1970, whole milliseconds rounded up, so every set at the
+/// same rate draws on the same ticks, whenever it started. Their frames reach Explorer together, and its taskbar takes them in one
+/// frame of XAML rather than one each, which a set sleeping a frame's length from wherever it woke never lined up for.
+pub fn tick(now: u64, fps: u32, wait: u64) -> u64 {
+    let fps = u64::from(fps.max(1));
+    let k = ((now + wait) * fps).div_ceil(1000).max(now * fps / 1000 + 1);
+    (k * 1000).div_ceil(fps)
+}
+
 /// One screen, seen from either side.
 pub struct Screen {
     mapping: HANDLE,
@@ -672,6 +682,33 @@ mod tests {
         writer.publish(1, 1, &[0; 4]);
         let mut out = [0u8; 16];
         assert_eq!(writer.latest(0, 2, 2, &mut out), None, "a frame of another size is skipped");
+    }
+
+    #[test]
+    fn sets_that_started_apart_draw_on_the_same_ticks() {
+        // At 60 a second, a tick every 16.7 ms, on whole milliseconds rounded up.
+        assert_eq!(tick(0, 60, 0), 17);
+        assert_eq!(tick(16, 60, 0), 17);
+        assert_eq!(tick(17, 60, 0), 34, "never the tick it's on");
+        assert_eq!(tick(1000, 60, 0), 1017);
+        // Two sets a few ms apart wake together.
+        let (mut a, mut b) = (1_764_000_000_003, 1_764_000_000_011);
+        for _ in 0..100 {
+            (a, b) = (tick(a, 60, 0), tick(b, 60, 0));
+            if a == b {
+                break;
+            }
+        }
+        assert_eq!(a, b, "after one frame, whatever they were doing");
+        assert!((0..2000).all(|now| tick(now, 60, 0) > now && tick(now, 60, 0) - now <= 17));
+        // Asked to wait, it's the first tick that far on.
+        assert_eq!(tick(0, 60, 100), 100);
+        assert_eq!(tick(5, 60, 100), 117);
+        // A set slowed to 30 or 10 a second still draws on ticks of 60's, every other one, or every sixth.
+        assert!((1..2000).all(|now| [30, 10].iter().all(|fps| {
+            let t = tick(now, *fps, 0);
+            tick(t - 1, 60, 0) == t
+        })));
     }
 
     #[test]
