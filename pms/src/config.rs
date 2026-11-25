@@ -189,12 +189,12 @@ pub struct Config {
     pub tv_intro_from: u32,
     #[serde(default = "intro_to", skip_serializing_if = "is_intro_to")]
     pub tv_intro_to: u32,
-    /// How long every shuffling TV stays on a channel, in seconds.
-    #[serde(default = "shuffle_seconds", skip_serializing_if = "is_usual_shuffle")]
-    pub shuffle_seconds: u32,
-    /// Shuffling TVs each go up to a quarter of that late. Off, they all go together.
-    #[serde(default = "yes", skip_serializing_if = "is_true")]
-    pub shuffle_jitter: bool,
+    /// How long every shuffling TV stayed on a channel, and whether each went a little late, from before Smart-o-Matic knew for
+    /// itself (tv.rs's `DWELL`). Read, and forgotten.
+    #[serde(default, skip_serializing)]
+    pub shuffle_seconds: Option<toml::Value>,
+    #[serde(default, skip_serializing)]
+    pub shuffle_jitter: Option<toml::Value>,
     /// A notification when Explorer is holding a lot of ours (explorer.rs). Explorer is only ever restarted when you ask.
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub notify_explorer: bool,
@@ -405,14 +405,6 @@ fn intro_to() -> u32 {
 
 fn is_intro_to(channel: &u32) -> bool {
     *channel == crate::tv::INTRO_TO
-}
-
-fn shuffle_seconds() -> u32 {
-    crate::tv::USUAL_SHUFFLE
-}
-
-fn is_usual_shuffle(seconds: &u32) -> bool {
-    *seconds == crate::tv::USUAL_SHUFFLE
 }
 
 impl Config {
@@ -749,7 +741,7 @@ pub fn settings_page(id: &str) -> &'static str {
         ("backdrop" | "start_glow" | "app_glow", _) => "look",
         ("network", _) => "network",
         ("", "console_autostart" | "console_video" | "console_demos") => "pimpbox",
-        ("", k) if k.starts_with("tv_intro") || k.starts_with("shuffle_") => "tv",
+        ("", k) if k.starts_with("tv_intro") => "tv",
         ("", "meter") => "meters",
         ("", "counters") => "counters",
         ("", "backdrop" | "start_glow" | "app_glow") => "look",
@@ -813,7 +805,6 @@ fn not_usable(c: &Config) -> Option<String> {
         choice("console_video", &c.console_video, &CONSOLE_VIDEO),
         choice("tv_intro_from", &c.tv_intro_from.to_string(), &channels),
         choice("tv_intro_to", &c.tv_intro_to.to_string(), &channels),
-        range("shuffle_seconds", c.shuffle_seconds, 5, 3600),
     ];
     if let Some(t) = &c.twatch {
         found.extend([
@@ -881,6 +872,7 @@ fn brought_up_to_date(mut config: Config) -> Config {
     if let Some(i) = &mut config.iss {
         i.every = None;
     }
+    (config.shuffle_seconds, config.shuffle_jitter) = (None, None);
     // The console was on channel 6, before Number One came, on 37, and it went to 304.
     for channel in [&mut config.tv_intro_from, &mut config.tv_intro_to] {
         *channel = crate::tv::renumbered(*channel);
@@ -1741,13 +1733,13 @@ prxy = 1
     #[test]
     fn a_value_that_cant_be_used_goes_back_to_its_default_and_says_where() {
         // Of the right kind, but not one of the choices, out of range, or not a color: each on its own, with the rest kept.
-        let text = format!("{HEADER}tv_intro_from = 99\ntheme = \"purple\"\nmeter_height = \"huge\"\nshuffle_seconds = 1\nshuffle_jitter = false\n\n[twatch]\ntop_quality = \"8k\"\nvolume = 40\n\n[toasts]\nposition = \"moon\"\nstyle = \"pimped\"\n\n[hotmic]\ncolor = \"notacolor\"\nposition = \"middle\"\n");
+        let text = format!("{HEADER}tv_intro_from = 99\ntheme = \"purple\"\nmeter_height = \"huge\"\n\n[twatch]\ntop_quality = \"8k\"\nvolume = 40\ncheck_extra_seconds = 9999\n\n[toasts]\nposition = \"moon\"\nstyle = \"pimped\"\n\n[hotmic]\ncolor = \"notacolor\"\nposition = \"middle\"\n");
         let c = parse(&text).unwrap();
         let mut settings: Vec<String> = c.issues.iter().map(|e| issue_setting(e)).collect();
         settings.sort();
-        assert_eq!(settings, ["hotmic.color", "hotmic.position", "meter_height", "shuffle_seconds", "theme", "toasts.position", "tv_intro_from", "twatch.top_quality"]);
-        assert_eq!((c.tv_intro_from, c.theme.as_str(), c.meter_height.as_str(), c.shuffle_seconds), (crate::tv::INTRO_FROM, "auto", "tall", crate::tv::USUAL_SHUFFLE));
-        assert!(!c.shuffle_jitter, "what's fine stays");
+        assert_eq!(settings, ["hotmic.color", "hotmic.position", "meter_height", "theme", "toasts.position", "tv_intro_from", "twatch.check_extra_seconds", "twatch.top_quality"]);
+        assert_eq!((c.tv_intro_from, c.theme.as_str(), c.meter_height.as_str()), (crate::tv::INTRO_FROM, "auto", "tall"));
+        assert_eq!(c.twatch.as_ref().map(|t| t.check_extra_seconds), Some(Twatch::default().check_extra_seconds));
         assert_eq!(c.mic_position(), "tray");
         let start = parse(&format!("{HEADER}[hotmic]\nposition = \"start\"\n")).unwrap();
         assert_eq!((start.mic_position(), start.issues.len()), ("start", 0));
@@ -1757,8 +1749,8 @@ prxy = 1
         let p = crate::problem::Problem::read(&text, c.issues.iter().find(|e| issue_setting(e) == "tv_intro_from").unwrap());
         assert_eq!(p.source.as_deref(), Some("tv_intro_from = 99"));
         assert!(p.what.contains("`99` isn't one of the choices"), "{}", p.what);
-        let p = crate::problem::Problem::read(&text, c.issues.iter().find(|e| issue_setting(e) == "shuffle_seconds").unwrap());
-        assert_eq!(p.source.as_deref(), Some("shuffle_seconds = 1"));
+        let p = crate::problem::Problem::read(&text, c.issues.iter().find(|e| issue_setting(e) == "twatch.check_extra_seconds").unwrap());
+        assert_eq!(p.source.as_deref(), Some("check_extra_seconds = 9999"));
         // A meter's style that's gone: that meter keeps the style it comes with, and the others theirs.
         let c = parse(&format!("{HEADER}[[meter]]\nlabel = \"CPU\"\nstyle = \"sparkles\"\n")).unwrap();
         let usual = parse(HEADER).unwrap();
@@ -1782,6 +1774,19 @@ prxy = 1
     }
 
     #[test]
+    fn the_shuffles_old_timing_is_read_and_forgotten() {
+        // Smart-o-Matic knows for itself now: what a file said, however it said it, is no problem, and isn't written again.
+        for old in ["shuffle_seconds = 45\nshuffle_jitter = false\n", "shuffle_seconds = 1\n", "shuffle_jitter = \"maybe\"\n"] {
+            let c = parse(&format!("{HEADER}theme = \"dark\"\n{old}")).unwrap();
+            assert!(c.issues.is_empty(), "{old}: {:?}", c.issues);
+            assert_eq!((c.theme.as_str(), &c.shuffle_seconds, &c.shuffle_jitter), ("dark", &None, &None));
+            assert!(!to_toml(&c).unwrap().contains("shuffle"));
+        }
+        let c = parse("shuffle_seconds = 45\nshuffle_jitter = false\n").unwrap();
+        assert!(c.issues.is_empty(), "nor in a file from before layers: {:?}", c.issues);
+    }
+
+    #[test]
     fn the_videos_old_switch_is_read_and_forgotten() {
         let c = parse(&format!("{HEADER}[network]\nstreams = true\nvideo = false\n")).unwrap();
         assert!(c.issues.is_empty(), "it was a setting, so it's no problem: {:?}", c.issues);
@@ -1793,7 +1798,7 @@ prxy = 1
         let dir = std::env::temp_dir().join(format!("pms-config-reset-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("pms.toml");
-        let mine = format!("{HEADER}theme = \"dark\"\nupdate_check = false\nshuffle_seconds = 7\n");
+        let mine = format!("{HEADER}theme = \"dark\"\nupdate_check = false\ntv_intro = false\n");
         std::fs::write(&path, &mine).unwrap();
         save_watchlist(&path, &["somebody".to_string()]).unwrap();
         reset(&path).unwrap();

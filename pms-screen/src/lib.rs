@@ -74,6 +74,7 @@ const _: () = assert!(size_of::<Header>() <= PIXELS_AT);
 pub enum Button {
     ChannelUp,
     ChannelDown,
+    /// Smart-o-Matic, on or off: the set wanders the channels by itself.
     Shuffle,
     TvPower,
     GamePower,
@@ -92,11 +93,6 @@ pub enum Button {
     /// The highest quality for every Twatch TV.
     QualityUp,
     QualityDown,
-    /// How long every TV stays on a channel while shuffling.
-    ShuffleSooner,
-    ShuffleLater,
-    /// Whether shuffling TVs each go a little late, or all together.
-    Jitter,
     /// This TV goes from the taskbar.
     NukeTv,
     /// How loud every Twatch TV is.
@@ -135,7 +131,7 @@ pub const BUMP_ANY: u32 = BUMP + 0xFFFF;
 /// The channels whose picture a click pops out into a window of its own, on the desktop.
 pub const POPS_OUT: [u32; 1] = [GAME_CHANNEL];
 
-pub const BUTTONS: [Button; 30] = [
+pub const BUTTONS: [Button; 27] = [
     Button::ChannelUp,
     Button::ChannelDown,
     Button::Shuffle,
@@ -149,9 +145,6 @@ pub const BUTTONS: [Button; 30] = [
     Button::Only,
     Button::QualityUp,
     Button::QualityDown,
-    Button::ShuffleSooner,
-    Button::ShuffleLater,
-    Button::Jitter,
     Button::NukeTv,
     Button::VolumeUp,
     Button::VolumeDown,
@@ -203,21 +196,19 @@ pub struct Status {
     pub only: bool,
     /// Not a set but a button beside one: all there is to say about it is in its `info`.
     pub note: bool,
-    /// Shuffling TVs each go a little late, instead of all together.
-    pub jitter: bool,
     /// What it's showing is a wide picture, 16:9: a set that can be is that shape while it does.
     pub wide: bool,
 }
 
 impl Status {
     fn pack(self) -> u32 {
-        let flags = [self.tv_on, self.shuffle, self.has_game, self.game_on, self.collapsed, self.modern, self.muted, self.only, self.note, self.jitter, self.wide];
+        let flags = [self.tv_on, self.shuffle, self.has_game, self.game_on, self.collapsed, self.modern, self.muted, self.only, self.note, self.wide];
         flags.iter().enumerate().fold(self.channel << 11, |v, (i, on)| v | u32::from(*on) << i)
     }
 
     fn unpack(v: u32) -> Status {
         let on = |bit: u32| v & 1 << bit != 0;
-        Status { channel: v >> 11, tv_on: on(0), shuffle: on(1), has_game: on(2), game_on: on(3), collapsed: on(4), modern: on(5), muted: on(6), only: on(7), note: on(8), jitter: on(9), wide: on(10) }
+        Status { channel: v >> 11, tv_on: on(0), shuffle: on(1), has_game: on(2), game_on: on(3), collapsed: on(4), modern: on(5), muted: on(6), only: on(7), note: on(8), wide: on(9) }
     }
 }
 
@@ -604,7 +595,7 @@ mod tests {
         reader.press(Button::Shuffle);
         assert_eq!(writer.presses(Button::Shuffle), 1);
         assert_eq!(writer.presses(Button::ChannelUp), 0);
-        let status = Status { channel: 1295, tv_on: true, shuffle: true, has_game: false, game_on: true, collapsed: false, modern: true, muted: true, only: true, note: true, jitter: true, wide: true };
+        let status = Status { channel: 1295, tv_on: true, shuffle: true, has_game: false, game_on: true, collapsed: false, modern: true, muted: true, only: true, note: true, wide: true };
         writer.set_status(status);
         assert_eq!(reader.status(), status);
         assert_eq!(reader.info(), "");

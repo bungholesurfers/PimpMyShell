@@ -1661,12 +1661,11 @@ fn tv(ui: &mut egui::Ui, m: &mut model::Model) {
             });
         }
     }
+    // Smart-o-Matic: nothing to set, only what it does.
     ui.add_space(8.0);
-    ui.horizontal(|ui| {
-        ui.label(copy::setting("shuffle_seconds").0).on_hover_text(copy::setting("shuffle_seconds").1);
-        ui.add(egui::DragValue::new(&mut m.config.shuffle_seconds).range(5..=3600).suffix(" s"));
-    });
-    ui.checkbox(&mut m.config.shuffle_jitter, copy::setting("shuffle_jitter").0).on_hover_text(copy::setting("shuffle_jitter").1);
+    ui.strong(s::TV_SMART_O_MATIC.t());
+    ui.label(s::TV_SMART_O_MATIC_TITLE.t());
+    ui.small(s::TV_SMART_O_MATIC_HELP.t());
     number_one(ui, m);
     ui.add_space(8.0);
     ui.small(copy::TV_HELP.t());

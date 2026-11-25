@@ -1,4 +1,4 @@
-//! A `screen` meter's tooltip, which is a remote control: channel up and down, shuffle, and power for the TV and the console,
+//! A `screen` meter's tooltip, which is a remote control: channel up and down, Smart-o-Matic, and power for the TV and the console,
 //! in the plastic of its day. Unlike the other tooltips it takes the pointer, so it stays while the pointer is on the TV, on
 //! the remote, or on the way from one to the other. UI thread only, but for the wait before it goes.
 
@@ -55,7 +55,7 @@ static RESTING: AtomicU32 = AtomicU32::new(0);
 static ASKING: AtomicU32 = AtomicU32::new(0);
 /// Which time the remote's been opened: its refreshing stops when this moves on.
 static OPENED: AtomicU32 = AtomicU32::new(0);
-/// How often an open remote looks at its set again: shuffling changes the channel, and the console comes and goes.
+/// How often an open remote looks at its set again: Smart-o-Matic changes the channel, and the console comes and goes.
 const REFRESH: Duration = Duration::from_millis(500);
 /// How wide the console's own tooltip is, and the gap between it and the remote.
 const CONSOLE_WIDTH: f64 = crate::pimpbox::WIDTH;
@@ -69,9 +69,8 @@ struct Remote {
     display: TextBlock,
     tv_led: Border,
     shuffle_led: Border,
-    jitter_led: Border,
-    /// How long a shuffling TV stays on a channel.
-    every: TextBlock,
+    /// What Smart-o-Matic's little display says it's thinking.
+    brain: TextBlock,
     /// What the nuke key says.
     nuke: TextBlock,
     /// The words built in, said again when the language changes.
@@ -395,35 +394,33 @@ fn build_one(root: &XamlRoot, docked: bool) -> R<Remote> {
     let screen = sunken(&ui(&glass)?)?;
     screen.SetMargin(thickness(0.0, 0.0, 3.0, 4.0)).map_err(w)?;
 
-    let (tv_led, shuffle_led, jitter_led) = (led()?, led()?, led()?);
+    let (tv_led, shuffle_led) = (led()?, led()?);
     let power = said_button(&mut said, t::TV_POWER, Button::TvPower, Some(&tv_led), 64.0)?;
     let up = said_button(&mut said, t::CHANNEL_UP, Button::ChannelUp, None, 46.0)?;
     let down = said_button(&mut said, t::CHANNEL_DOWN, Button::ChannelDown, None, 46.0)?;
-    let shuffle = said_button(&mut said, t::SHUFFLE, Button::Shuffle, Some(&shuffle_led), 84.0)?;
-    let jitter = said_button(&mut said, t::JITTER, Button::Jitter, Some(&jitter_led), 75.0)?;
+    // Smart-o-Matic: one key, the width of the two the row had, and how long it stays on each channel is its own business.
+    let shuffle = said_button(&mut said, t::SMART, Button::Shuffle, Some(&shuffle_led), 162.0)?;
     let first = row(&[&power, &up, &down])?;
-    let second = row(&[&shuffle, &jitter])?;
+    let second = row(&[&shuffle])?;
 
-    // How long a shuffling TV stays on a channel: every TV, whichever remote says so.
-    let every_label = label("", 10.0, DARK)?;
-    said.keep(&every_label, t::EVERY)?;
-    every_label.SetWidth(40.0).map_err(w)?;
-    every_label.SetVerticalAlignment(pms_xaml::VerticalAlignment::Center).map_err(w)?;
-    let every = label("", 11.0, DISPLAY_TEXT)?;
-    every.SetFontFamily(&crate::stage::font("Cascadia Mono, Consolas")?).map_err(w)?;
-    every.SetHorizontalAlignment(pms_xaml::HorizontalAlignment::Center).map_err(w)?;
-    let every_glass = Border::new().map_err(w)?;
-    every_glass.SetBackground(&brush(DISPLAY)?).map_err(w)?;
-    every_glass.SetPadding(thickness(3.0, 1.0, 3.0, 1.0)).map_err(w)?;
-    every_glass.SetChild(&ui(&every)?).map_err(w)?;
-    let every_screen = sunken(&ui(&every_glass)?)?;
-    every_screen.SetWidth(63.0).map_err(w)?;
-    every_screen.SetMargin(thickness(0.0, 0.0, 3.0, 3.0)).map_err(w)?;
-    let sooner = button("-", Button::ShuffleSooner, None, 26.0)?;
-    let later = button("+", Button::ShuffleLater, None, 27.0)?;
+    // What its brain's up to, on a little display of its own.
+    let brain_label = label("", 10.0, DARK)?;
+    said.keep(&brain_label, t::BRAIN)?;
+    brain_label.SetWidth(40.0).map_err(w)?;
+    brain_label.SetVerticalAlignment(pms_xaml::VerticalAlignment::Center).map_err(w)?;
+    let brain = label("", 11.0, DISPLAY_TEXT)?;
+    brain.SetFontFamily(&crate::stage::font("Cascadia Mono, Consolas")?).map_err(w)?;
+    brain.SetHorizontalAlignment(pms_xaml::HorizontalAlignment::Center).map_err(w)?;
+    let brain_glass = Border::new().map_err(w)?;
+    brain_glass.SetBackground(&brush(DISPLAY)?).map_err(w)?;
+    brain_glass.SetPadding(thickness(3.0, 1.0, 3.0, 1.0)).map_err(w)?;
+    brain_glass.SetChild(&ui(&brain)?).map_err(w)?;
+    let brain_screen = sunken(&ui(&brain_glass)?)?;
+    brain_screen.SetWidth(122.0).map_err(w)?;
+    brain_screen.SetMargin(thickness(0.0, 0.0, 3.0, 3.0)).map_err(w)?;
     let third = crate::stage::stack_panel()?;
     third.SetOrientation(Orientation::Horizontal).map_err(w)?;
-    for part in [ui(&every_label)?, ui(&every_screen)?, ui(&sooner)?, ui(&later)?] {
+    for part in [ui(&brain_label)?, ui(&brain_screen)?] {
         third.Children().map_err(w)?.Append(&part).map_err(w)?;
     }
 
@@ -513,8 +510,7 @@ fn build_one(root: &XamlRoot, docked: bool) -> R<Remote> {
         display,
         tv_led,
         shuffle_led,
-        jitter_led,
-        every,
+        brain,
         nuke,
         said,
         console,
@@ -962,8 +958,14 @@ fn show_status(r: &Remote, s: Status) -> R<()> {
     r.title.SetText(&HSTRING::from(r.source.as_str())).map_err(w)?;
     set_led(&r.tv_led, s.tv_on)?;
     set_led(&r.shuffle_led, s.shuffle)?;
-    set_led(&r.jitter_led, s.jitter)?;
-    r.every.SetText(&HSTRING::from(info.lines().find_map(|l| l.strip_prefix("every\t")).unwrap_or_default())).map_err(w)?;
+    let thinking = if !s.tv_on {
+        t::DISPLAY_OFF
+    } else if s.shuffle {
+        t::BRAIN_ON
+    } else {
+        t::BRAIN_OFF
+    };
+    r.brain.SetText(&HSTRING::from(thinking.t())).map_err(w)?;
     for light in &r.lights {
         set_led(light, s.game_on && s.has_game)?;
     }

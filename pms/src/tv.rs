@@ -8,7 +8,7 @@
 //!   5      the PimpCast (pimpcast.rs): IT GON RAIN!
 //!   37     Number One (iss/): the International Space Station's urine tank, from NASA's telemetry, the flag an astronaut's
 //!          planted on the moon filled to its level. It goes online for it only once the settings say so, and only while it's
-//!          watched; until then it says it's off, and shuffling passes it by. A click goes round the station's other water.
+//!          watched; until then it says it's off, and Smart-o-Matic passes it by. A click goes round the station's other water.
 //!          Now and then PTV, the channel, plays a bump: a few seconds of 3D (iss/bumps.rs).
 //!   304    the console: the PIMPBOX (pms-pimpbox), which plays Doom's games with POOM, plugged in like a console of the day. It's a process
 //!          of its own with a screen of its own, and any number of TVs can tune in. Changing the channel doesn't touch it: it
@@ -18,12 +18,13 @@
 //!   1295   Captain Midnight: the message John MacDougall put over HBO's satellite feed in April 1986, from his teleport's
 //!          uplink, about the price of scrambled TV. On the same bars, as it went out, tracking errors and all.
 //!
-//! Each set has a remote, in the tooltip (the TAP's remote.rs): channel up and down, shuffle, and power for the TV and the
-//! console. Clicking the picture itself stops shuffling; after that, it picks up the controller and plays (on Number One's
-//! channel, it tours the station's water instead).
+//! Each set has a remote, in the tooltip (the TAP's remote.rs): channel up and down, Smart-o-Matic, and power for the TV and the
+//! console. Clicking the picture itself switches Smart-o-Matic off; after that, it picks up the controller and plays (on Number
+//! One's channel, it tours the station's water instead).
 //!
-//! Shuffling goes by a beat all the sets share, so that they can move together. With jitter, each is late by its own random amount,
-//! up to a quarter of the beat. How long the beat is and whether there's jitter are for every set, whichever remote changes them.
+//! Smart-o-Matic (`shuffle`, inside) is a set left to itself: it wanders from channel to channel, staying on each for as long as
+//! that channel's worth (`DWELL`), and a random while longer, up to half as long again, made up afresh each time it lands. How
+//! long is ours to say, here, and not the settings': there's nothing to tune, which is what it says on the box.
 //!
 //! On battery a TV is asleep, holding its last picture and sending nothing, until it's touched.
 //!
@@ -70,11 +71,18 @@ const INTRO_MS: i64 = 2000;
 const SNOW: i64 = 170;
 const NUMBER: i64 = 2500;
 const COLLAPSE: i64 = 350;
-/// How long a shuffling set stays on a channel, unless you've said otherwise, and what the remote steps through, in seconds.
-pub const USUAL_SHUFFLE: u32 = 30;
-const SHUFFLE_STEPS: [u32; 14] = [5, 10, 15, 20, 30, 45, 60, 90, 120, 300, 600, 900, 1800, 3600];
-/// The most a set can be late, as a share of the beat.
-const JITTER_SHARE: u64 = 4;
+/// Smart-o-Matic: how long a set left to itself stays on each channel before it's seen enough, in seconds. It stays a random
+/// while longer too, up to half as long again.
+const DWELL: [(u32, u64); 7] = [(2, 2), (3, 22), (4, 2), (5, 69), (ISS, 37), (GAME, 67), (MIDNIGHT_CHANNEL, 13)];
+/// What a set says on its picture as Smart-o-Matic's switched on, and off: in the TV's own letters, so in capitals, and short
+/// enough for the smallest set.
+const SMART_ON: &str = "SMART-O-MATIC";
+const SMART_OFF: &str = "MANUAL";
+
+/// How long `channel` is worth, before the random while more, in milliseconds.
+fn dwell(channel: u32) -> u64 {
+    DWELL.iter().find(|(c, _)| *c == channel).map_or(30, |(_, s)| *s) * 1000
+}
 /// How long a set that's off stays full size before it's put away.
 pub(crate) const STAYS_OFF: i64 = 7000;
 /// The channels a set starting up runs through, and for how long, going up from `from` until it comes to `to`, which isn't in it:
@@ -459,22 +467,6 @@ pub fn nuke_tv(config: &mut crate::config::Config, name: &str) {
     config.meters.retain(|m| !(m.style == crate::config::Style::Screen && m.set.as_deref() != Some("twatch") && m.label == name));
 }
 
-/// The next step up or down from `seconds`, wherever that is between them.
-pub fn shuffle_step(seconds: u32, later: bool) -> u32 {
-    let next = if later { SHUFFLE_STEPS.iter().find(|s| **s > seconds) } else { SHUFFLE_STEPS.iter().rev().find(|s| **s < seconds) };
-    next.copied().unwrap_or(if later { SHUFFLE_STEPS[SHUFFLE_STEPS.len() - 1] } else { SHUFFLE_STEPS[0] })
-}
-
-/// What the remote's little display says for `seconds`.
-fn shuffle_words(seconds: u32) -> String {
-    match (seconds / 60, seconds % 60) {
-        (0, s) => format!("{s} S"),
-        (60, 0) => "1 HR".to_string(),
-        (m, 0) => format!("{m} MIN"),
-        (m, s) => format!("{m}:{s:02}"),
-    }
-}
-
 /// What a click on the picture came to.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Clicked {
@@ -513,7 +505,7 @@ pub struct Tv {
     /// Where the run ends.
     intro_to: u32,
     has_game: bool,
-    /// Shuffling may land on the console: there's something on it, or would be.
+    /// Smart-o-Matic may land on the console: there's something on it, or would be.
     console_ready: bool,
     left: i64,
     snow: i64,
@@ -536,15 +528,12 @@ pub struct Tv {
     /// The console's newest frame shown.
     shown: u64,
     cast: crate::pimpcast::PimpCast,
-    /// Number One, on this set; and whether shuffling may land there: it's switched on.
+    /// Number One, on this set; and whether Smart-o-Matic may land there: it's switched on.
     iss: crate::iss::NumberOne,
     iss_ready: bool,
-    /// The time on the clock the sets share, and how long a beat is by it, in milliseconds.
+    /// The time on the clock, in milliseconds; and when Smart-o-Matic will have seen enough of this channel, once it's made up
+    /// its mind.
     now: u64,
-    every: u64,
-    jitter: bool,
-    /// The beat it's in, if it's been shuffling since the last one, and when in this beat it moves, if it hasn't yet.
-    beat: Option<u64>,
     moves_at: Option<u64>,
     /// Why the console has been sent away, if it has.
     pub evicted: Option<&'static str>,
@@ -583,9 +572,6 @@ impl Tv {
             iss: Default::default(),
             iss_ready: false,
             now: 0,
-            every: u64::from(USUAL_SHUFFLE) * 1000,
-            jitter: true,
-            beat: None,
             moves_at: None,
         };
         tv.tuned();
@@ -625,13 +611,13 @@ impl Tv {
         Status { channel: CHANNELS[self.channel], tv_on: self.on, shuffle: self.shuffle, has_game: self.has_game, game_on, collapsed: self.small, ..Status::default() }
     }
 
-    /// A game came or went, or the console did: `ready` says whether shuffling may go there. A set already there stays, with no
+    /// A game came or went, or the console did: `ready` says whether Smart-o-Matic may go there. A set already there stays, with no
     /// signal, until something moves it.
     pub fn set_game(&mut self, has_game: bool, ready: bool) {
         (self.has_game, self.console_ready) = (has_game, ready);
     }
 
-    /// Whether Number One is switched on, so that shuffling may go there.
+    /// Whether Number One is switched on, so that Smart-o-Matic may go there.
     pub fn set_iss(&mut self, ready: bool) {
         self.iss_ready = ready;
     }
@@ -677,35 +663,32 @@ impl Tv {
         (x >> 8) % below.max(1)
     }
 
-    /// What time it is, how long a beat is, and whether each set goes a little late: for the next frame.
-    pub fn set_clock(&mut self, now: u64, every: u64, jitter: bool) {
+    /// What time it is, in milliseconds: for the next frame.
+    pub fn set_clock(&mut self, now: u64) {
         self.now = now;
-        if every != self.every {
-            self.every = every.max(1);
-            self.not_on_the_beat();
-        }
-        self.jitter = jitter;
     }
 
-    /// Whatever it was waiting for, it starts with the next beat that comes.
-    fn not_on_the_beat(&mut self) {
-        self.beat = None;
-        self.moves_at = None;
-    }
-
-    /// Whether it's time to move on. A new beat says when; with no jitter, that's right away, and at once on every set.
-    fn beat_says_go(&mut self) -> bool {
-        let beat = self.now / self.every;
-        if self.beat != Some(beat) {
-            let late = if self.jitter { u64::from(self.random((self.every / JITTER_SHARE + 1) as u32)) } else { 0 };
-            self.moves_at = self.beat.is_some().then_some(beat * self.every + late);
-            self.beat = Some(beat);
-        }
-        let go = self.moves_at.is_some_and(|at| self.now >= at);
-        if go {
+    /// Smart-o-Matic's part of a frame: a set that's on and left to itself moves on once it's seen enough. One that's off, held,
+    /// or running through its channels starting up, forgets what it had in mind.
+    fn think(&mut self) {
+        if !self.on || self.in_intro || !self.shuffle {
             self.moves_at = None;
+        } else if self.seen_enough() {
+            self.wander();
         }
-        go
+    }
+
+    /// Whether Smart-o-Matic has seen enough of this channel. The first time it's asked on a channel, it makes up its mind: the
+    /// channel's dwell, and a random while more, up to half of that.
+    fn seen_enough(&mut self) -> bool {
+        match self.moves_at {
+            Some(at) => self.now >= at,
+            None => {
+                let worth = dwell(CHANNELS[self.channel]);
+                self.moves_at = Some(self.now + worth + u64::from(self.random((worth / 2 + 1) as u32)));
+                false
+            }
+        }
     }
 
     /// The channel just changed.
@@ -715,6 +698,7 @@ impl Tv {
         self.word = None;
         self.drawn = None;
         self.shown = 0;
+        self.moves_at = None;
         self.cast.restart();
         self.iss.restart();
     }
@@ -759,7 +743,7 @@ impl Tv {
             Button::ChannelDown => self.step(-1),
             Button::Shuffle => {
                 self.shuffle = !self.shuffle;
-                self.word = Some(if self.shuffle { "SHUFFLE" } else { "HOLD" });
+                self.word = Some(if self.shuffle { SMART_ON } else { SMART_OFF });
                 self.number = NUMBER;
                 self.drawn = None;
             }
@@ -771,9 +755,6 @@ impl Tv {
             | Button::Only
             | Button::QualityUp
             | Button::QualityDown
-            | Button::ShuffleSooner
-            | Button::ShuffleLater
-            | Button::Jitter
             | Button::NukeTv
             | Button::VolumeUp
             | Button::VolumeDown
@@ -795,7 +776,7 @@ impl Tv {
         }
     }
 
-    /// A click on the picture. Off, it turns it on. Shuffling, it stops that. After that, it's the console, if there's a game
+    /// A click on the picture. Off, it turns it on. In Smart-o-Matic, it switches that off. After that, it's the console, if there's a game
     /// running, or the set's on the console's channel with a game in it, on or off: its display pops out. Otherwise it's the
     /// next channel, or, on the console's own with no game at all, the news that there's none.
     pub fn click(&mut self, game_on: bool) -> Clicked {
@@ -962,8 +943,8 @@ impl Tv {
     /// screen, if it's on.
     pub fn frame(&mut self, dt: i64, w: usize, h: usize, px: &mut [u8], game: Option<&Screen>) -> bool {
         let mut c = Canvas { w, h, px };
+        self.think();
         if !self.on {
-            self.not_on_the_beat();
             if self.collapse > 0 {
                 self.collapse -= dt;
                 self.collapsing(&mut c);
@@ -984,14 +965,8 @@ impl Tv {
             return true;
         }
         self.left -= dt;
-        if self.in_intro {
-            if self.left <= 0 {
-                self.next_of_intro();
-            }
-        } else if !self.shuffle {
-            self.not_on_the_beat();
-        } else if self.beat_says_go() {
-            self.wander();
+        if self.in_intro && self.left <= 0 {
+            self.next_of_intro();
         }
         let number_up = self.number > 0;
         self.number -= dt;
@@ -1109,10 +1084,6 @@ struct Shared {
     /// The speed demo the console's showing, as the TV's info lines say it for the PIMPBOX card (demos::showing): empty when it's
     /// showing none.
     game_demo: Mutex<String>,
-    /// How long a beat is, in seconds, whether there's jitter, and whether a remote has changed either and that's yet to be saved.
-    shuffle_seconds: AtomicU32,
-    jitter: AtomicBool,
-    shuffle_changed: AtomicBool,
     /// The settings file, for opening the settings on.
     config: Mutex<PathBuf>,
     state: Mutex<HashMap<String, Kept>>,
@@ -1189,7 +1160,7 @@ fn run(name: &str, stop: &AtomicBool, shared: &Shared) {
     let (mut last, mut touched) = (Instant::now(), Instant::now());
     // Left there is not arriving: it mustn't undo switching the console off, then or at the next start.
     let mut on_console = tv.on_console();
-    // How long a beat its remote's been told it is, and whether nuking this set would end the game.
+    // What its remote's been told: whether nuking this set would end the game, and what's in the console.
     let mut said = String::new();
     // While a game's in front, the size its picture saying so was drawn at.
     let mut rested: Option<(u32, u32)> = None;
@@ -1242,15 +1213,6 @@ fn run(name: &str, stop: &AtomicBool, shared: &Shared) {
                         if let Ok(mut nuked) = shared.nuked.lock() {
                             nuked.push(name.to_string());
                         }
-                    }
-                    Button::ShuffleSooner | Button::ShuffleLater => {
-                        let seconds = shared.shuffle_seconds.load(Ordering::Relaxed);
-                        shared.shuffle_seconds.store(shuffle_step(seconds, *button == Button::ShuffleLater), Ordering::Relaxed);
-                        shared.shuffle_changed.store(true, Ordering::Relaxed);
-                    }
-                    Button::Jitter => {
-                        shared.jitter.fetch_not(Ordering::Relaxed);
-                        shared.shuffle_changed.store(true, Ordering::Relaxed);
                     }
                     _ => {}
                 }
@@ -1315,14 +1277,13 @@ fn run(name: &str, stop: &AtomicBool, shared: &Shared) {
             }
             shared.save();
         }
-        let (seconds, jitter) = (shared.shuffle_seconds.load(Ordering::Relaxed), shared.jitter.load(Ordering::Relaxed));
-        tv.set_clock(pms_screen::now_ms(), u64::from(seconds.max(1)) * 1000, jitter);
+        tv.set_clock(pms_screen::now_ms());
         let alone = shared.sets.load(Ordering::Relaxed) == 1 && shared.game_pid.load(Ordering::Relaxed) != 0;
         // And, for the console's own tooltip, what's in it and why it's gone, if it has.
         let title = shared.game_title.lock().map(|t| t.clone()).unwrap_or_default();
         let demo = shared.game_demo.lock().map(|t| t.clone()).unwrap_or_default();
         let video = crate::config::CONSOLE_VIDEO.get(shared.video.load(Ordering::Relaxed) as usize).copied().unwrap_or_default();
-        let mut info = format!("every\t{}\nalone\t{}\ngame\t{title}\nevicted\t{}\nvideo\t{video}\n{demo}", shuffle_words(seconds), u8::from(alone), tv.evicted.unwrap_or_default());
+        let mut info = format!("alone\t{}\ngame\t{title}\nevicted\t{}\nvideo\t{video}\n{demo}", u8::from(alone), tv.evicted.unwrap_or_default());
         // On Number One's channel, what its card beside the remote says.
         // Said again each second, as it says how long ago, and when the tour moves on.
         if tv.on_iss() {
@@ -1343,7 +1304,7 @@ fn run(name: &str, stop: &AtomicBool, shared: &Shared) {
         // On the console, with the console on and putting out a wide picture, the set's wide too.
         let on = shared.game_on.load(Ordering::Relaxed);
         let wide = tv.on_console() && on && tv.has_game && shared.video.load(Ordering::Relaxed) != 0;
-        screen.set_status(Status { jitter, wide, ..tv.status(on) });
+        screen.set_status(Status { wide, ..tv.status(on) });
         screen.set_also(shared.game_pid.load(Ordering::Relaxed));
         // A game's in front: one picture saying so, on a set that's on, and nothing more until it's over. Its remote still works.
         if shared.gaming.load(Ordering::Relaxed) && tv.on && !shared.resting.load(Ordering::Relaxed) {
@@ -1415,8 +1376,6 @@ pub struct Screens {
     game_efficient: String,
     /// The last lines the game wrote to its stderr: a panic says why there, and nowhere else.
     game_said: Arc<Mutex<std::collections::VecDeque<String>>>,
-    /// The shuffling the settings last said.
-    shuffling: Option<(u32, bool)>,
 }
 
 /// What the remotes have asked for that goes in the settings.
@@ -1425,8 +1384,6 @@ pub struct Asked {
     pub add_tv: bool,
     /// The TVs to take off the taskbar.
     pub nuked: Vec<String>,
-    /// How long a beat is now, and whether there's jitter.
-    pub shuffling: Option<(u32, bool)>,
     /// The console's video mode, now.
     pub video: Option<&'static str>,
 }
@@ -1611,10 +1568,8 @@ impl Screens {
             drop(state);
             self.shared.save();
         }
-        let changed = self.shared.shuffle_changed.swap(false, Ordering::Relaxed);
-        let shuffling = changed.then(|| (self.shared.shuffle_seconds.load(Ordering::Relaxed), self.shared.jitter.load(Ordering::Relaxed)));
         let video = self.shared.video_asked.swap(0, Ordering::Relaxed).checked_sub(1).and_then(|which| crate::config::CONSOLE_VIDEO.get(which as usize).copied());
-        Asked { add_tv: self.shared.add_tv.swap(false, Ordering::Relaxed), nuked, shuffling, video }
+        Asked { add_tv: self.shared.add_tv.swap(false, Ordering::Relaxed), nuked, video }
     }
 
     /// Whether the console has just been spared, since this was last asked.
@@ -1682,13 +1637,6 @@ impl Screens {
         self.shared.intro.store(config.tv_intro, Ordering::Relaxed);
         self.shared.intro_from.store(config.tv_intro_from, Ordering::Relaxed);
         self.shared.intro_to.store(config.tv_intro_to, Ordering::Relaxed);
-        // Only what the settings have changed: a remote may be ahead of them, until what it asked for is saved.
-        let shuffling = (config.shuffle_seconds.clamp(SHUFFLE_STEPS[0], SHUFFLE_STEPS[SHUFFLE_STEPS.len() - 1]), config.shuffle_jitter);
-        if self.shuffling != Some(shuffling) && !self.shared.shuffle_changed.load(Ordering::Relaxed) {
-            self.shuffling = Some(shuffling);
-            self.shared.shuffle_seconds.store(shuffling.0, Ordering::Relaxed);
-            self.shared.jitter.store(shuffling.1, Ordering::Relaxed);
-        }
         self.twatch.update(config, active, battery, self.shared.busy.load(Ordering::Relaxed), dark || hidden, pressure);
         let short = pressure.console();
         let evicted = console_evicted(short, self.game.is_some(), self.shared.played.load(Ordering::Relaxed));
@@ -2032,17 +1980,21 @@ mod tests {
 
     const SECOND: u64 = 1000;
 
-    /// The times a set moves, from a moment after `start`, looking every 16 ms for `ms`.
-    fn moves(tv: &mut Tv, start: u64, ms: u64, every: u64, jitter: bool) -> Vec<u64> {
-        let (mut px, mut seen, mut at) = (vec![0; W * H * 4], vec![], start);
+    /// How often `moves` looks: a frame, at 60 a second, near enough.
+    const STEP: u64 = 16;
+
+    /// Each time a set moves, from `start` for `ms`, thinking every `STEP` as a frame does (without the drawing, which a test
+    /// this long can't wait for): when, from where, and to where.
+    fn moves(tv: &mut Tv, start: u64, ms: u64) -> Vec<(u64, u32, u32)> {
+        let (mut seen, mut at) = (vec![], start);
         while at < start + ms {
-            let before = tv.channel;
-            tv.set_clock(at, every, jitter);
-            tv.frame(16, W, H, &mut px, None);
-            if tv.channel != before {
-                seen.push(at);
+            let before = channel(tv);
+            tv.set_clock(at);
+            tv.think();
+            if channel(tv) != before {
+                seen.push((at, before, channel(tv)));
             }
-            at += 16;
+            at += STEP;
         }
         seen
     }
@@ -2052,64 +2004,77 @@ mod tests {
     }
 
     #[test]
-    fn without_jitter_every_set_moves_on_the_same_beat() {
-        let every = 10 * SECOND;
-        let start = 1_000_000;
-        let (mut a, mut b) = (shuffling(5), shuffling(991));
-        let (first, second) = (moves(&mut a, start, 61 * SECOND, every, false), moves(&mut b, start, 61 * SECOND, every, false));
-        assert_eq!(first, second, "together");
-        assert_eq!(first.len(), 6);
-        for (i, at) in first.iter().enumerate() {
-            let beat = start + (i as u64 + 1) * every;
-            assert!((beat..beat + 16).contains(at), "move {i} at {at}, on the beat at {beat}");
-        }
+    fn every_channel_is_worth_what_we_say() {
+        assert_eq!(CHANNELS.map(dwell), [2, 22, 2, 69, 37, 67, 13].map(|s| s * SECOND));
+        assert!(CHANNELS.iter().all(|c| DWELL.iter().any(|(d, _)| d == c)), "none is left to the fallback");
     }
 
     #[test]
-    fn with_jitter_each_set_is_late_by_up_to_a_quarter_of_the_beat() {
-        let every = 8 * SECOND;
-        let start = 800_000;
-        let (mut lates, mut count) = (vec![], 0);
-        for seed in 1..20 {
-            for at in moves(&mut shuffling(seed), start, 40 * SECOND, every, true) {
-                count += 1;
-                lates.push(at % every);
+    fn smart_o_matic_stays_on_each_channel_for_its_dwell_and_up_to_half_as_long_again() {
+        let start = 1_000_000;
+        // How long each stay was, by the channel it was on. Landing, a set makes up its mind on its next frame, and it moves
+        // on the first frame after it's seen enough: a stay can be two looks longer than the most it means to.
+        let mut stays: HashMap<u32, Vec<u64>> = HashMap::new();
+        for seed in 1..40 {
+            let mut tv = shuffling(seed);
+            tv.set_iss(true);
+            tv.set_game(true, true);
+            let mut since = start;
+            for (at, from, _) in moves(&mut tv, start, 10 * 60 * SECOND) {
+                stays.entry(from).or_default().push(at - since);
+                since = at;
             }
         }
-        assert!(count > 50);
-        assert!(lates.iter().all(|late| *late <= every / 4 + 16), "{lates:?}");
-        assert!(lates.iter().any(|late| *late > every / 8), "they use the room");
-        assert!(lates.iter().any(|late| *late < every / 8));
+        for c in CHANNELS {
+            let (worth, seen) = (dwell(c), &stays[&c]);
+            assert!(seen.iter().all(|s| (worth..=worth + worth / 2 + 2 * STEP).contains(s)), "{c}: {seen:?}");
+            assert!(seen.iter().any(|s| *s < worth + worth / 4) && seen.iter().any(|s| *s > worth + worth / 4), "{c} uses the room: {seen:?}");
+        }
+        assert!(stays[&2].iter().all(|s| *s <= 3 * SECOND + 2 * STEP), "the test card gets a glance");
     }
 
     #[test]
-    fn a_new_beat_or_a_set_coming_on_does_not_move_it_there_and_then() {
-        let every = 10 * SECOND;
-        let mut tv = shuffling(5);
-        assert_eq!(moves(&mut tv, 1_005_000, 4 * SECOND, every, false), [] as [u64; 0]);
-        assert_eq!(moves(&mut tv, 1_009_000, 500, 2 * every, false), [] as [u64; 0], "a longer beat starts from the next one");
-        tv.press(Button::TvPower);
-        moves(&mut tv, 1_009_500, 30 * SECOND, every, false);
-        tv.press(Button::TvPower);
-        assert_eq!(moves(&mut tv, 1_041_000, 4 * SECOND, every, false), [] as [u64; 0], "off for beats, it's not late for them");
-        tv.press(Button::Shuffle);
-        moves(&mut tv, 1_045_000, 30 * SECOND, every, false);
-        tv.press(Button::Shuffle);
-        assert_eq!(moves(&mut tv, 1_081_000, 4 * SECOND, every, false), [] as [u64; 0], "and the same goes for holding");
+    fn smart_o_matic_keeps_off_number_one_and_the_console_until_they_are_switched_on() {
+        for seed in 1..20 {
+            let landed: Vec<u32> = moves(&mut shuffling(seed), 1_000_000, 5 * 60 * SECOND).into_iter().map(|(.., to)| to).collect();
+            assert!(landed.len() > 5 && !landed.contains(&ISS) && !landed.contains(&GAME), "{landed:?}");
+        }
     }
 
     #[test]
-    fn the_remote_steps_through_the_beats() {
-        assert_eq!(shuffle_step(30, true), 45);
-        assert_eq!(shuffle_step(30, false), 20);
-        assert_eq!(shuffle_step(37, true), 45, "from between two steps");
-        assert_eq!(shuffle_step(37, false), 30);
-        assert_eq!(shuffle_step(5, false), 5);
-        assert_eq!(shuffle_step(3600, true), 3600);
-        assert_eq!(shuffle_words(30), "30 S");
-        assert_eq!(shuffle_words(90), "1:30");
-        assert_eq!(shuffle_words(300), "5 MIN");
-        assert_eq!(shuffle_words(3600), "1 HR");
+    fn a_held_set_stays_and_one_back_on_or_back_in_smart_o_matic_starts_its_stay_afresh() {
+        // On the PimpCast, 69 seconds at least.
+        let mut tv = Tv::new(5, Kept { channel: 5, shuffle: true, on: true }, false);
+        assert_eq!(moves(&mut tv, 1_000_000, 60 * SECOND), []);
+        tv.press(Button::TvPower);
+        assert_eq!(moves(&mut tv, 1_060_000, 10 * 60 * SECOND), [], "off, it's off");
+        tv.press(Button::TvPower);
+        assert_eq!(moves(&mut tv, 1_660_000, 60 * SECOND), [], "off for a while, it isn't late for anything");
+        tv.press(Button::Shuffle);
+        assert!(!tv.shuffle);
+        assert_eq!(moves(&mut tv, 1_720_000, 10 * 60 * SECOND), [], "held, it stays");
+        tv.press(Button::Shuffle);
+        let next = moves(&mut tv, 2_320_000, 2 * 60 * SECOND);
+        assert!(next.first().is_some_and(|(at, from, _)| *from == 5 && (2_320_000 + 69 * SECOND..=2_320_000 + 104 * SECOND).contains(at)), "{next:?}");
+        // Changing the channel itself, it gives the new one its due.
+        let mut tv = Tv::new(5, Kept { channel: 5, shuffle: true, on: true }, false);
+        assert_eq!(moves(&mut tv, 1_000_000, 60 * SECOND), []);
+        tv.press(Button::ChannelDown);
+        let next = moves(&mut tv, 1_060_000, 60 * SECOND);
+        assert!(next.first().is_some_and(|(at, from, _)| *from == 4 && (1_062_000..=1_063_000 + 2 * STEP).contains(at)), "{next:?}");
+    }
+
+    #[test]
+    fn what_smart_o_matic_says_fits_and_every_letter_has_a_shape() {
+        for word in [SMART_ON, SMART_OFF] {
+            assert!(text_width(word, 1) + 2 <= W, "{word}");
+            assert!(word.chars().all(|c| glyph(c) != [0; 5]), "{word}");
+        }
+        let mut tv = on(2, false);
+        tv.press(Button::Shuffle);
+        assert_eq!((tv.shuffle, tv.word), (true, Some(SMART_ON)));
+        tv.press(Button::Shuffle);
+        assert_eq!((tv.shuffle, tv.word), (false, Some(SMART_OFF)));
     }
 
     #[test]

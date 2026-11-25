@@ -66,11 +66,6 @@ language = "auto"
 # tv_intro_from = 1295
 # tv_intro_to   = 304
 
-# How long a shuffling TV stays on a channel, for all of them: 5 to 3600 seconds. Each is late by its own random amount, up to a
-# quarter of that, unless shuffle_jitter is off, when they all change together.
-# shuffle_seconds = 30
-# shuffle_jitter  = false
-
 # A notification when Explorer has at least 10 old copies of our DLL and 300 MB of memory. Explorer only restarts if you ask.
 # notify_explorer = false
 

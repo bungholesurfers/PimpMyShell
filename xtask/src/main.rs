@@ -652,7 +652,8 @@ fn pgo_train(seconds: u64) -> Result {
         pause(4000);
         poke(&["close"]);
     }
-    // 95 s: the second set shuffles, every 5 s; the first goes up the channels, and back to the console.
+    // 95 s: the second set goes Smart-o-Matic, moving on as each channel's seen enough; the first goes up the channels, and back
+    // to the console.
     until(95);
     println!("the TVs' remotes");
     poke(&["press", "TV 2", "shuffle"]);

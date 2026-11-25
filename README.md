@@ -84,10 +84,10 @@ it needs the real thing to be there.
 ## A TV in your taskbar
 
 The last thing on the strip is a `screen`: a little TV, on by default, in the spirit of WindowMaker's dockapps. Point at it for
-its remote: channel up and down, shuffle, and power. Shuffling TVs change channel every 30 seconds, or however often you set on any
-remote or in Settings, which is for all of them. With jitter on, each is late by its own random amount, up to a quarter of that;
-with it off, they all change together. Add as many sets as you like in Settings > TV, and move them along the taskbar on
-Settings > Widgets.
+its remote: channel up and down, Smart-o-Matic™, and power. Smart-o-Matic™ Channel Intelligence knows when you've seen enough:
+a TV left to itself gives each channel as long as it deserves (a glance at the test card, a good long look at the PimpCast), and
+a random while more, so no two sets keep step. There's nothing to set, which is the point. Add as many sets as you like in
+Settings > TV, and move them along the taskbar on Settings > Widgets.
 
 On starting, each set flips up through its channels, from Captain Midnight's 1295 round to channel 304, and stays there. Settings > TV
 changes where it starts and stops, or turns that off.
@@ -104,7 +104,7 @@ changes where it starts and stops, or turns that off.
 
 Give the console a game on Settings > PIMPBOX and it's on channel 304. (It was on 6 until 0.1.8; a TV left there, and Settings
 > TV's run through the channels, are moved for you.) It comes on with a boot animation of its own, and then
-the demos play in the taskbar. Click the picture to stop shuffling, then again to pop its display out into a window and play: W,
+the demos play in the taskbar. Click the picture to switch Smart-o-Matic off, then again to pop its display out into a window and play: W,
 A, S and D or the arrows to move, the mouse to turn and shoot, E or space to open doors. The window has the keys and the mouse
 only while there's a game to play, and Ctrl+Alt+G lets go of them. It stays when a game ends (the console comes back on by
 itself, with a shorter animation, and plays it again) and when the console's switched off, and it has the TV's remote and the

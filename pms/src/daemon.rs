@@ -660,9 +660,6 @@ impl Daemon {
         for name in &asked.nuked {
             crate::tv::nuke_tv(&mut config, name);
         }
-        if let Some((seconds, jitter)) = asked.shuffling {
-            (config.shuffle_seconds, config.shuffle_jitter) = (seconds, jitter);
-        }
         if let Some(video) = asked.video {
             config.console_video = video.into();
         }

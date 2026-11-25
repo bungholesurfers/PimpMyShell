@@ -1893,14 +1893,10 @@ impl Settings {
             surf.push(row("tv_intro_to", to != usual_to, Some(act(cx, move |s| s.m.config.tv_intro_to = usual_to)), choice(cx, &to.to_string(), &copy::TV_CHANNELS, |s, v| s.m.config.tv_intro_to = v.parse().unwrap_or(pms::tv::INTRO_TO))));
         }
 
-        let (every, jitter) = (self.m.config.shuffle_seconds, self.m.config.shuffle_jitter);
-        let (usual_every, usual_jitter) = (self.m.baseline.shuffle_seconds, self.m.baseline.shuffle_jitter);
-        let shuffling = vec![
-            row("shuffle_seconds", every != usual_every, Some(act(cx, move |s| s.m.config.shuffle_seconds = usual_every)), number(cx, f64::from(every), 5.0, 3600.0, "s", |s, v| s.m.config.shuffle_seconds = v as u32)),
-            row("shuffle_jitter", jitter != usual_jitter, Some(act(cx, move |s| s.m.config.shuffle_jitter = usual_jitter)), toggle(cx, jitter, |s, v| s.m.config.shuffle_jitter = v)),
-        ];
+        // Smart-o-Matic: nothing to set, only what it does.
+        let smart = vec![settings_card(None, s::TV_SMART_O_MATIC_TITLE.t(), s::TV_SMART_O_MATIC_HELP.t(), None, Border::new())];
         let note = |text: &str| TextBlock::new().text(text.to_string()).text_wrapping(TextWrapping::Wrap).font_size(12.0).opacity(0.7);
-        StackPanel::new().spacing(4.0).children((heading(copy::TV), group(s::TV_YOUR_TVS.t(), surf), group(s::TV_SHUFFLING.t(), shuffling), group(copy::TV_NUMBER_ONE.t(), self.number_one_rows(cx)), note(copy::TV_HELP.t()), note(copy::ORDER_HINT.t())))
+        StackPanel::new().spacing(4.0).children((heading(copy::TV), group(s::TV_YOUR_TVS.t(), surf), group(s::TV_SMART_O_MATIC.t(), smart), group(copy::TV_NUMBER_ONE.t(), self.number_one_rows(cx)), note(copy::TV_HELP.t()), note(copy::ORDER_HINT.t())))
     }
 
     /// Channel 37: whether it goes online, its bumps, and a notification when the station flushes. On the TV page, and on a page
