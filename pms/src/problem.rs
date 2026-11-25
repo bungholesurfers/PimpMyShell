@@ -226,13 +226,13 @@ mod tests {
 
     #[test]
     fn a_value_out_of_range_or_not_a_color_is_said_plainly() {
-        let text = "config_version = 2\n\nshuffle_seconds = 1\n\n[hotmic]\ncolor = \"red\"\n";
-        let p = Problem::read(text, "out of range: `1`, expected 5 to 3600\nin `shuffle_seconds`");
-        assert_eq!((p.line, p.what.as_str()), (Some(3), "`1` is out of range: it goes from 5 to 3600."));
+        let text = "config_version = 2\n\n[twatch]\nvolume = 101\n\n[hotmic]\ncolor = \"red\"\n";
+        let p = Problem::read(text, "out of range: `101`, expected 0 to 100\nin `twatch.volume`");
+        assert_eq!((p.line, p.what.as_str()), (Some(4), "`101` is out of range: it goes from 0 to 100."));
         let p = Problem::read(text, "bad color `red`, expected #RRGGBB or #AARRGGBB\nin `hotmic.color`");
-        assert_eq!(p.line, Some(6));
+        assert_eq!(p.line, Some(7));
         assert!(p.what.starts_with("`red` isn't a color"), "{}", p.what);
-        let p = Problem::read("shuffle_seconds = -3\n", "invalid value: integer `-3`, expected u32\nin `shuffle_seconds`");
+        let p = Problem::read("tv_intro_from = -3\n", "invalid value: integer `-3`, expected u32\nin `tv_intro_from`");
         assert_eq!(p.what, "This should be a number, not -3.");
     }
 

@@ -5,8 +5,6 @@ config_version = 2
 update_check = false
 console_autostart = true
 tv_intro = true
-shuffle_seconds = 5
-shuffle_jitter = true
 
 # The helpers out of their sandboxes, for the training alone: a sandboxed one can't write what it recorded into
 # target\pgo-profiles, so POOM, pms-fetch and Twatch TV's player would go untrained. (People have them sandboxed.)

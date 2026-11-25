@@ -38,8 +38,6 @@ pub fn setting(id: &str) -> (&str, &str) {
         "notify_explorer" => (s::NOTIFY_EXPLORER.t(), s::NOTIFY_EXPLORER_HELP.t()),
 
         // TV and Twatch TV
-        "shuffle_seconds" => (s::SHUFFLE_SECONDS.t(), s::SHUFFLE_SECONDS_HELP.t()),
-        "shuffle_jitter" => (s::SHUFFLE_JITTER.t(), s::SHUFFLE_JITTER_HELP.t()),
         "console_video" => (s::CONSOLE_VIDEO.t(), s::CONSOLE_VIDEO_HELP.t()),
         "console_autostart" => (s::CONSOLE_AUTOSTART.t(), s::CONSOLE_AUTOSTART_HELP.t()),
         "console_demos" => (s::CONSOLE_DEMOS.t(), s::CONSOLE_DEMOS_HELP.t()),
