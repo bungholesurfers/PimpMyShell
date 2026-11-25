@@ -344,6 +344,22 @@ impl<W: Send, P: Paint<W>> Bump for Show<W, P> {
         }
         Some(true)
     }
+
+    /// The beat's next frame, or the next beat, or the end, whichever's first: a still beat holds for as long as it's up.
+    fn due(&self) -> i64 {
+        let ms = self.ms;
+        let mut due = self.end - ms;
+        if let Some(next) = self.beats.iter().map(|b| b.at).filter(|at| *at > ms).min() {
+            due = due.min(next - ms);
+        }
+        if let Some((i, f)) = self.at(ms) {
+            let b = &self.beats[i];
+            if f + 1 < b.frames {
+                due = due.min(b.at + super::up((f.max(0) + 1) as u64 * 1000, b.fps.max(1) as u64) as i64 - ms);
+            }
+        }
+        due.max(0)
+    }
 }
 
 // --- Letters -----------------------------------------------------------------------------------------------------------------------

@@ -3,7 +3,8 @@
 //! down with it, and so that a licence of its own stays its own.
 //!
 //! Three slots: frame `n` lies in slot `n % 3`. The writer fills the next slot and only then moves `seq` on, so a reader
-//! always finds a finished frame, and neither ever waits for the other. An event says there's a new frame. No system call
+//! always finds a finished frame, and neither ever waits for the other. An event says there's a new frame, and another, the other
+//! way, that the reader's clicked or pressed something, so that a writer with nothing to draw can rest until then. No system call
 //! is needed to read one, and at taskbar size a frame is a few KB. The reader says what size it wants in the header; the
 //! writer draws that size, so nothing is scaled on Explorer's UI thread.
 //!
@@ -17,7 +18,7 @@ use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
 use windows::Win32::System::Memory::{CreateFileMappingW, FILE_MAP_ALL_ACCESS, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile, OpenFileMappingW, PAGE_READWRITE, UnmapViewOfFile};
-use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForSingleObject};
+use windows::Win32::System::Threading::{CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateEventW, CreateWaitableTimerExW, INFINITE, SetEvent, SetWaitableTimer, TIMER_ALL_ACCESS, WaitForMultipleObjects, WaitForSingleObject};
 use windows_core::{HSTRING, PCWSTR};
 
 /// The biggest frame, either way: a taskbar at 350% is about 170 pixels tall.
@@ -217,11 +218,24 @@ pub fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
+/// When the next frame is, at `fps` frames a second, on the clock every process keeps (`now_ms`): the first tick after `now`
+/// that's at least `wait` ms on. Tick k is at k / `fps` seconds since 1970, whole milliseconds rounded up, so every set at the
+/// same rate draws on the same ticks, whenever it started. Their frames reach Explorer together, and its taskbar takes them in one
+/// frame of XAML rather than one each, which a set sleeping a frame's length from wherever it woke never lined up for.
+pub fn tick(now: u64, fps: u32, wait: u64) -> u64 {
+    let fps = u64::from(fps.max(1));
+    let k = ((now + wait) * fps).div_ceil(1000).max(now * fps / 1000 + 1);
+    (k * 1000).div_ceil(fps)
+}
+
 /// One screen, seen from either side.
 pub struct Screen {
     mapping: HANDLE,
     view: *mut u8,
     event: HANDLE,
+    /// The other way: the reader's said something the writer should hear now (`poke`), a click, a press, a channel asked for or a
+    /// new size, so that a writer with nothing to draw can rest until then (`rest`). Only a screen with a name has one.
+    poke: HANDLE,
 }
 
 // The memory is shared by design: every field of the header is atomic, and a slot is only written while it isn't the newest.
@@ -230,6 +244,24 @@ unsafe impl Sync for Screen {}
 
 fn names(name: &str) -> (HSTRING, HSTRING) {
     (HSTRING::from(format!("Local\\PimpMyShell.Screen.{name}")), HSTRING::from(format!("Local\\PimpMyShell.Screen.{name}.Frame")))
+}
+
+fn poke_name(name: &str) -> HSTRING {
+    HSTRING::from(format!("Local\\PimpMyShell.Screen.{name}.Poke"))
+}
+
+/// A timer of this thread's for `Screen::rest`, to the millisecond: a wait's own timeout goes by the system's tick, 15.6 ms unless
+/// something's asked for finer, which would make a set resting a frame wake a frame late.
+struct Alarm(HANDLE);
+
+impl Drop for Alarm {
+    fn drop(&mut self) {
+        let _ = unsafe { CloseHandle(self.0) };
+    }
+}
+
+thread_local! {
+    static ALARM: Option<Alarm> = unsafe { CreateWaitableTimerExW(None, PCWSTR::null(), CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS.0) }.ok().map(Alarm);
 }
 
 impl Screen {
@@ -271,7 +303,7 @@ impl Screen {
                 return Err(format!("a screen: {e}"));
             }
         };
-        let screen = Screen { mapping, view: view.Value as *mut u8, event };
+        let screen = Screen { mapping, view: view.Value as *mut u8, event, poke: HANDLE::default() };
         screen.header().magic.store(MAGIC, Ordering::Release);
         Ok(screen)
     }
@@ -288,7 +320,7 @@ impl Screen {
         if view.Value.is_null() {
             return Err("the screen it was handed: couldn't map it".into());
         }
-        let screen = Screen { mapping, view: view.Value as *mut u8, event: HANDLE(event as *mut _) };
+        let screen = Screen { mapping, view: view.Value as *mut u8, event: HANDLE(event as *mut _), poke: HANDLE::default() };
         if screen.header().magic.load(Ordering::Acquire) != MAGIC {
             return Err("what it was handed isn't a screen".into());
         }
@@ -311,7 +343,9 @@ impl Screen {
                 return Err(format!("{name}: {e}"));
             }
         };
-        Ok(Screen { mapping, view: view.Value as *mut u8, event })
+        // Without it the writer only hears of a press when it next looks, which it does every quarter of a second anyway.
+        let poke = unsafe { CreateEventW(None, false, false, &poke_name(name)) }.unwrap_or_default();
+        Ok(Screen { mapping, view: view.Value as *mut u8, event, poke })
     }
 
     fn header(&self) -> &Header {
@@ -325,8 +359,11 @@ impl Screen {
     /// Asks for frames of `width` by `height` pixels.
     pub fn want(&self, width: u32, height: u32) {
         let h = self.header();
-        h.wanted[0].store(width.min(MAX_SIDE), Ordering::Relaxed);
-        h.wanted[1].store(height.min(MAX_SIDE), Ordering::Relaxed);
+        let (width, height) = (width.min(MAX_SIDE), height.min(MAX_SIDE));
+        let was = (h.wanted[0].swap(width, Ordering::Relaxed), h.wanted[1].swap(height, Ordering::Relaxed));
+        if was != (width, height) {
+            self.poke();
+        }
     }
 
     /// The size of frame that's wanted, if one has been asked for.
@@ -437,6 +474,7 @@ impl Screen {
     pub fn click(&self) -> u32 {
         let h = self.header();
         h.clicks.fetch_add(1, Ordering::Relaxed);
+        self.poke();
         h.writer.load(Ordering::Relaxed)
     }
 
@@ -448,6 +486,7 @@ impl Screen {
     /// Asks for a channel.
     pub fn tune(&self, channel: u32) {
         self.header().wanted_channel.store(channel, Ordering::Relaxed);
+        self.poke();
     }
 
     /// The channel asked for, if one has been since the last time this was called.
@@ -458,6 +497,7 @@ impl Screen {
     /// Says `button` was pressed.
     pub fn press(&self, button: Button) {
         self.header().presses[button as usize].fetch_add(1, Ordering::Relaxed);
+        self.poke();
     }
 
     /// How many times `button` has been pressed.
@@ -519,6 +559,28 @@ impl Screen {
     pub fn wait(&self, ms: u32) -> bool {
         unsafe { WaitForSingleObject(self.event, ms) == WAIT_OBJECT_0 }
     }
+
+    /// For the reader: the writer should look now. A click, a press, a channel or a new size do this by themselves.
+    pub fn poke(&self) {
+        if !self.poke.is_invalid() {
+            let _ = unsafe { SetEvent(self.poke) };
+        }
+    }
+
+    /// For the writer: rests for `ms`, to the millisecond, or until the reader pokes it. Whether it was poked.
+    pub fn rest(&self, ms: u64) -> bool {
+        if self.poke.is_invalid() {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+            return false;
+        }
+        // In hundreds of nanoseconds, and less than none: from now, rather than a time of day.
+        let due = -(ms.min(1 << 40) as i64 * 10_000);
+        let woke = ALARM.with(|alarm| match alarm {
+            Some(alarm) if unsafe { SetWaitableTimer(alarm.0, &due, 0, None, None, false) }.is_ok() => unsafe { WaitForMultipleObjects(&[self.poke, alarm.0], false, INFINITE) },
+            _ => unsafe { WaitForSingleObject(self.poke, ms.min(1 << 31) as u32) },
+        });
+        woke == WAIT_OBJECT_0
+    }
 }
 
 /// Whether the writer may have begun drawing over frame `n`'s slot, now that the newest frame is `now`: it does that for
@@ -532,6 +594,9 @@ impl Drop for Screen {
         let _ = unsafe { UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS { Value: self.view as *mut _ }) };
         let _ = unsafe { CloseHandle(self.mapping) };
         let _ = unsafe { CloseHandle(self.event) };
+        if !self.poke.is_invalid() {
+            let _ = unsafe { CloseHandle(self.poke) };
+        }
     }
 }
 
@@ -642,6 +707,31 @@ mod tests {
     }
 
     #[test]
+    fn a_writer_rests_until_its_time_or_until_the_reader_pokes_it() {
+        let name = unique("poke");
+        let writer = Screen::create(&name).unwrap();
+        let reader = Screen::open(&name).unwrap();
+        let began = std::time::Instant::now();
+        assert!(!writer.rest(30), "nobody poked it");
+        let rested = began.elapsed().as_millis();
+        assert!((29..200).contains(&rested), "to the millisecond, give or take a busy machine: {rested} ms");
+        // Whatever the reader does that the writer should hear of at once.
+        type Poke = Box<dyn Fn(&Screen)>;
+        let pokes: [Poke; 4] = [Box::new(|r| r.press(Button::ChannelUp)), Box::new(|r| r.tune(3)), Box::new(|r| _ = r.click()), Box::new(|r| r.want(7, 5))];
+        for poke in pokes {
+            poke(&reader);
+            let began = std::time::Instant::now();
+            assert!(writer.rest(10_000), "poked");
+            assert!(began.elapsed().as_millis() < 1000);
+        }
+        // The same size again isn't news.
+        reader.want(7, 5);
+        assert!(!writer.rest(1));
+        // A screen with no name has nobody to poke it: it only rests.
+        assert!(!Screen::unnamed().unwrap().rest(1));
+    }
+
+    #[test]
     fn a_click_reaches_the_writer() {
         let name = unique("click");
         let writer = Screen::create(&name).unwrap();
@@ -672,6 +762,33 @@ mod tests {
         writer.publish(1, 1, &[0; 4]);
         let mut out = [0u8; 16];
         assert_eq!(writer.latest(0, 2, 2, &mut out), None, "a frame of another size is skipped");
+    }
+
+    #[test]
+    fn sets_that_started_apart_draw_on_the_same_ticks() {
+        // At 60 a second, a tick every 16.7 ms, on whole milliseconds rounded up.
+        assert_eq!(tick(0, 60, 0), 17);
+        assert_eq!(tick(16, 60, 0), 17);
+        assert_eq!(tick(17, 60, 0), 34, "never the tick it's on");
+        assert_eq!(tick(1000, 60, 0), 1017);
+        // Two sets a few ms apart wake together.
+        let (mut a, mut b) = (1_764_000_000_003, 1_764_000_000_011);
+        for _ in 0..100 {
+            (a, b) = (tick(a, 60, 0), tick(b, 60, 0));
+            if a == b {
+                break;
+            }
+        }
+        assert_eq!(a, b, "after one frame, whatever they were doing");
+        assert!((0..2000).all(|now| tick(now, 60, 0) > now && tick(now, 60, 0) - now <= 17));
+        // Asked to wait, it's the first tick that far on.
+        assert_eq!(tick(0, 60, 100), 100);
+        assert_eq!(tick(5, 60, 100), 117);
+        // A set slowed to 30 or 10 a second still draws on ticks of 60's, every other one, or every sixth.
+        assert!((1..2000).all(|now| [30, 10].iter().all(|fps| {
+            let t = tick(now, *fps, 0);
+            tick(t - 1, 60, 0) == t
+        })));
     }
 
     #[test]

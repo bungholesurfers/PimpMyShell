@@ -1,16 +1,19 @@
 //! `screen` meters' pictures: live ones, drawn by another process and handed over in shared memory (pms-screen). For each, a
 //! thread of ours waits for frames and asks the UI thread to take the newest, once at a time, so a busy taskbar skips frames
-//! rather than queueing them. All the UI thread does is copy a few KB into a bitmap the size of the cell's pixels.
+//! rather than queueing them; and one job takes them for every screen that has one, so that sets drawing on the same tick cost
+//! one frame of XAML between them. All the UI thread does is copy a few KB into a bitmap the size of the cell's pixels.
 //!
 //! Live video can come another way, under that picture: a Twatch TV's player presents each frame to a DirectComposition
 //! surface of its own, straight from its GPU, and the screen offers it here (`offer_surface`). Shown on a sprite, its frames
 //! reach the screen with nothing done here for any of them: no copy, and no frame of XAML's for the whole taskbar, which each
 //! new bitmap costs (with 7 sets playing on a 240 Hz display, ~300 M cycles a second of this thread). The picture over it is
-//! then see-through but for what goes over the video, and changes only when that does.
+//! then see-through but for what goes over the video, and changes only when that does. The daemon's own sets (the crab, static,
+//! Number One, the console's channel...) present their whole picture the same way (the daemon's straight.rs), and the picture
+//! over it is see-through, full stop.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -32,7 +35,7 @@ struct Feed {
     stop: AtomicBool,
     /// The picture's size in pixels, for the thread to ask for.
     size: [AtomicU32; 2],
-    /// The UI thread has been asked for a frame and hasn't taken it yet.
+    /// It has a frame for the UI thread, which hasn't taken it yet (`paint_asked`).
     asked: AtomicBool,
     open: Mutex<Option<Arc<Screen>>>,
 }
@@ -54,7 +57,13 @@ thread_local! {
     static TARGETS: RefCell<HashMap<String, Target>> = RefCell::new(HashMap::new());
     /// Each screen's live video, straight from its player (`take_surface`): kept apart from its target, which a rebuilt strip
     /// makes again.
-    static SURFACES: RefCell<HashMap<String, CompositionSurfaceBrush>> = RefCell::new(HashMap::new());
+    static SURFACES: RefCell<HashMap<String, Surface>> = RefCell::new(HashMap::new());
+}
+
+/// What a screen shows straight from the GPU: its brush, and whether it's a player's video (`SURFACES_FROM`).
+struct Surface {
+    brush: CompositionSurfaceBrush,
+    video: bool,
 }
 
 fn w(e: windows_core::Error) -> String {
@@ -110,16 +119,17 @@ fn take_surface(source: &str, screen: &Screen, n: u64, from: u32, handle: u64) {
     }
     // A screen with nowhere to show it is one whose strip is going: the next one's thread looks again.
     let Some(host) = TARGETS.with_borrow(|t| t.get(source).map(|t| t.host.clone())) else { return };
-    let shown = surface_of(&host, from, handle).and_then(|surface| {
+    let shown = surface_of(&host, from, handle).and_then(|(surface, video)| {
         let compositor = crate::meters::compositor(&host)?;
         let brush = compositor.CreateSurfaceBrushWithSurface(&surface).map_err(w)?;
         brush.SetStretch(CompositionStretch::Fill).map_err(w)?;
-        SURFACES.with_borrow_mut(|s| s.insert(source.to_string(), brush));
-        hang(source)
+        SURFACES.with_borrow_mut(|s| s.insert(source.to_string(), Surface { brush, video }));
+        hang(source).map(|()| video)
     });
     screen.surface_taken(n, shown.is_ok());
     match shown {
-        Ok(()) => crate::log(format!("screen `{source}`: its video straight from its player")),
+        Ok(true) => crate::log(format!("screen `{source}`: its video straight from its player")),
+        Ok(false) => crate::log(format!("screen `{source}`: its picture straight from the daemon")),
         Err(e) => {
             let_go(source);
             crate::log(format!("screen `{source}`: its player's video couldn't be shown straight: {e}"));
@@ -127,9 +137,14 @@ fn take_surface(source: &str, screen: &Screen, n: u64, from: u32, handle: u64) {
     }
 }
 
-/// The surface `handle` of process `from`, as a composition surface here: only ever a player's (pms-twatch.exe), and only
-/// ever a DirectComposition surface.
-fn surface_of(host: &Border, from: u32, handle: u64) -> R<ICompositionSurface> {
+/// The programs whose surfaces a screen may show (`take_surface`), and whether what's on it is video, a player's (backed in black,
+/// as one that's gone leaves its surface empty), or not, the daemon's own sets, whose whole picture it is, see-through where it is.
+/// `pms.exe` is the daemon too, run as `pms daemon`.
+const SURFACES_FROM: [(&str, bool); 3] = [("pms-twatch.exe", true), ("pmsd.exe", false), ("pms.exe", false)];
+
+/// The surface `handle` of process `from`, as a composition surface here, and whether it's video: only ever one of
+/// `SURFACES_FROM`'s, and only ever a DirectComposition surface.
+fn surface_of(host: &Border, from: u32, handle: u64) -> R<(ICompositionSurface, bool)> {
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut core::ffi::c_void;
@@ -146,10 +161,10 @@ fn surface_of(host: &Border, from: u32, handle: u64) -> R<ICompositionSurface> {
             return Err(format!("its player (pid {from}) couldn't be opened: {}", std::io::Error::last_os_error()));
         }
         let program = image_name(process);
-        if !program.as_deref().is_some_and(|p| p.eq_ignore_ascii_case("pms-twatch.exe")) {
+        let Some(video) = program.as_deref().and_then(|p| SURFACES_FROM.iter().find(|(name, _)| p.eq_ignore_ascii_case(name))).map(|(_, video)| *video) else {
             CloseHandle(process);
-            return Err(format!("pid {from} isn't a player but {}", program.unwrap_or_else(|| "who knows what".into())));
-        }
+            return Err(format!("pid {from} isn't a player or the daemon but {}", program.unwrap_or_else(|| "who knows what".into())));
+        };
         let mut mine = std::ptr::null_mut();
         let copied = DuplicateHandle(process, handle as *mut _, GetCurrentProcess(), &mut mine, 0, 0, SAME_ACCESS);
         CloseHandle(process);
@@ -158,12 +173,12 @@ fn surface_of(host: &Border, from: u32, handle: u64) -> R<ICompositionSurface> {
         }
         let kind = kind_of(mine);
         let surface = if kind == SURFACE_KIND {
-            crate::meters::compositor(host)?.cast::<ICompositorInterop>().map_err(w)?.CreateCompositionSurfaceForHandle(HANDLE(mine)).map_err(w)
+            crate::meters::compositor(host).and_then(|c| c.cast::<ICompositorInterop>().map_err(w)?.CreateCompositionSurfaceForHandle(HANDLE(mine)).map_err(w))
         } else {
             Err(format!("its handle isn't a surface but a {kind}"))
         };
         CloseHandle(mine);
-        surface
+        surface.map(|s| (s, video))
     }
 }
 
@@ -208,7 +223,7 @@ unsafe fn image_name(process: *mut core::ffi::c_void) -> Option<String> {
 
 /// Hangs `source`'s live video, if it has some, under its picture: on the sprite already there, or one from the pool.
 fn hang(source: &str) -> R<()> {
-    let Some(brush) = SURFACES.with_borrow(|s| s.get(source).cloned()) else { return Ok(()) };
+    let Some((brush, video)) = SURFACES.with_borrow(|s| s.get(source).map(|s| (s.brush.clone(), s.video))) else { return Ok(()) };
     TARGETS.with_borrow_mut(|t| {
         let Some(t) = t.get_mut(source) else { return Ok(()) };
         let sprite = match &t.video {
@@ -222,9 +237,10 @@ fn hang(source: &str) -> R<()> {
         };
         sprite.SetSize(Vector2 { X: t.dips.0 as f32, Y: t.dips.1 as f32 }).map_err(w)?;
         sprite.SetBrush(&brush).map_err(w)?;
-        // Black under it, while it's there: a player that's gone leaves its surface empty, and what's over it is see-through,
-        // until the set says otherwise a moment later. Better a black screen than a hole in the taskbar meanwhile.
-        backed(&t.host, true)
+        // Black under a player's video, while it's there: a player that's gone leaves its surface empty, and what's over it is
+        // see-through, until the set says otherwise a moment later. Better a black screen than a hole in the taskbar meanwhile.
+        // The daemon's surface is the set's whole picture, holes and all (one put away is a button on nothing).
+        backed(&t.host, video)
     })
 }
 
@@ -407,9 +423,8 @@ fn pump(f: &Arc<Feed>) {
                 let settled = beside.as_ref().is_some_and(|b| b.0.is_some()) || now.0.is_none();
                 beside = Some(if settled { now } else { (now.0, u32::MAX, String::new()) });
             }
-            if fresh && !f.asked.swap(true, Ordering::AcqRel) {
-                let feed = f.clone();
-                crate::meters::on_ui(move || paint(&feed));
+            if fresh {
+                ask_paint(f);
             }
         }
     }
@@ -419,6 +434,32 @@ fn pump(f: &Arc<Feed>) {
     }
     if let Ok(mut open) = f.open.lock() {
         *open = None;
+    }
+}
+
+/// A job's been asked of the UI thread to paint every feed that has something new (`Feed::asked`), and it hasn't begun yet; and
+/// when it was asked, in case it's never run. One job for all of them: sets that move together (pms_screen::tick) then cost the
+/// taskbar one frame of XAML between them, not a frame each.
+static PAINTING: AtomicBool = AtomicBool::new(false);
+static PAINT_ASKED: AtomicU64 = AtomicU64::new(0);
+
+fn ask_paint(f: &Feed) {
+    f.asked.store(true, Ordering::Release);
+    let now = pms_screen::now_ms();
+    // A job the dispatcher never ran (it was going away) mustn't hold every picture still for good.
+    if !PAINTING.swap(true, Ordering::AcqRel) || now.saturating_sub(PAINT_ASKED.load(Ordering::Relaxed)) > 1000 {
+        PAINT_ASKED.store(now, Ordering::Relaxed);
+        crate::meters::on_ui(paint_asked);
+    }
+}
+
+/// Paints every feed that's asked. On the UI thread.
+fn paint_asked() {
+    // Cleared first: a frame that comes while these are painted asks for a job of its own, rather than being missed.
+    PAINTING.store(false, Ordering::Release);
+    let feeds: Vec<Arc<Feed>> = FEEDS.lock().map(|f| f.clone()).unwrap_or_default();
+    for f in feeds.iter().filter(|f| f.asked.load(Ordering::Acquire)) {
+        paint(f);
     }
 }
 

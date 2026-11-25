@@ -641,6 +641,8 @@ pub struct PimpCast {
     alone: Option<Crashes>,
     clock: i64,
     drawn: i64,
+    /// Whether it's on the forecast, which only moves every `STEP`; the rest moves all the time.
+    forecast: bool,
     /// What the crash last drew, and at what size.
     crashed: Option<(u64, usize, usize)>,
     shape: Vec<Option<[u8; 3]>>,
@@ -649,7 +651,13 @@ pub struct PimpCast {
 
 impl PimpCast {
     pub fn new() -> PimpCast {
-        PimpCast { on: 0, begun: 0, crash: None, alone: None, clock: 0, drawn: -STEP, crashed: None, shape: logo(), small: vec![255; W * H * 4] }
+        PimpCast { on: 0, begun: 0, crash: None, alone: None, clock: 0, drawn: -STEP, forecast: false, crashed: None, shape: logo(), small: vec![255; W * H * 4] }
+    }
+
+    /// How long until its next frame, in ms (0: the very next): the forecast's next step, and nothing sooner, as a crash isn't
+    /// due between them.
+    pub fn due(&self) -> i64 {
+        if self.forecast { (STEP - (self.on - self.drawn)).max(0) } else { 0 }
     }
 
     /// Tuned in: it boots again. When the box crashes next isn't this set's to say.
@@ -691,6 +699,7 @@ impl PimpCast {
         self.on += dt;
         self.clock += dt;
         let now = self.now();
+        self.forecast = matches!(now, Phase::Forecast(_));
         if let Phase::Boot(_) | Phase::Forecast(_) = now {
             self.crashed = None;
         } else {

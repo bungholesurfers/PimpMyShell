@@ -443,6 +443,23 @@ pub fn scene(now: &Now, tour: Option<Tank>, ripple: Option<(f32, f32)>, turn: f3
 /// it's over (None), and the tank's back. A frame that has nothing new costs nothing: send as few as what's moving needs.
 pub(crate) trait Bump: Send {
     fn frame(&mut self, ms: i64, c: &mut Canvas) -> Option<bool>;
+
+    /// How long after the last frame until the next may be new, in ms, so the set can rest until then: 0, the very next.
+    fn due(&self) -> i64 {
+        0
+    }
+}
+
+/// How long from `ms` until the next frame of a picture at `fps`, frame f of which begins at f / `fps` seconds.
+pub(crate) fn next_frame(ms: i64, fps: i64) -> i64 {
+    let fps = fps.max(1);
+    let f = ms.max(0) * fps / 1000;
+    up(((f + 1) * 1000) as u64, fps as u64) as i64 - ms.max(0)
+}
+
+/// `a / b`, rounded up: a frame's first millisecond.
+pub(crate) fn up(a: u64, b: u64) -> u64 {
+    a.div_ceil(b.max(1))
 }
 
 /// How long a homage's credit is held over its last picture, in ms.
@@ -507,6 +524,16 @@ impl Bump for Playing {
         }
         Some(true)
     }
+
+    fn due(&self) -> i64 {
+        let end = up(self.kind.frames() as u64 * 1000, bumps::FPS as u64) as i64;
+        if self.ms < end {
+            next_frame(self.ms, bumps::FPS as i64)
+        } else {
+            // The credit's held, and then it's over.
+            (end + CREDIT_MS - self.ms).max(0)
+        }
+    }
 }
 
 /// Going into a bump: the main program's last picture, its tape's tracking gone for two frames; then the bump.
@@ -534,6 +561,10 @@ impl Bump for Glitch {
         }
         let given = if before < 2 * GLITCH_FRAME_MS { (self.ms - 2 * GLITCH_FRAME_MS).max(0) } else { ms };
         self.then.frame(given, c)
+    }
+
+    fn due(&self) -> i64 {
+        if self.ms < 2 * GLITCH_FRAME_MS { GLITCH_FRAME_MS - self.ms.rem_euclid(GLITCH_FRAME_MS) } else { self.then.due() }
     }
 }
 
@@ -875,6 +906,8 @@ pub struct NumberOne {
     /// Since when (ms since 1970) the heavy rotation's credit has been up, and the signal's been lost.
     rotation: Option<i64>,
     lost_since: Option<i64>,
+    /// How long, as of the last frame, until there may be something new (`due`).
+    due: i64,
 }
 
 impl NumberOne {
@@ -969,18 +1002,74 @@ impl NumberOne {
         self.frame_as(dt, c, number_up, &now(), when.now_ms as i64, &when, watched)
     }
 
+    /// How long until it may have something new, in ms, as of the last frame (0: the very next): so a set can rest until then.
+    pub fn due(&self) -> i64 {
+        self.due
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn frame_as(&mut self, dt: i64, c: &mut Canvas, number_up: bool, now: &Now, at_ms: i64, when: &When, watched: bool) -> bool {
+        let drew = self.draw_as(dt, c, number_up, now, at_ms, when, watched);
+        self.due = self.due_after(at_ms, when);
+        drew
+    }
+
+    /// How long from `at_ms` until there may be something new, after a frame: a bump's next frame; the next step of what's moving,
+    /// on the main program; the next beat or pass, if they're shown; the credit's next page and the stand-by's end; and at the
+    /// latest the next second, which is all the rest goes by.
+    fn due_after(&self, at_ms: i64, when: &When) -> i64 {
+        if let Some(bump) = &self.bump {
+            return bump.due();
+        }
+        if self.shown.is_none() {
+            return 0;
+        }
+        let mut due = 1000 - at_ms.rem_euclid(1000);
+        if self.ripple.is_some() || self.whirl.is_some() {
+            due = due.min(ANIMATED_MS - self.since);
+        }
+        if let Some((_, left)) = self.tour {
+            due = due.min(left);
+        }
+        let dropping = self.dropped.map_or(i64::MAX, |d| at_ms - d);
+        if (0..6 * ambient::DROP_STAGE_MS).contains(&dropping) {
+            due = due.min(ambient::DROP_STAGE_MS - dropping % ambient::DROP_STAGE_MS);
+        }
+        if when.seen && when.often < 2 {
+            due = due.min(ambient::due(at_ms));
+            // The LIVE dot blinks while the ISS goes over.
+            if ambient::moment(at_ms, false).pass.is_some() {
+                due = due.min(500 - at_ms.rem_euclid(500));
+            }
+        }
+        if let Some(on) = self.rotation.map(|from| at_ms - from).filter(|on| (0..ROTATION_MS).contains(on)) {
+            due = due.min(ROTATION_MS / 2 - on % (ROTATION_MS / 2));
+        }
+        if let Some(left) = self.lost_since.map(|l| l + STAND_BY_MS - at_ms).filter(|left| *left > 0) {
+            due = due.min(left);
+        }
+        // A flash that's due but nobody's there to see is looked at again each second, with the rest.
+        if let Some(left) = self.flash_at.map(|t| t - when.now_ms as i64).filter(|left| *left > 0) {
+            due = due.min(left);
+        }
+        due.max(0)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_as(&mut self, dt: i64, c: &mut Canvas, number_up: bool, now: &Now, at_ms: i64, when: &When, watched: bool) -> bool {
         let at = at_ms.div_euclid(1000);
+        let mut since_bump = dt;
         if self.bump.is_none()
             && watched
             && let Some(due) = self.bump_due(now, when, at)
         {
             crate::log(format!("Number One: PTV plays {}", due.name()));
             self.play(due, now);
+            // It starts now, from its first frame, however long ago the set last looked.
+            since_bump = 0;
         }
         if let Some(bump) = &mut self.bump {
-            match bump.frame(dt, c) {
+            match bump.frame(since_bump, c) {
                 Some(drew) => {
                     self.shown = None;
                     return drew;
@@ -1003,7 +1092,8 @@ impl NumberOne {
         let level = now.reading.as_ref().and_then(|r| r.urine);
         if self.seen != Some(now.seq) {
             if self.seen.is_some() {
-                self.ripple = Some(0);
+                // From now, not from the last frame, which for a set that was resting is a while ago: the step below makes it 0.
+                self.ripple = Some(-dt);
                 if level.zip(self.level).is_some_and(|(new, old)| new > old) {
                     self.dropped = Some(at_ms);
                     if self.flashed.is_none_or(|f| at_ms - f >= FLASH_EVERY) {
@@ -1017,7 +1107,7 @@ impl NumberOne {
         let flushed = now.flushed.filter(|_| flushing(now, at));
         if flushed.is_some() && self.flush_seen != flushed {
             self.flush_seen = flushed;
-            self.whirl = Some(0);
+            self.whirl = Some(-dt);
         }
         let step = |t: Option<i64>, end: i64| t.map(|t| t + dt).filter(|t| *t < end);
         let moving = self.ripple.is_some() || self.whirl.is_some();
@@ -1552,6 +1642,74 @@ mod tests {
         assert!(bump_now(Some("nonsense"), Some("no such tv")).is_err_and(|e| e.contains("ident-tumble") && e.contains("news")));
         if on_air("news").is_none() {
             assert!(bump_now(Some("news"), Some("no such tv")).is_err_and(|e| e.contains("on the air")));
+        }
+    }
+
+    /// Number One for `ms` from `from`, as a set runs it at 60 frames a second: resting until it's due (`due`, at most 250 ms), or
+    /// never; with `playing` played first. The tank goes up at `rise`, and a resting set is told then (in the daemon it's within a
+    /// rest). How many times it woke, and the pictures it sent, with when.
+    fn watched_for(from: i64, ms: i64, rise: i64, playing: Option<Due>, resting: bool) -> (usize, Vec<(i64, Vec<u8>)>) {
+        let (w, h) = (85, 48);
+        let mut px = vec![0; w * h * 4];
+        let mut one = NumberOne::default();
+        let when = When { day: 20_000, hour: 3, second: 100, often: 0, seen: true, back: (0, 0), now_ms: 0 };
+        let mut r = fixture();
+        let mut now = Now { online: true, reading: Some(r.clone()), seq: 1, ..Now::default() };
+        if let Some(due) = playing {
+            one.play(due, &now);
+        }
+        let (mut at, mut last, mut wakes, mut sent) = (from, from, 0, Vec::new());
+        while at < from + ms {
+            if at >= rise && now.seq == 1 {
+                r.urine = r.urine.map(|u| u + 1.0);
+                now = Now { reading: Some(r.clone()), seq: 2, ..now };
+            }
+            now.checked = Some(at / 1000 - 60);
+            let drew = one.frame_as(at - last, &mut Canvas { w, h, px: &mut px }, false, &now, at, &When { now_ms: at as u64, ..when }, false);
+            (last, wakes) = (at, wakes + 1);
+            if drew {
+                sent.push((at - from, px.clone()));
+            }
+            let wait = if resting && !drew { one.due().min(250) } else { 0 };
+            let next = pms_screen::tick(at as u64, 60, wait as u64) as i64;
+            at = if (at + 1..next).contains(&rise) { pms_screen::tick(rise as u64 - 1, 60, 0) as i64 } else { next };
+        }
+        (wakes, sent)
+    }
+
+    /// The pictures sent, each with when, one after another the same left out.
+    fn changes(sent: Vec<(i64, Vec<u8>)>) -> Vec<(i64, Vec<u8>)> {
+        let mut kept: Vec<(i64, Vec<u8>)> = Vec::new();
+        for (at, px) in sent {
+            if kept.last().is_none_or(|(_, last)| *last != px) {
+                kept.push((at, px));
+            }
+        }
+        kept
+    }
+
+    #[test]
+    fn resting_it_shows_every_change_no_later_than_watching_every_frame() {
+        // Twenty minutes with the ISS going over in the middle and a rise after it, fidgets, cards and all; then a bump, and a show.
+        let pass = (1_795_000_000_000i64..).step_by(1000).find(|at| ambient::moment(*at, false).pass.is_some()).unwrap();
+        // The shows that are the same each time they're made: the news reads the clock and the desk, and says what it's aired.
+        let shows = ["metal", "throne", "crib"].map(|name| SHOWS.iter().position(|s| s.name == name).map(Due::Show));
+        let mut runs = vec![(pass - 600_000, 1_200_000, None), (pass + 900_000, 20_000, Some(Due::Bump(bumps::Kind::Tumble))), (pass + 900_000, 20_000, Some(Due::Bump(bumps::Kind::Showroom)))];
+        runs.extend(shows.map(|show| (pass + 900_000, 30_000, show)));
+        for (from, ms, playing) in runs {
+            let rise = pass + 30_000;
+            let (awake_woke, awake) = watched_for(from, ms, rise, playing, false);
+            let (rested_woke, rested) = watched_for(from, ms, rise, playing, true);
+            let (awake, rested) = (changes(awake), changes(rested));
+            assert!(awake.len() > 10, "something happens: {}", awake.len());
+            assert_eq!(awake.len(), rested.len(), "the same pictures: {:?} against {:?}", awake.iter().map(|p| p.0).collect::<Vec<_>>(), rested.iter().map(|p| p.0).collect::<Vec<_>>());
+            for ((a, pa), (r, pr)) in awake.iter().zip(&rested) {
+                assert!(pa == pr && *r >= *a && r - a <= 17, "at {a} ms watching every frame, {r} ms resting");
+            }
+            println!("{ms} ms, {playing:?}: {awake_woke} frames looked at, against {rested_woke} resting, for {} pictures", rested.len());
+            if playing.is_none() {
+                assert!(rested_woke * 10 < awake_woke, "{rested_woke} against {awake_woke}");
+            }
         }
     }
 

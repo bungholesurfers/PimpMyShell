@@ -125,6 +125,26 @@ pub(crate) fn moment(at_ms: i64, bursting: bool) -> Moment {
     m
 }
 
+/// How long from `at_ms` until what's happening (`moment`) may next be different, in ms: the next step of what's happening, or
+/// when the next beat or pass begins. The steps are all on 50 ms from a beat's start (a fidget's turns, the ripple's 150, the
+/// dance's 350), a lower third's on its cards, a pass on its own.
+pub(crate) fn due(at_ms: i64) -> i64 {
+    let phase = (at_ms - PASSES_FROM).rem_euclid(ORBIT_MS);
+    let step = PASS_MS / i64::from(PASS_STEPS);
+    let pass = if phase < PASS_MS { step - phase % step } else { ORBIT_MS - phase };
+    let k = at_ms.div_euclid(BEAT_MS);
+    let (start, what) = beat(k);
+    let ms = at_ms - start;
+    let until_beat = match what {
+        _ if ms < 0 => -ms,
+        Beat::Lower if ms < 2 * CARD_MS => CARD_MS - ms % CARD_MS,
+        Beat::Drip if ms < 900 => if ms < 500 { 500 - ms } else { 900 - ms },
+        Beat::Fidget if ms < 2_000 => 50 - ms % 50,
+        _ => beat(k + 1).0 - at_ms,
+    };
+    pass.min(until_beat).max(1)
+}
+
 /// What drifts, at `at_ms`: a star swapped every 6 s, Earth turned with the day (UTC: it's Earth's), its phase as seen from the
 /// Moon (full at new moon; the Moon's age from the new moon of 6 January 2000, 18:14 UTC), and the bubbles a unit a second.
 pub(crate) fn drift(at_ms: i64) -> Drift {
@@ -261,6 +281,27 @@ mod tests {
         assert_eq!(passes[1] - passes[0], ORBIT_MS);
         assert_eq!(moment(passes[0] + PASS_MS - 1, false).pass, Some(PASS_STEPS - 1));
         assert_eq!(moment(passes[0] + PASS_MS, false).pass, None);
+    }
+
+    #[test]
+    fn nothing_moves_before_it_is_due_and_between_beats_it_rests() {
+        // Over a pass and a few hours of beats, looked at as often as a set ever would: what's due is never later than what
+        // changes, full or not.
+        let from = PASSES_FROM + 3 * ORBIT_MS - 60_000;
+        let (mut at, mut wakes) = (from, 0);
+        while at < from + 3 * 3_600_000 {
+            let due = due(at);
+            assert!(due >= 1);
+            for bursting in [false, true] {
+                assert_eq!(moment(at + due - 1, bursting), moment(at, bursting), "changed before it was due, at {at} (+{due})");
+            }
+            // Woken at the next tick of 60 a second once it's due, as a set is.
+            at = pms_screen::tick(at as u64, 60, due as u64) as i64;
+            wakes += 1;
+        }
+        // A beat's few seconds at 20 a second, its cards at two, a pass at four: a few thousand in three hours, where every frame
+        // at 60 would be 648,000.
+        assert!(wakes < 15_000, "{wakes} wakes");
     }
 
     #[test]

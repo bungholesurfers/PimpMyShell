@@ -1796,7 +1796,7 @@ fn feed(s: &mut Set, index: usize, setup: &Setup, pictures: bool, has_streamlink
     }
 }
 
-fn run(stop: &AtomicBool, setup: &Mutex<Option<Setup>>, events: Sender<Event>, incoming: Receiver<Event>) {
+fn run(stop: &AtomicBool, setup: &Mutex<Option<Arc<Setup>>>, events: Sender<Event>, incoming: Receiver<Event>) {
     // One look at a time.
     let (looks, wanted) = channel::<String>();
     let answers = events.clone();
@@ -1811,6 +1811,7 @@ fn run(stop: &AtomicBool, setup: &Mutex<Option<Setup>>, events: Sender<Event>, i
     let (mut last, mut thought) = (now, now - Duration::from_secs(5));
     while !stop.load(Ordering::Relaxed) {
         let began = Instant::now();
+        // Shared, not copied: it's Vecs of Strings, and this is every frame.
         let Some(setup) = setup.lock().ok().and_then(|s| s.clone()) else { break };
         group.sync(&setup);
         while let Ok(event) = incoming.try_recv() {
@@ -1838,7 +1839,9 @@ fn run(stop: &AtomicBool, setup: &Mutex<Option<Setup>>, events: Sender<Event>, i
             (true, true) => crate::tv::BUSY_FPS,
             (true, false) => crate::tv::FPS,
         };
-        std::thread::sleep(Duration::from_secs(1).div_f64(f64::from(rate)).saturating_sub(began.elapsed()));
+        // On the ticks the daemon's own sets keep (tv.rs), so that what they send Explorer goes in the same frame of its taskbar.
+        let now = pms_screen::now_ms();
+        std::thread::sleep(Duration::from_millis(pms_screen::tick(now, rate, 0) - now));
     }
     if let Ok(mut c) = CELLS.lock() {
         c.clear();
@@ -1854,7 +1857,7 @@ fn run(stop: &AtomicBool, setup: &Mutex<Option<Setup>>, events: Sender<Event>, i
 pub struct Group {
     thread: Option<JoinHandle<()>>,
     stop: Arc<AtomicBool>,
-    setup: Arc<Mutex<Option<Setup>>>,
+    setup: Arc<Mutex<Option<Arc<Setup>>>>,
 }
 
 impl Group {
@@ -1883,7 +1886,7 @@ impl Group {
             crate::log("Twatch TV: its thread stopped; starting it again");
         }
         if let Ok(mut setup) = self.setup.lock() {
-            *setup = Some(wanted);
+            *setup = Some(Arc::new(wanted));
         }
         if self.thread.is_none() {
             let (stop, setup) = (self.stop.clone(), self.setup.clone());
