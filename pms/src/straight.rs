@@ -4,9 +4,12 @@
 //! taskbar, which every new bitmap costs it (~1-2 M cycles of its UI thread, up to the display's rate). The picture in the screen's
 //! memory becomes see-through, and stays so.
 //!
-//! One Direct3D device for every set, made when the first needs it and gone with the last: ~10 MB of the daemon's, which is where
-//! it belongs. One in Explorer would cost it as much, and threads, some of it for good (CLAUDE.md). Each set has a swap chain of
-//! its own, the picture's size, which a frame is copied onto (`UpdateSubresource`, a few KB) and presented.
+//! One Direct3D device for every set, made when the first needs it and gone with the last: ~33 MB of the daemon's with NVIDIA's
+//! driver (measured 2026-11-25), which is where it belongs. One in Explorer would cost it as much, and threads, some of it for good
+//! (CLAUDE.md). It takes ~200 ms to make, so it's made on a thread of its own (`Straight::make`), and a set that's held still a while
+//! lets its surface go (tv.rs's `Out::idle`): with every set still or off, the device goes, and all of that but the ~17 MB of the
+//! driver's that stays loaded once it's been. Each set has a swap chain of its own, the picture's size, which a frame is copied onto
+//! (`UpdateSubresource`, a few KB) and presented.
 //!
 //! Anything that goes wrong (no GPU, a driver that's gone, a TAP that won't take it) and the set's picture goes the usual way,
 //! through the screen's memory, as it always did.
@@ -41,6 +44,12 @@ struct Gpu {
 unsafe impl Send for Gpu {}
 unsafe impl Sync for Gpu {}
 
+impl Drop for Gpu {
+    fn drop(&mut self) {
+        crate::log("TV: the Direct3D device is let go, no set needing it now");
+    }
+}
+
 static GPU: Mutex<Weak<Gpu>> = Mutex::new(Weak::new());
 
 /// The device, made if no set has it now (or the one there was is lost).
@@ -70,7 +79,24 @@ pub struct Straight {
     size: (u32, u32),
 }
 
+// DXGI's swap chains and the surface's handle may be used from any thread; one set's thread uses its own after it's made.
+unsafe impl Send for Straight {}
+
 impl Straight {
+    /// One, made on a thread of its own, the device being slow to make: what it made comes on the channel.
+    pub fn make(width: u32, height: u32) -> std::sync::mpsc::Receiver<R<Straight>> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let made = std::thread::Builder::new().name("pms-straight".into()).spawn(move || {
+            // Nobody waiting any more (the set's held still, or gone, meanwhile): it goes again.
+            let _ = tx.send(Straight::new(width, height));
+        });
+        if let Err(e) = made {
+            // The receiver says so: the sender's gone with nothing sent.
+            crate::log(format!("TV: no thread to make a surface on: {e}"));
+        }
+        rx
+    }
+
     /// A surface for pictures of `width` by `height`.
     pub fn new(width: u32, height: u32) -> R<Straight> {
         let gpu = gpu()?;
@@ -166,4 +192,5 @@ mod tests {
         drop((a, b));
         assert!(GPU.lock().unwrap().upgrade().is_none(), "gone with the last set");
     }
+
 }

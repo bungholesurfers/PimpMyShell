@@ -50,6 +50,9 @@ const BATTERY_FPS: u32 = 10;
 /// The longest a set rests between looks at what it's told, while it has nothing to draw: what the daemon says (a game, the
 /// console, the power) gets to it this late at most. What the taskbar says pokes it awake at once.
 const REST_MS: u64 = 250;
+/// How long a set shows no new picture before it lets its surface go, and with every set's gone, the Direct3D device (straight.rs):
+/// long enough that a set that changes now and then (a clock, a slow show) keeps it, as a device takes ~200 ms to make again.
+const LET_GO: Duration = Duration::from_secs(30);
 /// How long a TV stays awake on battery after it's touched.
 const AWAKE: Duration = Duration::from_secs(30);
 const MIDNIGHT_CHANNEL: u32 = 1295;
@@ -1241,6 +1244,10 @@ fn parse_state(text: &str) -> (HashMap<String, Kept>, bool) {
 #[derive(Default)]
 struct Out {
     straight: Option<crate::straight::Straight>,
+    /// One being made, on a thread of its own: what it made, once it's done.
+    making: Option<std::sync::mpsc::Receiver<Result<crate::straight::Straight, String>>>,
+    /// When a picture last went up, for `idle`.
+    shown_at: Option<Instant>,
     /// The surface's offer (`offer_surface`): its number, 0 none; and whether Explorer's showing it.
     offer: u64,
     direct: bool,
@@ -1257,14 +1264,22 @@ impl Out {
     /// Puts up the picture `px`, `w` by `h`.
     fn show(&mut self, name: &str, screen: &Screen, w: u32, h: u32, px: &[u8]) {
         self.last = Some((w, h));
-        if self.straight.is_none() && self.retry_at.is_none_or(|at| Instant::now() >= at) {
-            self.retry_at = None;
-            match crate::straight::Straight::new(w, h) {
-                Ok(s) => {
-                    self.offer = screen.offer_surface(std::process::id(), s.handle());
-                    self.straight = Some(s);
+        self.shown_at = Some(Instant::now());
+        if self.straight.is_none() {
+            // Made on a thread of its own: until it's there, and Explorer's showing it, the pictures go the usual way.
+            if let Some(making) = &self.making {
+                match making.try_recv() {
+                    Ok(Ok(s)) => {
+                        self.offer = screen.offer_surface(std::process::id(), s.handle());
+                        (self.straight, self.making) = (Some(s), None);
+                    }
+                    Ok(Err(e)) => self.give_up(name, screen, px, &e),
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => self.give_up(name, screen, px, "its thread went"),
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {}
                 }
-                Err(e) => self.give_up(name, screen, px, &e),
+            } else if self.retry_at.is_none_or(|at| Instant::now() >= at) {
+                self.retry_at = None;
+                self.making = Some(crate::straight::Straight::make(w, h));
             }
         }
         if let Some(s) = &mut self.straight
@@ -1312,7 +1327,24 @@ impl Out {
         let wait = Duration::from_secs(60 << self.failures.min(6)).min(Duration::from_secs(3600));
         crate::log(format!("TV `{name}`: its picture goes the usual way, not straight to the taskbar ({why}); trying again in {} min", wait.as_secs() / 60));
         self.failures += 1;
-        (self.straight, self.offer, self.direct, self.cleared, self.retry_at) = (None, 0, false, None, Some(Instant::now() + wait));
+        (self.straight, self.making, self.offer, self.direct, self.cleared, self.retry_at) = (None, None, 0, false, None, Some(Instant::now() + wait));
+    }
+
+    /// No new picture this time round: one that's shown none for `LET_GO` lets its surface go, the picture that's up, `px`, going
+    /// back the usual way first, and the device with the last set's. Its next picture makes another.
+    fn idle(&mut self, screen: &Screen, px: &[u8]) {
+        if (self.straight.is_none() && self.making.is_none()) || self.shown_at.is_some_and(|at| at.elapsed() < LET_GO) {
+            return;
+        }
+        if self.direct
+            && let Some((w, h)) = self.last.filter(|(w, h)| px.len() == (w * h * 4) as usize)
+        {
+            screen.publish(w, h, px);
+        }
+        if self.offer != 0 {
+            screen.offer_surface(0, 0);
+        }
+        (self.straight, self.making, self.offer, self.direct, self.cleared) = (None, None, 0, false, None);
     }
 
     /// The set's going: its surface goes with it.
@@ -1320,7 +1352,7 @@ impl Out {
         if self.offer != 0 {
             screen.offer_surface(0, 0);
         }
-        self.straight = None;
+        (self.straight, self.making) = (None, None);
     }
 }
 
@@ -1508,6 +1540,8 @@ fn run(name: &str, stop: &AtomicBool, shared: &Shared) {
                 evicted(&mut c, "GAME ON");
                 out.show(name, &screen, w, h, &px);
                 rested = Some((w, h));
+            } else {
+                out.idle(&screen, &px);
             }
             last = Instant::now();
             screen.rest(REST_MS);
@@ -1520,6 +1554,7 @@ fn run(name: &str, stop: &AtomicBool, shared: &Shared) {
         // Nothing to draw for until something's showing it; and on battery, a set left alone sleeps on its last picture.
         let asleep = shared.resting.load(Ordering::Relaxed) || shared.hidden.load(Ordering::Relaxed) || (battery && touched.elapsed() > AWAKE);
         let Some((w, h)) = screen.wanted().filter(|_| !asleep) else {
+            out.idle(&screen, &px);
             last = Instant::now();
             screen.rest(REST_MS);
             continue;
@@ -1531,6 +1566,8 @@ fn run(name: &str, stop: &AtomicBool, shared: &Shared) {
         let drew = tv.frame(dt, w as usize, h as usize, &mut px, console.as_deref());
         if drew {
             out.show(name, &screen, w, h, &px);
+        } else {
+            out.idle(&screen, &px);
         }
         let rate = if battery {
             BATTERY_FPS
@@ -2074,6 +2111,11 @@ mod tests {
         explorer.want(W as u32, H as u32);
         let (mut out, red, mut got) = (Out::default(), [0u8, 0, 255, 255].repeat(W * H), vec![0u8; W * H * 4]);
         out.show("test", &screen, W as u32, H as u32, &red);
+        assert_eq!(explorer.surface().2, 0, "made on a thread of its own: not yet");
+        while out.straight.is_none() {
+            std::thread::sleep(Duration::from_millis(20));
+            out.show("test", &screen, W as u32, H as u32, &red);
+        }
         let (n, from, handle) = explorer.surface();
         assert!(n != 0 && from == std::process::id() && handle != 0, "offered");
         assert!(explorer.latest(0, W as u32, H as u32, &mut got).is_some() && got == red, "and the usual way, until it's shown");
@@ -2083,6 +2125,23 @@ mod tests {
         assert!(out.direct && got.iter().all(|b| *b == 0), "straight: nothing over it");
         out.show("test", &screen, W as u32, H as u32, &red);
         assert_eq!(explorer.latest(seen, W as u32, H as u32, &mut got), None, "and nothing more for the bitmap, frame after frame");
+        // Held still: soon, nothing changes; a good while after, the surface goes, with what's up back the usual way.
+        out.idle(&screen, &red);
+        assert!(out.direct && explorer.surface().2 != 0);
+        out.shown_at = Some(Instant::now() - LET_GO);
+        out.idle(&screen, &red);
+        assert!(explorer.latest(seen, W as u32, H as u32, &mut got).is_some() && got == red, "the picture that's up");
+        assert!(!out.direct && out.straight.is_none() && explorer.surface().2 == 0 && out.retry_at.is_none(), "let go, not given up");
+        // Moving again: another, which Explorer's asked to show.
+        while out.straight.is_none() {
+            out.show("test", &screen, W as u32, H as u32, &red);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let (n, ..) = explorer.surface();
+        explorer.surface_taken(n, true);
+        out.show("test", &screen, W as u32, H as u32, &red);
+        let seen = explorer.latest(0, W as u32, H as u32, &mut got).unwrap();
+        assert!(out.direct);
         // A new TAP that won't: the picture that's up goes the usual way, and the surface is withdrawn.
         explorer.surface_taken(n, false);
         out.follow("test", &screen, &red);
