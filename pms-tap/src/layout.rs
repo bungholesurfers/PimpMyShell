@@ -24,11 +24,12 @@ const OCCUPANT_PARENTS: &[&str] = &["TaskbarFrameRepeater", "SystemTrayFrameGrid
 /// Free intervals narrower than this aren't worth reporting.
 const MIN_GAP: f32 = 4.0;
 
+/// An occupant where it is. Not its name (a window's title, which can tick every second): a change of that alone isn't one of
+/// layout, and `describe` reads it when it's asked.
 #[derive(Clone, PartialEq)]
 pub struct Item {
     pub handle: InstanceHandle,
     pub label: String,
-    pub name: String,
     pub rect: Rect,
 }
 
@@ -53,6 +54,32 @@ struct Tracker {
 
 thread_local! {
     static TRACKER: RefCell<Option<Tracker>> = const { RefCell::new(None) };
+    /// The occupants, as of the tree's `TREE_CHANGES`th change: the tree changes far less often than layout passes come.
+    static OCCUPANTS: RefCell<Option<(u64, Occupants)>> = const { RefCell::new(None) };
+    /// What layout passes have cost the taskbar's thread since tracking began, for `layout stats`: how many passes, how many
+    /// of them found something moved, and the cycles of `recompute` with what it calls on a change, and of the listeners alone.
+    static STATS: std::cell::Cell<Stats> = const { std::cell::Cell::new(Stats { passes: 0, changed: 0, cycles: 0, listeners: 0, since: None }) };
+}
+
+#[derive(Clone, Copy)]
+struct Stats {
+    passes: u64,
+    changed: u64,
+    cycles: u64,
+    listeners: u64,
+    since: Option<std::time::Instant>,
+}
+
+/// The cycles this thread has run.
+fn cycles() -> u64 {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentThread() -> *mut core::ffi::c_void;
+        fn QueryThreadCycleTime(thread: *mut core::ffi::c_void, cycles: *mut u64) -> i32;
+    }
+    let mut n = 0;
+    unsafe { QueryThreadCycleTime(GetCurrentThread(), &mut n) };
+    n
 }
 
 pub(crate) fn element(ctx: &Ctx, h: InstanceHandle) -> R<FrameworkElement> {
@@ -97,7 +124,12 @@ pub fn ensure_tracking(ctx: &Ctx) -> R<()> {
     let anchor = element(ctx, resolve_elem("TaskbarFrame")?)?;
     let handler = EventHandler::<IInspectable>::new(|_, _| crate::guard(|| {
         // A panic unwinding into XAML would abort explorer.
+        let began = cycles();
         let r = std::panic::catch_unwind(|| CTX.get().map(recompute));
+        let mut stats = STATS.get();
+        stats.passes += 1;
+        stats.cycles += cycles() - began;
+        STATS.set(stats);
         match r {
             Ok(Some(Err(e))) => log(format!("layout recompute: {e}")),
             Err(_) => log("layout recompute panicked"),
@@ -107,6 +139,7 @@ pub fn ensure_tracking(ctx: &Ctx) -> R<()> {
     }));
     let token = anchor.LayoutUpdated(&handler).map_err(|e| e.to_string())?;
     TRACKER.with_borrow_mut(|t| *t = Some(Tracker { anchor, token, elements: HashMap::new() }));
+    STATS.set(Stats { passes: 0, changed: 0, cycles: 0, listeners: 0, since: Some(std::time::Instant::now()) });
     recompute(ctx)
 }
 
@@ -116,7 +149,21 @@ pub fn stop_tracking() {
     }
 }
 
-fn occupants() -> Vec<(InstanceHandle, String)> {
+/// The occupants in tree order, with their labels.
+type Occupants = Vec<(InstanceHandle, String)>;
+
+/// Occupants, worked out again only when the tree's changed.
+fn occupants() -> Occupants {
+    let changes = crate::TREE_CHANGES.load(std::sync::atomic::Ordering::Acquire);
+    if let Some(kept) = OCCUPANTS.with_borrow(|o| o.as_ref().filter(|(at, _)| *at == changes).map(|(_, list)| list.clone())) {
+        return kept;
+    }
+    let list = occupants_now();
+    OCCUPANTS.with_borrow_mut(|o| *o = Some((changes, list.clone())));
+    list
+}
+
+fn occupants_now() -> Occupants {
     let tree = lock(&TREE);
     let parents: Vec<InstanceHandle> =
         tree.iter().filter(|(_, n)| OCCUPANT_PARENTS.contains(&n.name.as_str())).map(|(&h, _)| h).collect();
@@ -172,8 +219,7 @@ fn recompute(ctx: &Ctx) -> R<()> {
             if rect.X + rect.Width <= 0.0 || rect.X >= width {
                 continue;
             }
-            let name = AutomationProperties::GetName(&ui).map(|s| s.to_string()).unwrap_or_default();
-            items.push(Item { handle: *h, label: label.clone(), name, rect });
+            items.push(Item { handle: *h, label: label.clone(), rect });
         }
         items.sort_by(|a, b| a.rect.X.total_cmp(&b.rect.X));
         Ok(Some((width, height, items)))
@@ -199,10 +245,15 @@ fn recompute(ctx: &Ctx) -> R<()> {
         crate::meters::after_layout();
         return Ok(());
     };
+    let began = cycles();
     crate::backdrop::on_layout(&snapshot);
     crate::meters::place(&snapshot);
     crate::toast::place(&snapshot);
     crate::glow::on_layout(ctx);
+    let mut stats = STATS.get();
+    stats.changed += 1;
+    stats.listeners += cycles() - began;
+    STATS.set(stats);
     Ok(())
 }
 
@@ -222,7 +273,8 @@ fn free_intervals(width: f32, items: &[Item]) -> Vec<(f32, f32)> {
     free
 }
 
-pub fn describe(s: &Snapshot) -> String {
+/// What `s` says, each occupant with its name (a window's title), as `name` gives it.
+pub fn describe(s: &Snapshot, name: impl Fn(InstanceHandle) -> String) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "layout v{}  taskbar {}x{} DIPs", s.version, s.width, s.height);
     let _ = writeln!(out, "occupied:");
@@ -235,7 +287,7 @@ pub fn describe(s: &Snapshot) -> String {
             r.X + r.Width,
             r.Width,
             it.label,
-            it.name
+            name(it.handle)
         );
     }
     let _ = writeln!(out, "free:");
@@ -249,12 +301,32 @@ pub fn command(ctx: &Ctx, args: &[String]) -> R<String> {
     match args.first().map(String::as_str) {
         None => {
             ensure_tracking(ctx)?;
-            Ok(describe(&lock(&SNAPSHOT)))
+            let snapshot = lock(&SNAPSHOT).clone();
+            let name = |h| element(ctx, h).ok().and_then(|e| AutomationProperties::GetName(&e.cast::<UIElement>().ok()?).ok()).map(|s| s.to_string()).unwrap_or_default();
+            Ok(describe(&snapshot, name))
+        }
+        Some("stats") => {
+            let s = STATS.get();
+            let secs = s.since.map_or(0.0, |t| t.elapsed().as_secs_f64()).max(0.001);
+            let per = |n: u64, of: u64| n.checked_div(of).unwrap_or(0);
+            let out = format!(
+                "{} layout passes in {secs:.0} s ({:.1}/s), {} with something moved; recompute {:.1} M cycles/s, {} k a pass; listeners {} k a change",
+                s.passes,
+                s.passes as f64 / secs,
+                s.changed,
+                s.cycles as f64 / secs / 1e6,
+                per(s.cycles, s.passes) / 1000,
+                per(s.listeners, s.changed) / 1000
+            );
+            if args.get(1).is_some_and(|a| a == "reset") {
+                STATS.set(Stats { passes: 0, changed: 0, cycles: 0, listeners: 0, since: Some(std::time::Instant::now()) });
+            }
+            Ok(out)
         }
         Some("stop") => {
             stop_tracking();
             Ok("layout tracking stopped".into())
         }
-        Some(other) => Err(format!("unknown layout subcommand `{other}` (none|stop; `pms layout watch` is client-side)")),
+        Some(other) => Err(format!("unknown layout subcommand `{other}` (none|stats [reset]|stop; `pms layout watch` is client-side)")),
     }
 }

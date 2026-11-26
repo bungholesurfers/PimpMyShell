@@ -38,7 +38,7 @@ use std::ffi::c_void;
 use std::fmt::Write as _;
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, Once, OnceLock, mpsc};
 use std::time::Duration;
 
@@ -104,6 +104,8 @@ pub(crate) struct Node {
 
 pub(crate) static TREE: LazyLock<Mutex<HashMap<InstanceHandle, Node>>> = LazyLock::new(Default::default);
 static DIRTY: AtomicBool = AtomicBool::new(false);
+/// How many times `TREE` has changed: what's worked out from it can be kept until this moves on (layout.rs's occupants).
+pub(crate) static TREE_CHANGES: AtomicU64 = AtomicU64::new(0);
 
 fn children_map(tree: &HashMap<InstanceHandle, Node>) -> HashMap<InstanceHandle, Vec<(u32, InstanceHandle)>> {
     let mut children: HashMap<InstanceHandle, Vec<(u32, InstanceHandle)>> = HashMap::new();
@@ -404,6 +406,7 @@ pub(crate) fn detach() -> Result<String, String> {
     log(match &teardown { Ok(s) => format!("detaching: {s}"), Err(e) => format!("detaching: error: {e}") });
     let hr = unsafe { ctx.service.UnadviseVisualTreeChange(ctx.callback.as_raw()) };
     lock(&TREE).clear();
+    TREE_CHANGES.fetch_add(1, Ordering::Release);
     log(format!("detached (Unadvise -> {hr:?})"));
     Ok(format!("detached (Unadvise -> {hr:?}); this TAP copy stays loaded but inert"))
 }
@@ -489,6 +492,7 @@ impl IVisualTreeServiceCallback_Impl for Tap_Impl {
         } else {
             tree.remove(&element.Handle);
         }
+        TREE_CHANGES.fetch_add(1, Ordering::Release);
         DIRTY.store(true, Ordering::Release);
         S_OK
     }
