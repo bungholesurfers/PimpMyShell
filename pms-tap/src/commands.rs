@@ -441,12 +441,13 @@ fn collection_count(ctx: &Ctx, collection: InstanceHandle) -> R<u32> {
 
 /// One line for the daemon: which TAP copy, which taskbar tree, and what we currently show.
 fn status() -> R<String> {
+    // The UI hop doubles as a liveness check of the taskbar thread; and it's where the islands can be asked which is the
+    // primary taskbar's, before the taskbar's named.
+    let (primary, backdrop, alert, meters, toast) =
+        run_on_ui(|_| (primary_root().is_some(), crate::backdrop::is_on(), crate::alert::is_on(), crate::meters::count(), crate::toast::is_shown()))?;
     let taskbar = resolve_elem("BackgroundFill").map_or("none".to_string(), |h| format!("{h:#x}"));
-    // Which screen's taskbar that is: the primary's, or it couldn't tell (none found in Shell_TrayWnd, or not asked yet).
-    let screen = if primary_root().is_some() { "primary" } else { "unknown" };
-    // The UI hop doubles as a liveness check of the taskbar thread.
-    let (backdrop, alert, meters, toast) =
-        run_on_ui(|_| (crate::backdrop::is_on(), crate::alert::is_on(), crate::meters::count(), crate::toast::is_shown()))?;
+    // Which screen's taskbar that is: the primary's, or it couldn't tell (none found in Shell_TrayWnd).
+    let screen = if primary { "primary" } else { "unknown" };
     let on = |b: bool| if b { "on" } else { "off" };
     let toast = if toast { "shown" } else { "hidden" };
     let dressed = if crate::DRESSED.load(std::sync::atomic::Ordering::Acquire) { "yes" } else { "no" };
