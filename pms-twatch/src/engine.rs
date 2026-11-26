@@ -564,13 +564,15 @@ fn draw(playing: &Playing, frames: &Mutex<Frames>) {
     while !playing.stop.load(Ordering::Acquire) {
         let fps = FPS.load(Ordering::Relaxed);
         let look = Duration::from_secs_f32(1.0 / (2.0 * if fps == 0 { 60.0 } else { fps.min(60) as f32 }));
-        if !VIDEO.load(Ordering::Relaxed) {
-            std::thread::sleep(Duration::from_millis(100));
-            continue;
-        }
-        // The HRESULT itself: S_OK a new frame, S_FALSE none (the wrapper says Ok to both).
+        // The HRESULT itself: S_OK a new frame, S_FALSE none (the wrapper says Ok to both). Asked even while the picture
+        // isn't wanted, less often: a frame nobody asks for is one the engine never moves on from, and behind it the
+        // stream piles up in its source's memory (seen: 19 MB a minute).
         let mut pts = 0i64;
         let new = unsafe { (Interface::vtable(engine).OnVideoStreamTick)(Interface::as_raw(engine), &mut pts) }.0 == 0;
+        if !VIDEO.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(50));
+            continue;
+        }
         if new && let Ok(mut f) = frames.lock() {
             let drawn = f.take(|t| {
                 let (width, height) = t.fine();
