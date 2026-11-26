@@ -56,6 +56,13 @@ pub(crate) struct Target {
     out: Vec<u8>,
 }
 
+impl Target {
+    /// The size it's drawn at, FINE times the screen's each way.
+    pub(crate) fn fine(&self) -> (u32, u32) {
+        (self.width * FINE, self.height * FINE)
+    }
+}
+
 pub(crate) struct Frames {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
@@ -252,6 +259,11 @@ fn due(now: Instant, next: &mut Option<Instant>, fps: u32) -> bool {
 impl Frames {
     pub(crate) fn new(device: ID3D11Device, context: ID3D11DeviceContext, screen: Screen) -> Frames {
         Frames { device, context, target: None, screen, on_gpu: true, next: None, shown: None, can_show: true }
+    }
+
+    /// The device it draws with: a player that decodes on it hands frames over with no copy between devices.
+    pub(crate) fn device(&self) -> ID3D11Device {
+        self.device.clone()
     }
 
     /// Takes the frame there is, if one's wanted and it's due: `draw` puts it on the target, at the target's size.

@@ -36,7 +36,11 @@
 
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
+mod abr;
+mod engine;
+mod feed;
 mod frames;
+mod hls;
 mod net;
 mod winrt;
 
@@ -69,11 +73,13 @@ fn run() -> R<()> {
         return Err("usage: pms-twatch --screen <mapping> <event> <cap> <floor>".into());
     }
     let (cap, floor): (u32, u32) = (cap.parse().unwrap_or(0), floor.parse().unwrap_or(0));
-    let (mut proxy, mut url) = (None, String::new());
+    let (mut proxy, mut url, mut engine) = (None, String::new(), true);
     for line in std::io::stdin().lock().lines() {
         let line = line.map_err(|e| format!("stdin: {e}"))?;
         match line.split_once(' ') {
             Some(("proxy", p)) => proxy = Some(p.trim().to_string()).filter(|p| !p.is_empty()),
+            // Windows' MediaPlayer, not the engine: for comparing the two.
+            Some(("player", p)) => engine = p.trim() != "mediaplayer",
             Some(("play", u)) => {
                 url = u.trim().to_string();
                 break;
@@ -88,6 +94,12 @@ fn run() -> R<()> {
     let screen = Screen::from_handles(mapping.parse().map_err(|_| "--screen: a handle's a number")?, frame.parse().map_err(|_| "--screen: a handle's a number")?)?;
     let (device, context) = frames::device()?;
     let frames = Arc::new(Mutex::new(Frames::new(device, context, screen)));
+    if engine {
+        match engine::play(&url, proxy.as_deref(), cap, floor, frames.clone()) {
+            engine::Ended::Played => return Ok(()),
+            engine::Ended::Couldnt(why) => say(&format!("note engine: {why}; Windows' MediaPlayer plays it instead")),
+        }
+    }
     winrt::play(&url, proxy, cap, floor, frames)
 }
 
