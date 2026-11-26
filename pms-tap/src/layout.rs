@@ -164,12 +164,15 @@ fn occupants() -> Occupants {
 }
 
 fn occupants_now() -> Occupants {
+    // The primary taskbar's only: another screen's buttons are where they are on that screen, not on this one.
+    let primary = crate::commands::primary_root();
     let tree = lock(&TREE);
     let parents: Vec<InstanceHandle> =
         tree.iter().filter(|(_, n)| OCCUPANT_PARENTS.contains(&n.name.as_str())).map(|(&h, _)| h).collect();
     dfs_order(&tree)
         .into_iter()
         .filter(|h| parents.contains(&tree[h].parent))
+        .filter(|h| primary.is_none_or(|root| crate::commands::under(&tree, *h, root)))
         .map(|h| {
             let n = &tree[&h];
             let label = if n.name.is_empty() { n.ty.rsplit('.').next().unwrap_or(&n.ty).to_string() } else { n.name.clone() };

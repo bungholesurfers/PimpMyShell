@@ -276,9 +276,74 @@ fn type_matches(actual: &str, wanted: &str) -> bool {
 }
 
 /// All elements matching `sel` (ignoring any `:N`), in tree order.
+/// Which of the tree's roots is the primary taskbar's, as of the tree's `TREE_CHANGES`th change: its first value, none yet.
+static PRIMARY: std::sync::Mutex<Option<(u64, Option<InstanceHandle>)>> = std::sync::Mutex::new(None);
+
+/// The tree's root that's the primary taskbar's: the XAML island in `Shell_TrayWnd`, not a second screen's taskbar
+/// (`Shell_SecondaryTrayWnd`) nor anything else Explorer hosts (there are two islands with one screen). Asked of the islands on the
+/// UI thread only, and again when the tree's changed; elsewhere, what it last found. None if it can't tell.
+pub(crate) fn primary_root() -> Option<InstanceHandle> {
+    let changes = crate::TREE_CHANGES.load(std::sync::atomic::Ordering::Acquire);
+    let known = *lock(&PRIMARY);
+    if let Some((at, root)) = known
+        && at == changes
+    {
+        return root;
+    }
+    let ctx = crate::CTX.get()?;
+    if !ctx.dispatcher.HasThreadAccess().unwrap_or(false) {
+        return known.and_then(|(_, root)| root);
+    }
+    let roots: Vec<InstanceHandle> = lock(&TREE).iter().filter(|(_, n)| n.parent == 0).map(|(h, _)| *h).collect();
+    let found = roots.into_iter().find(|h| in_primary_taskbar(ctx, *h));
+    *lock(&PRIMARY) = Some((changes, found));
+    found
+}
+
+/// Whether root `h` is a XAML island whose window is in the primary taskbar's.
+fn in_primary_taskbar(ctx: &Ctx, h: InstanceHandle) -> bool {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, GetClassNameW};
+    use windows_core::{IInspectable, Interface};
+    let mut found: Option<IInspectable> = None;
+    if unsafe { ctx.diag.GetIInspectableFromHandle(h, &mut found) }.is_err() {
+        return false;
+    }
+    let Some(native) = found.and_then(|i| i.cast::<IDesktopWindowXamlSourceNative>().ok()) else { return false };
+    let mut window = HWND::default();
+    if unsafe { native.get_WindowHandle(&mut window) }.is_err() || window.is_invalid() {
+        return false;
+    }
+    let top = unsafe { GetAncestor(window, GA_ROOT) };
+    let mut class = [0u16; 64];
+    let n = unsafe { GetClassNameW(top, &mut class) } as usize;
+    String::from_utf16_lossy(&class[..n]) == "Shell_TrayWnd"
+}
+
+/// Whether `h` is in the tree under `root`.
+pub(crate) fn under(tree:&std::collections::HashMap<InstanceHandle, crate::Node>, mut h: InstanceHandle, root: InstanceHandle) -> bool {
+    for _ in 0..256 {
+        if h == root {
+            return true;
+        }
+        match tree.get(&h) {
+            Some(n) if n.parent != 0 => h = n.parent,
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// Elements matching `sel` in tree order, those of the primary taskbar first: with a taskbar on each screen, what's shown on
+/// "the taskbar" goes on the main one, not whichever's tree happens to come first.
 pub(crate) fn matches(sel: &str) -> Vec<(InstanceHandle, String)> {
+    let primary = primary_root();
     let tree = lock(&TREE);
-    let order = dfs_order(&tree);
+    let mut order = dfs_order(&tree);
+    if let Some(root) = primary {
+        // Stable: the primary's first, each part in tree order.
+        order.sort_by_key(|h| !under(&tree, *h, root));
+    }
     let label = |h: &InstanceHandle| {
         let n = &tree[h];
         if n.name.is_empty() { n.ty.clone() } else { format!("{}#{}", n.ty, n.name) }
@@ -377,6 +442,8 @@ fn collection_count(ctx: &Ctx, collection: InstanceHandle) -> R<u32> {
 /// One line for the daemon: which TAP copy, which taskbar tree, and what we currently show.
 fn status() -> R<String> {
     let taskbar = resolve_elem("BackgroundFill").map_or("none".to_string(), |h| format!("{h:#x}"));
+    // Which screen's taskbar that is: the primary's, or it couldn't tell (none found in Shell_TrayWnd, or not asked yet).
+    let screen = if primary_root().is_some() { "primary" } else { "unknown" };
     // The UI hop doubles as a liveness check of the taskbar thread.
     let (backdrop, alert, meters, toast) =
         run_on_ui(|_| (crate::backdrop::is_on(), crate::alert::is_on(), crate::meters::count(), crate::toast::is_shown()))?;
@@ -384,7 +451,7 @@ fn status() -> R<String> {
     let toast = if toast { "shown" } else { "hidden" };
     let dressed = if crate::DRESSED.load(std::sync::atomic::Ordering::Acquire) { "yes" } else { "no" };
     Ok(format!(
-        "tap={} build={} taskbar={taskbar} backdrop={} alert={} meters={meters} toast={toast} dressed={dressed}",
+        "tap={} build={} taskbar={taskbar} screen={screen} backdrop={} alert={} meters={meters} toast={toast} dressed={dressed}",
         *crate::TAP_ID,
         *crate::BUILD,
         on(backdrop),

@@ -1347,7 +1347,8 @@ impl Daemon {
         if let Some(f) = self.toasts.as_mut().filter(|f| !f.deck.is_empty() && field(&status, "toast") == Some("hidden")) {
             f.tap_empty = true;
         }
-        let key = format!("tap={} taskbar={}", field(&status, "tap").unwrap_or("?"), field(&status, "taskbar").unwrap_or("none"));
+        // The screen too: a taskbar found to be the primary's after all (a screen plugged in, say) is applied to again.
+        let key = format!("tap={} taskbar={} screen={}", field(&status, "tap").unwrap_or("?"), field(&status, "taskbar").unwrap_or("none"), field(&status, "screen").unwrap_or("?"));
         if field(&status, "taskbar") == Some("none") {
             self.applied = None;
             return self.note("the TAP is up, but the taskbar isn't there yet".into());
