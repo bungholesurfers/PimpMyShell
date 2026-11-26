@@ -151,6 +151,8 @@ struct Daemon {
     /// as each read walks every app that ever used the mic. Unwatched: the watch couldn't be armed, so it's read once a
     /// second instead.
     mic_stale: bool,
+    /// Who the consent store last said holds the mic: kept between its looks, as Windows' audio sessions are asked every second.
+    consent_hot: Vec<String>,
     mic_unwatched: bool,
     /// Apps holding the mic (minus ignored ones).
     hot: Vec<String>,
@@ -1535,12 +1537,26 @@ impl Daemon {
                 Err(_) => {}
             }
         }
-        let Some(mic) = &self.mic else { return };
-        if !(self.mic_stale || (self.mic_unwatched && tick)) {
+        // The consent store when it's changed, and Windows' audio sessions once a second (hotmic.rs says why both).
+        let consent_due = self.mic_stale || (self.mic_unwatched && tick);
+        if !(consent_due || tick) {
             return self.sync_mic();
         }
-        let (mut hot, armed) = mic.poll();
-        (self.mic_stale, self.mic_unwatched) = (false, !armed);
+        if consent_due {
+            self.mic_stale = false;
+            if let Some(mic) = &self.mic {
+                let (hot, armed) = mic.poll();
+                (self.consent_hot, self.mic_unwatched) = (hot, !armed);
+            }
+        }
+        let mut hot = self.consent_hot.clone();
+        for app in hotmic::capturing() {
+            if !hot.contains(&app) {
+                hot.push(app);
+            }
+        }
+        // In one order whatever order they're found in, so that only a change of who is one.
+        hot.sort();
         let ignore: Vec<String> = self.config.hotmic.iter().flat_map(|h| &h.ignore).map(|s| s.to_lowercase()).collect();
         hot.retain(|app| !ignore.iter().any(|i| app.to_lowercase().contains(i)));
         if hot != self.hot {
@@ -2060,6 +2076,7 @@ pub fn run(path: &Path) -> Result<(), String> {
         mic: None,
         mic_unopened_said: false,
         mic_stale: true,
+        consent_hot: Vec::new(),
         mic_unwatched: false,
         hot: Vec::new(),
         hot_since: None,
