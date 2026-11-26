@@ -303,7 +303,7 @@ fn pimpbox_target() -> PathBuf {
 /// The files that may reach the network, and how, by what they call. Anything that goes online is listed on the settings'
 /// Network page with the programs that do it (net::USES, and pms-gui's copy::programs): a file not here that starts to
 /// reach the network fails the check, as the reminder to put it on that page (and to say whether the proxy can carry it).
-const NETWORK_FILES: &[&str] = &["pms/src/net.rs", "pms/src/relay.rs", "pms-twatch/src/main.rs", "pms-fetch/src/main.rs", "pms-fetch/src/broker.rs", "pms-fetch/src/relay.rs"];
+const NETWORK_FILES: &[&str] = &["pms/src/net.rs", "pms/src/relay.rs", "pms-twatch/src/net.rs", "pms-twatch/src/winrt.rs", "pms-fetch/src/main.rs", "pms-fetch/src/broker.rs", "pms-fetch/src/relay.rs"];
 const NETWORK_CALLS: &[&str] = &["ureq::", "TcpStream", "UdpSocket", "TcpListener", "socket2", "AdaptiveMediaSource", "WinHttp", "InternetOpen", "URLDownloadToFile", "HttpClient", "reqwest", "WSASocket"];
 
 fn network_in_its_place() -> Result {
