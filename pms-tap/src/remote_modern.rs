@@ -6,11 +6,13 @@
 
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use pms_screen::Button;
-use pms_xaml::{Border, CornerRadius, DoubleTappedEventHandler, HorizontalAlignment, Orientation, PointerEventHandler, Popup, SolidColorBrush, StackPanel, TappedEventHandler, TextBlock, TextTrimming, TextWrapping, Thickness, UIElement, VerticalAlignment, Visibility, XamlRoot};
+use pms_xaml::{Border, CornerRadius, DoubleTappedEventHandler, ElementCompositionPreview, HorizontalAlignment, Orientation, PointerEventHandler, Popup, SolidColorBrush, StackPanel, TappedEventHandler, TextBlock, TextTrimming, TextWrapping, Thickness, UIElement, VerticalAlignment, Visibility, XamlRoot};
+use windows::Foundation::TimeSpan;
 use windows::UI::Color;
+use windows::UI::Composition::{AnimationIterationBehavior, ScalarKeyFrameAnimation, Visual};
 use windows_core::{HSTRING, Interface};
 
 use crate::commands::R;
@@ -46,6 +48,10 @@ const INSIDE: f64 = WIDTH - 2.0 * (1.0 + 12.0);
 /// How many favorites it lists.
 const ROWS: usize = 12;
 const REFRESH: Duration = Duration::from_millis(1500);
+/// How long a value a key asked for is shown, pulsing, before the set has said it's so: after that, what the set says.
+const ASKED_FOR: Duration = Duration::from_secs(3);
+/// One breath of that pulse, in ms.
+const PULSE_MS: i64 = 700;
 
 /// The logo, in pixels and on screen.
 const LOGO_PIXELS: (u32, u32) = (176, 72);
@@ -91,6 +97,10 @@ struct Remote {
     nuke: TextBlock,
     top: TextBlock,
     volume: TextBlock,
+    /// The values of the rows with keys for less and more (the highest quality, the volume, how many TwaTVs come by
+    /// themselves), by `Stepped`: their visuals, to pulse while a press is on its way, and the pulse.
+    values: [Visual; 3],
+    pulse: ScalarKeyFrameAnimation,
     sound: TextBlock,
     heading: TextBlock,
     /// The heading and its key for another favorite; or, with none yet, the big key for the first.
@@ -128,6 +138,8 @@ thread_local! {
     static EXPLAINING: Cell<Option<t::Id>> = const { Cell::new(None) };
     /// The remove key has been pressed once, and is asking.
     static ARMED: Cell<bool> = const { Cell::new(false) };
+    /// What each row with keys for less and more (by `Stepped`) last said, and what presses have asked of it since.
+    static STEPPED: RefCell<[(Steps, Asked); 3]> = RefCell::new(Default::default());
     /// The A's switch is on, as the A last said, and whether the pointer's on it.
     static SETS_ON: Cell<bool> = const { Cell::new(false) };
     static ON_SWITCH: Cell<bool> = const { Cell::new(false) };
@@ -192,22 +204,132 @@ fn across(items: &[UIElement]) -> R<StackPanel> {
     Ok(row)
 }
 
-/// Shows what the set says a moment after a press, when it has acted on it; and again a little later, for one that took longer.
+/// Shows what the set says a moment after a press, when it has acted on it; and again a little later, for one that took longer
+/// (a change to the settings is written, then read again, before the set says it).
 fn soon() {
     std::thread::spawn(|| {
-        for wait in [120, 300] {
+        for wait in [120, 180, 300, 400, 600] {
             std::thread::sleep(Duration::from_millis(wait));
             crate::meters::on_ui(refresh);
         }
     });
 }
 
-/// Says `button` was pressed, to the set the remote's for.
+/// Says `button` was pressed, to the set the remote's for. A key for less or more shows what it asked for at once.
 fn press(button: Button) {
     if let Some(source) = source() {
         crate::screen::press(&source, button);
     }
+    let asked = match button {
+        Button::QualityDown => Some((Stepped::Top, -1)),
+        Button::QualityUp => Some((Stepped::Top, 1)),
+        Button::VolumeDown => Some((Stepped::Volume, -1)),
+        Button::VolumeUp => Some((Stepped::Volume, 1)),
+        Button::FewerSets => Some((Stepped::Sets, -1)),
+        Button::MoreSets => Some((Stepped::Sets, 1)),
+        _ => None,
+    };
+    if let Some((row, by)) = asked {
+        STEPPED.with_borrow_mut(|rows| {
+            let (said, asked) = &mut rows[row as usize];
+            asked.press(said, by, Instant::now());
+        });
+        REMOTE.with_borrow(|r| {
+            if let Some(r) = r
+                && let Err(e) = show_stepped(r, row)
+            {
+                crate::log(format!("remote: {e}"));
+            }
+        });
+    }
     soon();
+}
+
+/// The rows with keys for less and more.
+#[derive(Clone, Copy)]
+enum Stepped {
+    Top,
+    Volume,
+    Sets,
+}
+
+/// What a row with keys for less and more shows, as the set last said: its value, and what one press after another of the key
+/// for less, and of the key for more, would make it, nearest first.
+#[derive(Default, PartialEq, Debug, Clone)]
+struct Steps {
+    now: String,
+    lower: Vec<String>,
+    higher: Vec<String>,
+}
+
+impl Steps {
+    /// From the set's words: the value, then the two lists, comma-separated.
+    fn read(now: &str, lower: &str, higher: &str) -> Steps {
+        let list = |l: &str| l.split(',').filter(|v| !v.is_empty()).map(String::from).collect();
+        Steps { now: now.to_string(), lower: list(lower), higher: list(higher) }
+    }
+
+    /// What `steps` presses (of the key for less, under 0) from here make it, stopping at the ends.
+    fn after(&self, steps: i32) -> &str {
+        let way = if steps < 0 { &self.lower } else { &self.higher };
+        match (steps.unsigned_abs() as usize).min(way.len()) {
+            0 => &self.now,
+            n => &way[n - 1],
+        }
+    }
+}
+
+/// What presses of a row's keys have asked for, while the set hasn't said it's done: where they started from and how many steps
+/// they've gone, what that makes it, and when the last was.
+#[derive(Default, PartialEq, Debug)]
+struct Asked {
+    from: Steps,
+    steps: i32,
+    wants: Option<String>,
+    at: Option<Instant>,
+}
+
+impl Asked {
+    /// One more press, `by` one step, while the set says `said`.
+    fn press(&mut self, said: &Steps, by: i32, now: Instant) {
+        if self.wants.is_none() {
+            (self.from, self.steps) = (said.clone(), 0);
+        }
+        let ends = (-(self.from.lower.len() as i32), self.from.higher.len() as i32);
+        self.steps = (self.steps + by).clamp(ends.0, ends.1);
+        let wants = self.from.after(self.steps).to_string();
+        // Back where it was, or pressed at an end: nothing to wait for.
+        self.wants = (wants != said.now).then_some(wants);
+        self.at = Some(now);
+    }
+
+    /// What the set says, and what was asked for while it's still on its way. That's over when the set says so, or when it's been
+    /// too long since the last press, after which the set's word is the one shown.
+    fn show<'a>(&mut self, said: &'a Steps, now: Instant) -> (&'a str, Option<String>) {
+        let late = self.at.is_none_or(|at| now.duration_since(at) > ASKED_FOR);
+        if late || self.wants.as_deref() == Some(said.now.as_str()) {
+            self.wants = None;
+        }
+        (said.now.as_str(), self.wants.clone())
+    }
+}
+
+/// Shows row `row`'s value: what a press asked for, pulsing, while it's on its way; else what the set says.
+fn show_stepped(r: &Remote, row: Stepped) -> R<()> {
+    let text = [&r.top, &r.volume, &r.sets_value][row as usize];
+    let visual = &r.values[row as usize];
+    let (said, wants) = STEPPED.with_borrow_mut(|rows| {
+        let (said, asked) = &mut rows[row as usize];
+        let (said, wants) = asked.show(said, Instant::now());
+        (said.to_string(), wants)
+    });
+    text.SetText(&HSTRING::from(wants.as_deref().unwrap_or(&said))).map_err(w)?;
+    if wants.is_some() {
+        visual.StartAnimation(&HSTRING::from("Opacity"), &r.pulse).map_err(w)
+    } else {
+        visual.StopAnimation(&HSTRING::from("Opacity")).map_err(w)?;
+        visual.SetOpacity(1.0).map_err(w)
+    }
 }
 
 /// A second tap quick on the first is a double tap to XAML, and no tap at all: on key `k`, where every press counts, it's
@@ -567,6 +689,8 @@ fn build(root: &XamlRoot) -> R<Remote> {
     top_value.SetVerticalAlignment(VerticalAlignment::Center).map_err(w)?;
     let (lower, higher) = (stepper(MINUS, Button::QualityDown)?, stepper(PLUS, Button::QualityUp)?);
     higher.SetMargin(thickness(0.0, 0.0, 0.0, 0.0)).map_err(w)?;
+    every_tap_counts(&lower, || press(Button::QualityDown))?;
+    every_tap_counts(&higher, || press(Button::QualityUp))?;
     let quality = across(&[ui(&name)?, ui(&top_value)?, ui(&lower)?, ui(&higher)?])?;
     quality.SetMargin(thickness(0.0, 2.0, 0.0, 0.0)).map_err(w)?;
 
@@ -578,6 +702,8 @@ fn build(root: &XamlRoot) -> R<Remote> {
     loud_value.SetVerticalAlignment(VerticalAlignment::Center).map_err(w)?;
     let (quieter, louder) = (stepper(MINUS, Button::VolumeDown)?, stepper(PLUS, Button::VolumeUp)?);
     louder.SetMargin(thickness(0.0, 0.0, 0.0, 0.0)).map_err(w)?;
+    every_tap_counts(&quieter, || press(Button::VolumeDown))?;
+    every_tap_counts(&louder, || press(Button::VolumeUp))?;
     let loudness = across(&[ui(&loud_name)?, ui(&loud_value)?, ui(&quieter)?, ui(&louder)?])?;
     loudness.SetMargin(thickness(0.0, 4.0, 0.0, 0.0)).map_err(w)?;
 
@@ -654,7 +780,17 @@ fn build(root: &XamlRoot) -> R<Remote> {
     popup.SetChild(&el).map_err(w)?;
     popup.SetShouldConstrainToRootBounds(false).map_err(w)?;
     popup.SetXamlRoot(root).map_err(w)?;
-    Ok(Remote { popup, head, controls, handle, state, light: dot, title, about, lowered, via, warn, warn_words, plan, power, follow, stay, only, way_hint, nuke, top: top_value, volume: loud_value, sound, heading, heading_row, first, rows, sets, sets_name, said, sets_value, fewer, more, switch_name, track, knob, switch_state, source: String::new(), placed: None })
+    // The values of the rows with keys for less and more breathe while what a press asked for is on its way: their visuals, asked
+    // for once (each is slow to get), and one pulse for them all, made once too.
+    let visual = |t: &TextBlock| ElementCompositionPreview::GetElementVisual(&ui(t)?).map_err(w);
+    let values = [visual(&top_value)?, visual(&loud_value)?, visual(&sets_value)?];
+    let pulse = values[0].Compositor().and_then(|c| c.CreateScalarKeyFrameAnimation()).map_err(w)?;
+    pulse.InsertKeyFrame(0.0, 1.0).map_err(w)?;
+    pulse.InsertKeyFrame(0.5, 0.3).map_err(w)?;
+    pulse.InsertKeyFrame(1.0, 1.0).map_err(w)?;
+    pulse.SetDuration(TimeSpan { Duration: PULSE_MS * 10_000 }).map_err(w)?;
+    pulse.SetIterationBehavior(AnimationIterationBehavior::Forever).map_err(w)?;
+    Ok(Remote { values, pulse, popup, head, controls, handle, state, light: dot, title, about, lowered, via, warn, warn_words, plan, power, follow, stay, only, way_hint, nuke, top: top_value, volume: loud_value, sound, heading, heading_row, first, rows, sets, sets_name, said, sets_value, fewer, more, switch_name, track, knob, switch_state, source: String::new(), placed: None })
 }
 
 /// What a set says about itself.
@@ -671,9 +807,9 @@ struct Info {
     /// Where the picture comes from, and what's missing.
     via: String,
     warn: String,
-    /// The highest quality, for every set, and how loud they are.
-    top: String,
-    volume: String,
+    /// The highest quality, for every set, and how loud they are, with what their keys would make them.
+    top: Steps,
+    volume: Steps,
     /// How many seconds ago it last looked at who's live.
     seen: Option<u64>,
     favorites: Vec<(String, bool)>,
@@ -697,8 +833,8 @@ fn read(info: &str) -> Info {
             ["low", why] => out.low = why.to_string(),
             ["via", via] => out.via = via.to_string(),
             ["warn", warn] => out.warn = warn.to_string(),
-            ["top", top] => out.top = top.to_string(),
-            ["vol", volume] => out.volume = volume.to_string(),
+            ["top", top, lower, higher] => out.top = Steps::read(top, lower, higher),
+            ["vol", volume, quieter, louder] => out.volume = Steps::read(volume, quieter, louder),
             ["seen", ago] => out.seen = ago.parse().ok(),
             ["live", live] => out.live = *live == "1",
             ["fav", handle, live] => out.favorites.push((handle.to_string(), *live != "0")),
@@ -743,7 +879,9 @@ fn show_status(r: &Remote) -> R<()> {
     if let Some((more, on, fewest, most)) = sets {
         let [how_many, switch, yes, no] = &info.sets_words;
         r.sets_name.SetText(&HSTRING::from(how_many.as_str())).map_err(w)?;
-        r.sets_value.SetText(&HSTRING::from(more.to_string())).map_err(w)?;
+        let steps = Steps { now: more.to_string(), lower: (fewest..more).rev().map(|n| n.to_string()).collect(), higher: (more + 1..=most).map(|n| n.to_string()).collect() };
+        STEPPED.with_borrow_mut(|rows| rows[Stepped::Sets as usize].0 = steps);
+        show_stepped(r, Stepped::Sets)?;
         // A key that can go no further is dimmed; pressing it does nothing.
         ui(&r.fewer)?.SetOpacity(if more > fewest { 1.0 } else { 0.4 }).map_err(w)?;
         ui(&r.more)?.SetOpacity(if more < most { 1.0 } else { 0.4 }).map_err(w)?;
@@ -772,8 +910,9 @@ fn show_status(r: &Remote) -> R<()> {
     r.only.SetBackground(&brush(if screen.only { ACCENT } else { KEY })?).map_err(w)?;
     CHOSEN.set(if screen.only { 2 } else if screen.shuffle { 1 } else { 0 });
     r.way_hint.SetText(&HSTRING::from(hint_text())).map_err(w)?;
-    r.top.SetText(&HSTRING::from(info.top.as_str())).map_err(w)?;
-    r.volume.SetText(&HSTRING::from(info.volume.as_str())).map_err(w)?;
+    STEPPED.with_borrow_mut(|rows| (rows[Stepped::Top as usize].0, rows[Stepped::Volume as usize].0) = (info.top, info.volume));
+    show_stepped(r, Stepped::Top)?;
+    show_stepped(r, Stepped::Volume)?;
     r.heading.SetText(&HSTRING::from(heading_text(info.seen))).map_err(w)?;
     r.sound.SetText(&HSTRING::from(if screen.muted { SOUND_OFF } else { SOUND_ON })).map_err(w)?;
     r.power.SetBackground(&brush(if screen.tv_on { KEY } else { ACCENT })?).map_err(w)?;
@@ -886,6 +1025,7 @@ pub(crate) fn close() {
     POINTED.set(None);
     EXPLAINING.set(None);
     ON_SWITCH.set(false);
+    STEPPED.with_borrow_mut(|rows| *rows = Default::default());
     if ARMED.get() {
         calm_down();
     }
@@ -910,9 +1050,9 @@ mod tests {
 
     #[test]
     fn what_a_set_says_is_read() {
-        let info = read("now\tcrab\tpinching things\tJust Chatting\t720p60\tLive\nlive\t1\nhow\tSwitches if lobster goes live\ntop\t480p\nseen\t40\nfav\tcrab\t1\nfav\tlobster\t0\n");
+        let info = read("now\tcrab\tpinching things\tJust Chatting\t720p60\tLive\nlive\t1\nhow\tSwitches if lobster goes live\ntop\t480p\t360p,160p\t720p\nseen\t40\nfav\tcrab\t1\nfav\tlobster\t0\n");
         assert!(info.live, "the light's own line, whatever the words say");
-        assert_eq!(info.top, "480p");
+        assert_eq!(info.top.now, "480p");
         assert_eq!(info.plan, "Switches if lobster goes live");
         assert_eq!(info.seen, Some(40));
         assert_eq!(info.handle, "crab");
@@ -923,6 +1063,38 @@ mod tests {
         let missing = read("via\t\nwarn\tLive video needs Streamlink, which isn't installed\n");
         assert_eq!((missing.via.as_str(), missing.warn.as_str()), ("", "Live video needs Streamlink, which isn't installed"));
         assert_eq!(read("via\tLive video through Streamlink 8.6.3-1\nwarn\t\n").via, "Live video through Streamlink 8.6.3-1");
+    }
+
+    #[test]
+    fn a_press_shows_what_it_asked_for_until_the_set_says_so() {
+        let said = Steps::read("480p", "360p,160p", "720p,720p60,1080p60");
+        assert_eq!(read("top\t480p\t360p,160p\t720p,720p60,1080p60\n").top, said);
+        let t0 = Instant::now();
+        let mut asked = Asked::default();
+        assert_eq!(asked.show(&said, t0), ("480p", None), "nothing asked");
+        asked.press(&said, 1, t0);
+        assert_eq!(asked.show(&said, t0).1.as_deref(), Some("720p"), "shown at once");
+        asked.press(&said, 1, t0);
+        assert_eq!(asked.show(&said, t0).1.as_deref(), Some("720p60"), "a second press before the first is done");
+        let partway = Steps::read("720p", "480p,360p,160p", "720p60,1080p60");
+        assert_eq!(asked.show(&partway, t0).1.as_deref(), Some("720p60"), "the set's done one of them");
+        let done = Steps::read("720p60", "720p,480p,360p,160p", "1080p60");
+        assert_eq!(asked.show(&done, t0), ("720p60", None), "the set says so");
+
+        asked.press(&said, -1, t0);
+        assert_eq!(asked.show(&said, t0).1.as_deref(), Some("360p"), "one press is one step");
+        for _ in 0..5 {
+            asked.press(&said, -1, t0);
+        }
+        assert_eq!(asked.show(&said, t0).1.as_deref(), Some("160p"), "no further than the end");
+        assert_eq!(asked.show(&said, t0 + ASKED_FOR + Duration::from_millis(1)), ("480p", None), "too long: what the set says");
+
+        let top = Steps::read("1080p60", "720p60,720p", "");
+        asked.press(&top, 1, t0);
+        assert_eq!(asked.show(&top, t0), ("1080p60", None), "at the end, nothing to wait for");
+        asked.press(&said, 1, t0);
+        asked.press(&said, -1, t0);
+        assert_eq!(asked.show(&said, t0), ("480p", None), "and back again");
     }
 
     #[test]

@@ -252,21 +252,48 @@ pub fn add_set(config: &mut Config) {
 pub fn step_quality(config: &mut Config, by: i32) {
     if by != 0 {
         let t = config.twatch.get_or_insert_with(Default::default);
-        // One that isn't any of them steps from the usual.
-        let at = QUALITIES.iter().position(|q| *q == t.top_quality).or_else(|| QUALITIES.iter().position(|q| *q == USUAL_QUALITY)).unwrap_or(0) as i32;
-        t.top_quality = QUALITIES[(at + by).clamp(0, QUALITIES.len() as i32 - 1) as usize].to_string();
+        t.top_quality = quality_after(&t.top_quality, by).to_string();
     }
+}
+
+/// The highest quality `by` steps from `top`, stopping at either end. One that isn't any of them steps from the usual.
+fn quality_after(top: &str, by: i32) -> String {
+    let at = QUALITIES.iter().position(|q| *q == top).or_else(|| QUALITIES.iter().position(|q| *q == USUAL_QUALITY)).unwrap_or(0) as i32;
+    QUALITIES[(at + by).clamp(0, QUALITIES.len() as i32 - 1) as usize].to_string()
 }
 
 /// Steps every set's volume `by` tens, from 0 to 100.
 pub fn step_volume(config: &mut Config, by: i32) {
     if by != 0 {
         let t = config.twatch.get_or_insert_with(Default::default);
-        let now = t.volume.min(100) as i32;
-        // Onto the tens first, from wherever a hand-written value put it.
-        let to = if by > 0 { (now / 10 + by) * 10 } else { ((now + 9) / 10 + by) * 10 };
-        t.volume = to.clamp(0, 100) as u32;
+        t.volume = volume_after(t.volume, by);
     }
+}
+
+/// The volume `by` tens from `now`, from 0 to 100: onto the tens first, from wherever a hand-written value put it.
+fn volume_after(now: u32, by: i32) -> u32 {
+    let now = now.min(100) as i32;
+    let to = if by > 0 { (now / 10 + by) * 10 } else { ((now + 9) / 10 + by) * 10 };
+    to.clamp(0, 100) as u32
+}
+
+/// What `now` is shown as, then what one press after another of the key for less, and of the key for more, would make it, nearest
+/// first, each stopping at its end; tab-separated, for the remote, which shows what a press asked for before the set has done it.
+fn steps_from<T: PartialEq + Clone>(now: T, after: impl Fn(&T, i32) -> T, show: impl Fn(&T) -> String) -> String {
+    let way = |by: i32| {
+        let (mut at, mut out) = (now.clone(), Vec::new());
+        // A step that goes nowhere is the end; and never more steps than there could be, whatever `after` does.
+        for _ in 0..101 {
+            let next = after(&at, by);
+            if next == at {
+                break;
+            }
+            out.push(show(&next));
+            at = next;
+        }
+        out.join(",")
+    };
+    format!("{}\t{}\t{}", show(&now), way(-1), way(1))
 }
 
 /// Whether Windows says the internet connection is metered: a data cap, paying by the byte, roaming, or over the limit. Asked at
@@ -1717,7 +1744,10 @@ impl Running {
             let (quality, lowered) = s.quality(setup);
             let now = format!("now\t{}\t{}\t{}\t{}\t{}\nlive\t{}\nlow\t{}\n", s.showing.as_deref().or(s.only.as_deref()).unwrap_or(""), clean(&title), clean(&category), clean(&quality), clean(state), u8::from(live), clean(&lowered));
             let seen = checked.map_or(String::new(), |ago| format!("seen\t{ago}\n"));
-            s.screen.set_info(&format!("{now}how\t{}\nvia\t{}\nwarn\t{}\ntop\t{}\nvol\t{}%\n{seen}{list}", clean(&plan), clean(&via), clean(&warn), setup.top, setup.volume));
+            // The quality and the volume, each with what its keys would make it.
+            let top = steps_from(clean(&setup.top).replace(',', " "), |q, by| quality_after(q, by), String::clone);
+            let volume = steps_from(setup.volume.min(100), |v, by| volume_after(*v, by), |v| format!("{v}%"));
+            s.screen.set_info(&format!("{now}how\t{}\nvia\t{}\nwarn\t{}\ntop\t{top}\nvol\t{volume}\n{seen}{list}", clean(&plan), clean(&via), clean(&warn)));
             // A set's shuffle light is its hold: the one says it'll wander off, and the other that it won't.
             s.screen.set_status(Status { tv_on: s.on, collapsed: s.small && !s.on, modern: true, muted: s.muted, shuffle: !s.follows(), only: s.only.is_some(), ..Status::default() });
         }
@@ -2050,6 +2080,17 @@ mod tests {
         c.twatch.as_mut().unwrap().top_quality = "8k".into();
         step_quality(&mut c, -1);
         assert_eq!(c.twatch.as_ref().unwrap().top_quality, "360p", "one that's none of them steps from the usual");
+    }
+
+    #[test]
+    fn the_remote_is_told_what_its_keys_would_do() {
+        let top = |q: &str| steps_from(q.to_string(), |q, by| quality_after(q, by), String::clone);
+        assert_eq!(top("480p"), "480p\t360p,160p\t720p,720p60,1080p60");
+        assert_eq!(top("1080p60"), "1080p60\t720p60,720p,480p,360p,160p\t", "nothing more at the top");
+        assert_eq!(top("8k"), "8k\t360p,160p\t720p,720p60,1080p60", "from the usual, as the keys go");
+        let volume = |v: u32| steps_from(v, |v, by| volume_after(*v, by), |v| format!("{v}%"));
+        assert_eq!(volume(100), "100%\t90%,80%,70%,60%,50%,40%,30%,20%,10%,0%\t");
+        assert_eq!(volume(45), "45%\t40%,30%,20%,10%,0%\t50%,60%,70%,80%,90%,100%", "onto the tens first");
     }
 
     #[test]

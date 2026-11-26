@@ -1340,7 +1340,7 @@ up_says = "The next favorite that's live. It stays on them until their stream en
 down_says = "The live favorite before this one. It stays on them until their stream ends"
 # What every TwaTV shares, beside keys for less and more.
 all_twatvs = "All TwaTVs"
-top_quality = "Top quality"
+top_quality = "Target quality"
 volume = "Volume"
 # The heading over your favorites, with how long ago it looked at who's live.
 favorites = "Live Twatchlist channels"
