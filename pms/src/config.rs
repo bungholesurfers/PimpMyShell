@@ -268,6 +268,10 @@ pub struct Config {
     pub shuffle_seconds: Option<toml::Value>,
     #[serde(default, skip_serializing)]
     pub shuffle_jitter: Option<toml::Value>,
+    /// One of PimpMyShell's programs found holding far more memory than it needs (leaks.rs) is restarted without asking.
+    /// Off unless you say so: then a notice asks, and offers this.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub restart_leaks: bool,
     /// A notification when Explorer is holding a lot of ours (explorer.rs). Explorer is only ever restarted when you ask.
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub notify_explorer: bool,

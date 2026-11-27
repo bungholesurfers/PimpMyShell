@@ -188,6 +188,10 @@ pub struct Listener {
     db: Db,
 }
 
+/// How many notifications have arrived since the daemon started: for what watches Windows' notification service (leaks.rs)
+/// to say how many came while it was busy.
+pub(crate) static ARRIVED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// What's in the notification center, going by the notification platform's database: the newest id it has given out, how
 /// many notifications it holds, and the order of the last one. Any arrival or departure changes it.
 type Mark = (i64, i64, i64);
@@ -305,6 +309,7 @@ impl Listener {
             }
         }
         self.seen = ids;
+        ARRIVED.fetch_add(out.len() as u64, std::sync::atomic::Ordering::Relaxed);
         Ok(out)
     }
 

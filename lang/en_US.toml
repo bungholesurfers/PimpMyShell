@@ -1029,6 +1029,26 @@ explorer_heading = "Restart Explorer to free up memory?"
 explorer_detail = "Windows can't unload PimpMyShell from Explorer, so every update leaves an old copy behind until Explorer restarts. It has {taps} copies now, and it's using {megabytes} MB.\n\nYour taskbar goes away for a few seconds. We won't restart Explorer while a File Explorer window, a file copy or an Explorer dialog is open in it.\n\nNothing restarts unless you select Restart Explorer."
 explorer_fix = "Restart Explorer"
 explorer_hint = "You can restart it in PimpMyShell's Settings, under General."
+# One of PimpMyShell's own programs ({program}: pms-twatch.exe, say) is holding far more memory than it needs: {gigabytes} GB,
+# where the most it's needed before is {usual} GB. A fault in it. The notice asks before anything's done.
+leak_title = "{program} is using {gigabytes} GB of memory"
+leak_body = "That's far more than it needs. Select for what to do."
+leak_heading = "Restart {program}?"
+leak_detail = "{program}, a part of PimpMyShell, has {gigabytes} GB of memory to itself. The most it has needed before is {usual} GB. That's a fault in it, and it can leave your PC short of memory.\n\nRestarting it gives the memory back. What it was showing is gone for a few seconds, and a game being played on the PIMPBOX ends.\n\nPimpMyShell can also do this by itself whenever it happens, and only tell you."
+leak_detail_settings = "{program}, a part of PimpMyShell, has {gigabytes} GB of memory to itself. The most it has needed before is {usual} GB. That's a fault in it, and it can leave your PC short of memory.\n\nClosing PimpMyShell's settings window gives the memory back."
+leak_fix = "Restart it"
+leak_always = "Restart it, and by itself from now on"
+leak_hint = "Select the notification to choose what to do."
+leak_ended_title = "{program} was restarted"
+leak_ended_body = "It was using {gigabytes} GB of memory, far more than it needs."
+leak_ended_detail = "{program}, a part of PimpMyShell, had {gigabytes} GB of memory to itself, which is a fault in it. It was restarted, as your settings say to (restart_leaks), and the memory is back.\n\nA report would help us find the fault. It has PimpMyShell's log and settings in it."
+# Windows' own notification service (WpnUserService), which PimpMyShell asks about your notifications, is writing or holding
+# far more than notifications need: {megabytes} MB written in a minute, {holds} MB of memory, {arrived} notifications meanwhile.
+service_title = "Windows' notification service is very busy"
+service_body = "It wrote {megabytes} MB in a minute. Select for details."
+service_heading = "Windows' notification service is doing far more than it should"
+service_detail = "In the last minute, the Windows service that keeps your notifications (WpnUserService) wrote {megabytes} MB to its database, and it's holding {holds} MB of memory. {arrived} notifications arrived in that time, which doesn't account for it.\n\nPimpMyShell asks this service about your notifications to show them in the taskbar, and that may be part of the cause. A report would help us find out. It has PimpMyShell's log and settings in it, and nothing your notifications say.\n\nTo stop PimpMyShell asking, turn off notifications in the taskbar in Settings > Notifications."
+service_hint = "To help find out why, select Save a report in PimpMyShell's menu in the system tray."
 # The heading over why it wasn't, when Restart Explorer was selected.
 not_restarted = "Explorer wasn't restarted"
 # What the watchlist's called when its file has no name of its own.

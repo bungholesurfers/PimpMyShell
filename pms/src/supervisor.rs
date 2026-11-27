@@ -5,6 +5,8 @@
 //! - The daemon ends with 0 (Exit, `pms daemon stop`, the installer, a daemon already running): the supervisor ends too.
 //! - With 1, which is what Task Manager's End task and taskkill leave: ended on purpose, so it's left ended, as the watchdog does for
 //!   Explorer.
+//! - With 75: the daemon asked to be started again (leaks.rs: it was holding far more memory than it should). Started again at
+//!   once, and no crash.
 //! - Anything else (a crash's code, a panic's): started again, `--restarted`, after 2 s, then 30 s. A third time within 10 minutes it
 //!   gives up: the banners go back to Windows, the taskbar back as Windows has it, and a notification says so.
 //!
@@ -26,6 +28,8 @@ use crate::log;
 const MUTEX: PCWSTR = w!(r"Local\PimpMyShellSupervisor");
 /// Exit 1: ended from Task Manager, or by taskkill.
 const ENDED: u32 = 1;
+/// The daemon's own way of asking to be started again.
+pub const AGAIN: u32 = 75;
 /// The pauses before starting it again, and how many crashes within `WINDOW` are one too many.
 const AGAIN_AFTER: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(30)];
 const WINDOW: Duration = Duration::from_secs(10 * 60);
@@ -35,6 +39,8 @@ const WINDOW: Duration = Duration::from_secs(10 * 60);
 enum Next {
     Stop,
     LeaveEnded,
+    /// It asked to be started again.
+    Asked,
     Again(Duration),
     GiveUp,
 }
@@ -43,6 +49,7 @@ fn next(code: u32, crashes: &mut Vec<Instant>, now: Instant) -> Next {
     match code {
         0 => Next::Stop,
         ENDED => Next::LeaveEnded,
+        AGAIN => Next::Asked,
         _ => {
             crashes.retain(|t| now.saturating_duration_since(*t) < WINDOW);
             crashes.push(now);
@@ -98,6 +105,10 @@ pub fn run(args: &[std::ffi::OsString]) {
             Next::LeaveEnded => {
                 log("supervisor: the daemon was ended (exit code 1, as Task Manager or taskkill leave it); not starting it again");
                 break;
+            }
+            Next::Asked => {
+                log("supervisor: the daemon asked to be started again");
+                restarted = false;
             }
             Next::Again(pause) => {
                 log(format!("supervisor: the daemon stopped unexpectedly (exit code 0x{code:08X}); starting it again in {} s", pause.as_secs()));

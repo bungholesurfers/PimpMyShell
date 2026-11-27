@@ -113,6 +113,10 @@ extern "system" fn on_ctrl(_: u32) -> BOOL {
 }
 
 /// Whether a daemon is running (it holds the single-instance mutex).
+/// The daemon is ending to be started again (the supervisor does it, for the code pmsd ends with then): it was holding far
+/// more memory than it should (leaks.rs).
+pub static START_AGAIN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub fn running() -> bool {
     match unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, INSTANCE_MUTEX) } {
         Ok(h) => {
@@ -216,6 +220,8 @@ struct Daemon {
     stand_in: bool,
     /// When it was last worked out whether Explorer could do with a restart.
     explorer_checked: Option<Instant>,
+    /// What watches PimpMyShell's own programs' memory, and Windows' notification service.
+    leaks: crate::leaks::Watch,
     /// Since when the TAP's pipe has been something else's (`not_explorers`).
     impostor_since: Option<Instant>,
     /// Since when it's been an Explorer's that isn't the taskbar's (`between_explorers`).
@@ -1202,6 +1208,43 @@ impl Daemon {
         }
     }
 
+    /// Looks at what PimpMyShell's own programs hold, and at Windows' notification service (leaks.rs): a leak is restarted,
+    /// if the settings say it may be, or a notice asks; the service out of the ordinary is said, with its figures. True if
+    /// it's this daemon that's to be started again.
+    fn watch_memory(&mut self) -> bool {
+        let found = self.leaks.look(Instant::now(), toasts::ARRIVED.load(Ordering::Relaxed));
+        if let Some(busy) = &found.service {
+            log(format!("Windows' notification service wrote {} MB in the last minute and holds {} MB, with {} notification(s) arriving meanwhile: a notice says so", busy.wrote >> 20, busy.holds >> 20, busy.arrived));
+            self.notices.raise(notices::service_busy(busy));
+        }
+        let mut again = false;
+        for leak in found.leaks {
+            log(format!("{} (pid {}) holds {} MB, where the most it's held before is {} MB: {}", leak.program, leak.pid, leak.bytes >> 20, leak.usual >> 20, if self.config.restart_leaks { "it's restarted" } else { "a notice asks whether to restart it" }));
+            if self.config.restart_leaks && !leak.program.eq_ignore_ascii_case("pms-gui.exe") && !leak.program.eq_ignore_ascii_case("pms.exe") {
+                self.notices.raise(notices::leak_ended(&leak));
+                again |= self.end_leak(leak.pid, &leak.program);
+            } else {
+                self.notices.raise(notices::leak(&leak));
+            }
+        }
+        again
+    }
+
+    /// Ends `program` (process `pid`), which holds far too much memory: whoever started it starts it again. True if it's
+    /// this daemon: then it's for the loop to end, and the supervisor to start another.
+    fn end_leak(&mut self, pid: u32, program: &str) -> bool {
+        if pid == std::process::id() {
+            log("the daemon is started again, to give back the memory it holds");
+            START_AGAIN.store(true, Ordering::Relaxed);
+            return true;
+        }
+        match crate::leaks::end(pid, program) {
+            Ok(()) => log(format!("{program} (pid {pid}) was ended, to give back the memory it held; what started it starts it again")),
+            Err(e) => log(format!("{program} (pid {pid}) wasn't ended: {e}")),
+        }
+        false
+    }
+
     /// The notice about notification access was answered *Keep Windows notifications*: `[toasts]` off in the config
     /// (`enabled = false`, its settings kept). The reload that follows takes the feed down; the notice is over.
     fn keep_native_toasts(&mut self) {
@@ -1239,6 +1282,20 @@ impl Daemon {
                 tray::Command::UpdateConsent(Some(yes)) => self.set_update_consent(yes),
                 tray::Command::UpdateConsent(None) => log("update: the question was closed without an answer; nothing is checked, and it's asked again at the next start"),
                 tray::Command::KeepNativeToasts => self.keep_native_toasts(),
+                tray::Command::EndLeak(pid, always) => {
+                    // The process it was about, if it's still there: its number alone could be another's by now.
+                    let Some(program) = crate::procs::ours().into_iter().find(|p| p.pid == pid).map(|p| p.name) else { continue };
+                    if always {
+                        match config::set_top_level(&self.path, "restart_leaks", "true") {
+                            Ok(()) => log("a part of PimpMyShell that holds far too much memory is restarted without asking from now on, as asked"),
+                            Err(e) => log(format!("couldn't keep that in the config: {e}")),
+                        }
+                    }
+                    self.notices.clear("leak");
+                    if self.end_leak(pid, &program) {
+                        return true;
+                    }
+                }
                 tray::Command::StopConfirmingClicks => self.stop_confirming_clicks(),
                 tray::Command::SaveReport => {
                     let config = self.path.clone();
@@ -2129,6 +2186,7 @@ pub fn run(path: &Path) -> Result<(), String> {
         notices: Notices::default(),
         stand_in,
         explorer_checked: None,
+        leaks: crate::leaks::Watch::new(),
         impostor_since: None,
         between_since: None,
         told_trouble: false,
@@ -2228,6 +2286,9 @@ pub fn run(path: &Path) -> Result<(), String> {
             d.do_what_the_tvs_asked();
             d.do_what_the_sets_asked();
             d.look_after_explorer();
+            if d.watch_memory() {
+                break;
+            }
             if let Some(version) = crate::twatch::newer_streamlink() {
                 d.notices.raise(notices::newer_streamlink(&version, &crate::streamlink::version().unwrap_or_default()));
             }

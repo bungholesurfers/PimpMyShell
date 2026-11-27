@@ -66,6 +66,10 @@ language = "auto"
 # tv_intro_from = 1295
 # tv_intro_to   = 304
 
+# A part of PimpMyShell found holding far more memory than it needs (gigabytes more than it ever has: a fault in it) is
+# restarted without asking. Off by default: a notification asks first, and offers to turn this on.
+# restart_leaks = true
+
 # A notification when Explorer has at least 10 old copies of our DLL and 300 MB of memory. Explorer only restarts if you ask.
 # notify_explorer = false
 

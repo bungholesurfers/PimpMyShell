@@ -35,6 +35,8 @@ pub struct Notice {
     pub fix: Option<(&'static str, String)>,
     /// A second button, "Keep Windows notifications": the taskbar's toasts off, so the notice is over too.
     pub keep_native: bool,
+    /// Another thing to do about it, as `fix` is: a button's label, and what it does.
+    pub also: Option<(&'static str, String)>,
     /// What a click opens, in place of an explanation: there's nothing to explain.
     pub opens: Option<String>,
     /// A file to show in File Explorer, with a button of its own.
@@ -63,6 +65,7 @@ pub fn favorite_live(handles: &[String]) -> Notice {
         detail: String::new(),
         fix: None,
         keep_native: false,
+        also: None,
         opens: handles.first().map(|h| format!("https://www.twitch.tv/{h}")),
         reveal: None,
         hint: t::LIVE_HINT.t().into(),
@@ -81,6 +84,7 @@ pub fn console_spared() -> Notice {
         detail: t::SPARED_DETAIL.t().into(),
         fix: None,
         keep_native: false,
+        also: None,
         opens: None,
         reveal: None,
         hint: t::SPARED_BODY.t().into(),
@@ -100,12 +104,98 @@ pub fn iss_flushed(level: f32) -> Notice {
         detail: t::ISS_FLUSHED_DETAIL.with(&[("level", &level)]),
         fix: None,
         keep_native: false,
+        also: None,
         opens: None,
         reveal: None,
         hint: t::ISS_FLUSHED_HINT.t().into(),
         again: None,
         brief: false,
     }
+}
+
+/// Where restarting one of PimpMyShell's programs is the fix (`leak`): followed by `once` or `always`, and the process's
+/// number.
+const END_LEAK: &str = "pms:end-leak:";
+
+/// So many bytes, in gigabytes to one place.
+fn gigabytes(bytes: u64) -> String {
+    format!("{:.1}", bytes as f64 / (1u64 << 30) as f64)
+}
+
+/// One of PimpMyShell's programs is holding far more memory than it needs (leaks.rs). What to do about it is for you to
+/// choose: restart it, or have that done by itself from now on. The settings window is yours to close: nothing's offered.
+pub fn leak(found: &crate::leaks::Leak) -> Notice {
+    let ours_to_end = !found.program.eq_ignore_ascii_case("pms-gui.exe") && !found.program.eq_ignore_ascii_case("pms.exe");
+    let target = |how: &str| format!("{END_LEAK}{how}:{}", found.pid);
+    let words = [("program", found.program.clone()), ("gigabytes", gigabytes(found.bytes)), ("usual", gigabytes(found.usual))];
+    let words: Vec<(&str, &dyn std::fmt::Display)> = words.iter().map(|(key, value)| (*key, value as &dyn std::fmt::Display)).collect();
+    Notice {
+        key: "leak",
+        title: t::LEAK_TITLE.with(&words),
+        body: t::LEAK_BODY.t().into(),
+        heading: t::LEAK_HEADING.with(&words),
+        detail: if ours_to_end { t::LEAK_DETAIL } else { t::LEAK_DETAIL_SETTINGS }.with(&words),
+        fix: ours_to_end.then(|| (t::LEAK_FIX.t(), target("once"))),
+        keep_native: false,
+        also: ours_to_end.then(|| (t::LEAK_ALWAYS.t(), target("always"))),
+        opens: None,
+        reveal: None,
+        hint: t::LEAK_HINT.t().into(),
+        again: None,
+        brief: false,
+    }
+}
+
+/// One of PimpMyShell's programs was holding far more memory than it needs, and was restarted, as the settings say to.
+pub fn leak_ended(found: &crate::leaks::Leak) -> Notice {
+    let words = [("program", found.program.clone()), ("gigabytes", gigabytes(found.bytes))];
+    let words: Vec<(&str, &dyn std::fmt::Display)> = words.iter().map(|(key, value)| (*key, value as &dyn std::fmt::Display)).collect();
+    Notice {
+        key: "leak",
+        title: t::LEAK_ENDED_TITLE.with(&words),
+        body: t::LEAK_ENDED_BODY.with(&words),
+        heading: t::LEAK_ENDED_TITLE.with(&words),
+        detail: t::LEAK_ENDED_DETAIL.with(&words),
+        fix: Some((t::SAVE_REPORT.t(), REPORT.to_string())),
+        keep_native: false,
+        also: None,
+        opens: None,
+        reveal: None,
+        hint: t::LEAK_ENDED_BODY.with(&words),
+        again: None,
+        brief: false,
+    }
+}
+
+/// Windows' own notification service is writing or holding far more than notifications need (leaks.rs): said, with the
+/// figures, and a report offered, as PimpMyShell asks things of it and may be part of why.
+pub fn service_busy(busy: &crate::leaks::Busy) -> Notice {
+    let words: [(&str, &dyn std::fmt::Display); 3] = [("megabytes", &(busy.wrote >> 20)), ("holds", &(busy.holds >> 20)), ("arrived", &busy.arrived)];
+    Notice {
+        key: "notification service",
+        title: t::SERVICE_TITLE.t().into(),
+        body: t::SERVICE_BODY.with(&words),
+        heading: t::SERVICE_HEADING.t().into(),
+        detail: t::SERVICE_DETAIL.with(&words),
+        fix: Some((t::SAVE_REPORT.t(), REPORT.to_string())),
+        keep_native: false,
+        also: None,
+        opens: None,
+        reveal: None,
+        hint: t::SERVICE_HINT.t().into(),
+        again: None,
+        brief: false,
+    }
+}
+
+/// What a notice's button for a leak says to do (`END_LEAK`'s rest): which process, and whether always.
+fn leak_asked(rest: &str) -> Option<(u32, bool)> {
+    let (how, pid) = rest.split_once(':')?;
+    Some((pid.parse().ok()?, match how {
+        "once" => false,
+        "always" => true,
+        _ => return None,
+    }))
 }
 
 /// Where a restart of Explorer is the fix.
@@ -121,6 +211,7 @@ pub fn explorer_heavy(taps: usize, megabytes: u64) -> Notice {
         detail: t::EXPLORER_DETAIL.with(&[("taps", &taps), ("megabytes", &megabytes)]),
         fix: Some((t::EXPLORER_FIX.t(), RESTART_EXPLORER.into())),
         keep_native: false,
+        also: None,
         opens: None,
         reveal: None,
         hint: t::EXPLORER_HINT.t().into(),
@@ -152,6 +243,7 @@ pub fn watchlist(path: &Path, bad: &[(usize, String)]) -> Notice {
         detail: t::WATCHLIST_DETAIL.with(&[("lines", &lines)]),
         fix: Some((t::WATCHLIST_FIX.t(), path.display().to_string())),
         keep_native: false,
+        also: None,
         opens: None,
         reveal: Some(path.display().to_string()),
         hint: t::FIX_AND_SAVE.with(&[("name", &name)]),
@@ -178,6 +270,7 @@ pub fn settings_issues(path: &Path, issues: &[String]) -> Notice {
         detail: t::ISSUES_DETAIL.with(&[("issues", &said)]),
         fix: Some((t::OPEN_SETTINGS.t(), format!("{SETTINGS_ON}{page}"))),
         keep_native: false,
+        also: None,
         opens: None,
         reveal: Some(path.display().to_string()),
         hint: t::ISSUES_HINT.t().into(),
@@ -198,6 +291,7 @@ pub fn newer_settings(path: &Path) -> Notice {
         detail: t::NEWER_DETAIL.with(&[("name", &name)]),
         fix: None,
         keep_native: false,
+        also: None,
         opens: None,
         reveal: Some(path.display().to_string()),
         hint: t::NEWER_HINT.t().into(),
@@ -219,6 +313,7 @@ pub fn network_settings(path: &Path, error: &str) -> Notice {
         detail: t::NETWORK_DETAIL.with(&[("problem", &problem)]),
         fix: Some((t::OPEN_FILE.t(), path.display().to_string())),
         keep_native: false,
+        also: None,
         opens: None,
         reveal: Some(path.display().to_string()),
         hint: t::NETWORK_HINT.with(&[("name", &name)]),
@@ -237,6 +332,7 @@ pub fn notification_access() -> Notice {
         detail: t::ACCESS_DETAIL.t().into(),
         fix: Some((t::ACCESS_FIX.t(), "ms-settings:privacy-notifications".into())),
         keep_native: true,
+        also: None,
         opens: None,
         reveal: None,
         hint: t::ACCESS_HINT.t().into(),
@@ -260,6 +356,7 @@ pub fn newer_streamlink(version: &str, have: &str) -> Notice {
         detail: t::NEWER_STREAMLINK_DETAIL.with(&[("have", &have), ("url", &crate::streamlink::URL)]),
         fix: Some((t::TWATCH_SETTINGS.t(), TWATCH_SETTINGS.into())),
         keep_native: false,
+        also: None,
         opens: None,
         reveal: None,
         hint: t::NEWER_STREAMLINK_HINT.with(&[("version", &version)]),
@@ -279,6 +376,7 @@ pub fn no_streamlink() -> Notice {
         detail: t::NO_STREAMLINK_DETAIL.with(&[("url", &crate::streamlink::URL)]),
         fix: Some((t::TWATCH_SETTINGS.t(), TWATCH_SETTINGS.into())),
         keep_native: false,
+        also: None,
         opens: None,
         reveal: None,
         hint: t::NO_STREAMLINK_HINT.t().into(),
@@ -300,6 +398,7 @@ pub fn missing_part(file: &'static str) -> Notice {
         detail: t::MISSING_DETAIL.with(with),
         fix: Some((t::MISSING_FIX.t(), crate::update::RELEASES_PAGE.into())),
         keep_native: false,
+        also: None,
         opens: None,
         reveal: crate::parts::path("pmsd.exe").map(|p| p.display().to_string()),
         hint: t::MISSING_HINT.with(with),
@@ -320,6 +419,7 @@ pub fn stopped_unexpectedly(time: &str, cause: Option<&str>) -> Notice {
         detail: t::CRASHED_DETAIL.with(&[("time", &time), ("cause", &cause)]),
         fix: Some((t::OPEN_LOG.t(), pms_tap::logfile::Log::Daemon.path().display().to_string())),
         keep_native: false,
+        also: None,
         opens: None,
         reveal: None,
         hint: t::CRASHED_HINT.t().into(),
@@ -344,6 +444,7 @@ pub fn problem(what: &str, error: &str) -> Notice {
         detail: t::PROBLEM_DETAIL.with(&[("what", &what), ("error", &error)]),
         fix: Some((t::SAVE_REPORT.t(), REPORT.to_string())),
         keep_native: false,
+        also: None,
         opens: None,
         reveal: None,
         hint: t::PROBLEM_HINT.t().into(),
@@ -408,6 +509,7 @@ pub fn taskbar_replaced(name: Option<&str>) -> Notice {
         detail: t::REPLACED_DETAIL.with(&[("running", &running), ("way_back", &way_back)]),
         fix: Some((t::REPLACED_FIX.t(), SUPPORTED.to_string())),
         keep_native: false,
+        also: None,
         opens: None,
         reveal: None,
         hint: t::REPLACED_HINT.with(&[("way_back", &way_back)]),
@@ -433,6 +535,7 @@ pub fn toasts_refused(error: &str, around: &[&str]) -> Notice {
         detail: t::REFUSED_DETAIL.with(&[("why", &why), ("error", &error)]),
         fix: Some((t::SAVE_REPORT.t(), REPORT.to_string())),
         keep_native: false,
+        also: None,
         opens: None,
         reveal: None,
         hint: t::REFUSED_HINT.t().into(),
@@ -451,6 +554,7 @@ pub fn toasts_failed(error: &str) -> Notice {
         detail: t::FAILED_DETAIL.with(&[("error", &error)]),
         fix: None,
         keep_native: false,
+        also: None,
         opens: None,
         reveal: None,
         hint: t::FAILED_HINT.t().into(),
@@ -474,6 +578,7 @@ pub fn config(path: &Path, error: &str, kept: bool) -> Notice {
         detail: t::CONFIG_DETAIL.with(&[("now", &now), ("error", &error)]),
         fix: Some((t::CONFIG_FIX.t(), path.display().to_string())),
         keep_native: false,
+        also: None,
         opens: None,
         reveal: Some(path.display().to_string()),
         hint: t::CONFIG_HINT.with(&[("now", &now), ("name", &name)]),
@@ -555,15 +660,19 @@ impl Notices {
 
 /// A click on the notice's card: its explanation, and the fix if it's asked for. Waits, so: on a thread of its own.
 pub fn explain(n: &Notice) {
-    match choose(n) {
+    let asked = choose(n);
+    match asked {
         Choice::KeepNative => crate::tray::queue(crate::tray::Command::KeepNativeToasts),
         Choice::Reveal => {
             if let Some(file) = &n.reveal {
                 show_file(Path::new(file));
             }
         }
-        Choice::Fix => {
-            let Some((_, target)) = &n.fix else { return };
+        Choice::Fix | Choice::Also => {
+            let Some((_, target)) = (if asked == Choice::Also { &n.also } else { &n.fix }) else { return };
+            if let Some((pid, always)) = target.strip_prefix(END_LEAK).and_then(leak_asked) {
+                return crate::tray::queue(crate::tray::Command::EndLeak(pid, always));
+            }
             if target == REPORT {
                 return crate::tray::queue(crate::tray::Command::SaveReport);
             }
@@ -602,6 +711,8 @@ pub fn explain(n: &Notice) {
 pub enum Choice {
     /// Its fix (`fix`).
     Fix,
+    /// The other thing to do about it (`also`).
+    Also,
     /// *Keep Windows notifications* (`keep_native`).
     KeepNative,
     /// *Show in File Explorer* (`reveal`).
@@ -614,6 +725,7 @@ pub enum Choice {
 pub fn choose(n: &Notice) -> Choice {
     // Told apart by which they are, not by what they say: the words are the language's.
     let mut choices: Vec<(&str, Choice)> = n.fix.iter().map(|(label, _)| (*label, Choice::Fix)).collect();
+    choices.extend(n.also.iter().map(|(label, _)| (*label, Choice::Also)));
     if n.keep_native {
         choices.push((t::KEEP_NATIVE.t(), Choice::KeepNative));
     }

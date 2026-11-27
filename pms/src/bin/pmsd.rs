@@ -30,4 +30,8 @@ fn main() {
     if let Err(e) = pms::daemon::run(&path) {
         pms::log(format!("the daemon stopped: {e}"));
     }
+    // It ended to be started again: the supervisor knows by this.
+    if pms::daemon::START_AGAIN.load(std::sync::atomic::Ordering::Relaxed) {
+        std::process::exit(pms::supervisor::AGAIN as i32);
+    }
 }

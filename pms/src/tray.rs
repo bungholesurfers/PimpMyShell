@@ -46,6 +46,9 @@ pub enum Command {
     UpdateConsent(Option<bool>),
     /// Turn the taskbar's toasts off, notifications staying Windows' (asked from a notice: notices.rs).
     KeepNativeToasts,
+    /// Restart one of PimpMyShell's programs that's holding far too much memory (leaks.rs), as its notice was answered:
+    /// which process, and whether it's to be done without asking from now on.
+    EndLeak(u32, bool),
     /// *Shut up, computer*: stop asking before a notification opens something.
     StopConfirmingClicks,
     /// A notification did what it was clicked for: out of the notification center, as Windows does.

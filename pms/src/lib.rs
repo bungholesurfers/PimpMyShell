@@ -15,6 +15,7 @@ mod expr;
 mod hotmic;
 pub mod iss;
 mod lastrun;
+pub mod leaks;
 pub mod meters;
 pub mod net;
 mod nvml;
