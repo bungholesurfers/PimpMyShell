@@ -85,8 +85,8 @@ pub(crate) struct Shown {
     pub(crate) handle: HANDLE,
     pub(crate) chain: IDXGISwapChain1,
     pub(crate) back: Option<ID3D11Texture2D>,
-    width: u32,
-    height: u32,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
 }
 
 impl Drop for Shown {

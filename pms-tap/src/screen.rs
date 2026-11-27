@@ -358,6 +358,29 @@ pub(crate) fn tune(source: &str, channel: u32) {
     }
 }
 
+/// The remote of the screen called `source` wants a bigger picture of what it's playing, of so many pixels, or no longer.
+pub(crate) fn want_preview(source: &str, pixels: Option<(u32, u32)>) {
+    if let Some(screen) = screen(source) {
+        let (width, height) = pixels.unwrap_or((0, 0));
+        screen.want_preview(width, height);
+    }
+}
+
+/// The bigger picture on offer for the screen called `source`, if there's one: which offer it is, and a brush of it for
+/// `host`'s compositor (or why there's none: only a player's own surface is ever taken, as for the set's video).
+pub(crate) fn preview(source: &str, host: &Border) -> Option<(u64, R<CompositionSurfaceBrush>)> {
+    let (n, from, handle) = screen(source)?.preview();
+    if handle == 0 {
+        return None;
+    }
+    let brush = surface_of(host, from, handle).and_then(|(surface, _)| {
+        let brush = crate::meters::compositor(host)?.CreateSurfaceBrushWithSurface(&surface).map_err(w)?;
+        brush.SetStretch(CompositionStretch::Uniform).map_err(w)?;
+        Ok(brush)
+    });
+    Some((n, brush))
+}
+
 pub(crate) fn status(source: &str) -> Option<Status> {
     Some(screen(source)?.status())
 }

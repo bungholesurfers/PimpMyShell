@@ -48,6 +48,8 @@ const WIDTH: f64 = 257.0;
 /// gaps of 5, and a name, its value and two small keys (120 + 50 + 28 + 5 + 28). A row any wider is cut off at the right.
 const INSIDE: f64 = WIDTH - 2.0 * (1.0 + 12.0);
 /// How many favorites it lists.
+/// How tall the picture of what a set's playing is, in the remote: 16 to 9.
+const PREVIEW_HEIGHT: f64 = INSIDE * 9.0 / 16.0;
 const ROWS: usize = 12;
 const REFRESH: Duration = Duration::from_millis(1500);
 /// How long a value a key asked for is shown, pulsing, before the set has said it's so: after that, what the set says.
@@ -86,6 +88,8 @@ struct Remote {
     lowered: TextBlock,
     /// That Windows' own player is playing it, and why, if it is.
     fallback: TextBlock,
+    /// What the set's playing, bigger, while it's playing video: where the picture goes.
+    preview: Border,
     /// Where the picture comes from, and what's missing, if anything is.
     via: TextBlock,
     warn: Border,
@@ -768,7 +772,16 @@ fn build(root: &XamlRoot) -> R<Remote> {
         rows.push((line, dot, name));
     }
 
-    let head = panel(&[ui(&top)?, ui(&handle)?, ui(&title)?, ui(&about)?, ui(&lowered)?, ui(&fallback)?, ui(&via)?, ui(&warn)?])?;
+    // The picture: as wide as the remote's inside, 16 to 9, black until there's something on it, and not there at all
+    // until there's video to show.
+    let preview = Border::new().map_err(w)?;
+    preview.SetWidth(INSIDE).map_err(w)?;
+    preview.SetHeight(PREVIEW_HEIGHT).map_err(w)?;
+    preview.SetBackground(&brush(rgb(0, 0, 0))?).map_err(w)?;
+    preview.SetCornerRadius(corners(4.0)).map_err(w)?;
+    preview.SetMargin(thickness(0.0, 8.0, 0.0, 4.0)).map_err(w)?;
+    preview.SetVisibility(Visibility::Collapsed).map_err(w)?;
+    let head = panel(&[ui(&top)?, ui(&handle)?, ui(&title)?, ui(&about)?, ui(&lowered)?, ui(&fallback)?, ui(&preview)?, ui(&via)?, ui(&warn)?])?;
     let controls = panel(&[ui(&keys)?, ui(&plays)?, ui(&ways)?, ui(&way_hint)?, ui(&every)?, ui(&quality)?, ui(&loudness)?, ui(&first)?, ui(&heading_row)?, ui(&list)?, ui(&nuke_key)?])?;
     let (sets, [sets_name, sets_value, switch_name, switch_state], [fewer, more, track, knob]) = sets_part()?;
     let body = panel(&[logo()?, ui(&head)?, ui(&plan)?, ui(&sets)?, ui(&controls)?])?;
@@ -797,7 +810,63 @@ fn build(root: &XamlRoot) -> R<Remote> {
     pulse.InsertKeyFrame(1.0, 1.0).map_err(w)?;
     pulse.SetDuration(TimeSpan { Duration: PULSE_MS * 10_000 }).map_err(w)?;
     pulse.SetIterationBehavior(AnimationIterationBehavior::Forever).map_err(w)?;
-    Ok(Remote { values, pulse, popup, head, controls, handle, state, light: dot, title, about, lowered, fallback, via, warn, warn_words, plan, power, follow, stay, only, way_hint, nuke, top: top_value, volume: loud_value, sound, heading, heading_row, first, rows, sets, sets_name, said, sets_value, fewer, more, switch_name, track, knob, switch_state, source: String::new(), placed: None })
+    Ok(Remote { values, pulse, popup, head, controls, handle, state, light: dot, title, about, lowered, fallback, preview, via, warn, warn_words, plan, power, follow, stay, only, way_hint, nuke, top: top_value, volume: loud_value, sound, heading, heading_row, first, rows, sets, sets_name, said, sets_value, fewer, more, switch_name, track, knob, switch_state, source: String::new(), placed: None })
+}
+
+thread_local! {
+    /// The set whose bigger picture is asked for, the offer of it that's showing (0: none yet), and the sprite it's shown
+    /// on, made once and kept (stage.rs: a visual that's been on screen is never freed).
+    static PREVIEWING: RefCell<(String, u64)> = const { RefCell::new((String::new(), 0)) };
+    static PREVIEW_SPRITE: RefCell<Option<windows::UI::Composition::SpriteVisual>> = const { RefCell::new(None) };
+}
+
+/// The bigger picture of what `r`'s set is playing: asked for while there's `video` and the remote's up, and shown once
+/// its player offers it (a second or so after). Another set's, or none, is no longer asked for.
+fn show_preview(r: &Remote, video: bool) -> R<()> {
+    let (was, showing) = PREVIEWING.with_borrow(|p| p.clone());
+    if !was.is_empty() && (was != r.source || !video) {
+        crate::screen::want_preview(&was, None);
+        PREVIEWING.with_borrow_mut(|p| *p = (String::new(), 0));
+    }
+    if !video {
+        return r.preview.SetVisibility(Visibility::Collapsed).map_err(w);
+    }
+    // In the display's own pixels: a picture made the size it's shown.
+    let scale = r.placed.as_ref().and_then(|(root, ..)| root.RasterizationScale().ok()).unwrap_or(1.0);
+    crate::screen::want_preview(&r.source, Some(((INSIDE * scale).round() as u32, (PREVIEW_HEIGHT * scale).round() as u32)));
+    let showing = if was == r.source { showing } else { 0 };
+    let Some((offer, brush)) = crate::screen::preview(&r.source, &r.preview) else {
+        PREVIEWING.with_borrow_mut(|p| *p = (r.source.clone(), 0));
+        // Not offered yet (its player's only just been asked), or not to be had (a set Windows' own player plays): no
+        // picture until there is one, and a look again soon, not at the next of the remote's own.
+        if showing == 0 && was != r.source {
+            soon();
+        }
+        return r.preview.SetVisibility(Visibility::Collapsed).map_err(w);
+    };
+    if offer != showing {
+        let sprite = match PREVIEW_SPRITE.with_borrow(Clone::clone) {
+            Some(sprite) => sprite,
+            None => {
+                let sprite = crate::stage::sprite(&crate::meters::compositor(&r.preview)?)?;
+                ElementCompositionPreview::SetElementChildVisual(&ui(&r.preview)?, &sprite.cast::<Visual>().map_err(w)?).map_err(w)?;
+                PREVIEW_SPRITE.with_borrow_mut(|kept| *kept = Some(sprite.clone()));
+                sprite
+            }
+        };
+        sprite.SetSize(windows_numerics::Vector2 { X: INSIDE as f32, Y: PREVIEW_HEIGHT as f32 }).map_err(w)?;
+        sprite.SetBrush(&brush?).map_err(w)?;
+        PREVIEWING.with_borrow_mut(|p| *p = (r.source.clone(), offer));
+    }
+    r.preview.SetVisibility(Visibility::Visible).map_err(w)
+}
+
+/// The remote's closed: no bigger picture is wanted of anything.
+fn end_preview() {
+    let (was, _) = PREVIEWING.with_borrow_mut(std::mem::take);
+    if !was.is_empty() {
+        crate::screen::want_preview(&was, None);
+    }
 }
 
 /// What a set says about itself.
@@ -912,6 +981,8 @@ fn show_status(r: &Remote) -> R<()> {
     say(&r.about, &about.join("  ·  "))?;
     say(&r.lowered, &info.low)?;
     say(&r.fallback, &info.old)?;
+    // Live video (its line says what plays it): the picture, bigger.
+    show_preview(r, live && !info.via.is_empty())?;
     say(&r.via, &info.via)?;
     say(&r.warn_words, &info.warn)?;
     r.warn.SetVisibility(if info.warn.is_empty() { Visibility::Collapsed } else { Visibility::Visible }).map_err(w)?;
@@ -1032,6 +1103,7 @@ pub(crate) fn show(root: &XamlRoot, source: &str, left: f64, top: f64, width: f6
 
 pub(crate) fn close() {
     OPENED.fetch_add(1, Ordering::Relaxed);
+    end_preview();
     UNFOLDED.set(false);
     POINTED.set(None);
     EXPLAINING.set(None);

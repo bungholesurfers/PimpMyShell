@@ -20,12 +20,15 @@
 //!                                             its master playlist
 //!   <slot> stop
 //!   <slot> cap, floor, mute, volume, direct, media, title       as main.rs has them
+//!   <slot> preview <width> <height>           a bigger picture of this stream as well, on a surface of its own, for the
+//!                                             set's remote to show while it's up (0 0: no longer)
 //!
 //! What it says is as main.rs has it, each line starting with its stream's slot, and
 //!
 //!   <slot> surface <handle> <x> <y> <width> <height> <across> <down>
 //!
-//! the surface every stream's on, here, and the part of it that's this stream's, in pixels, with the surface's size. A
+//! the surface every stream's on, here, and the part of it that's this stream's, in pixels, with the surface's size; and
+//! `<slot> preview <handle>`, the surface its bigger picture's on (0: none any more). A
 //! stream the engine can't play says `fallback` and is over: the daemon starts a player of its own for it (main.rs), which
 //! has Windows' MediaPlayer play it.
 
@@ -49,6 +52,8 @@ const ACROSS: u32 = 5;
 const DOWN: u32 = 2;
 /// The pixels between two streams' parts, so that neither's edge takes on the other's colours where it's shown.
 const GAP: u32 = 2;
+/// The biggest a stream's bigger picture is drawn, in pixels.
+const MOST_PREVIEW: (u32, u32) = (960, 540);
 /// The beats a second everything's timed by.
 const BEATS: u32 = 60;
 
@@ -69,6 +74,9 @@ struct Stream {
     said: u64,
     complained: bool,
     told_no_controls: bool,
+    /// A bigger picture of it as well, for its set's remote: the size wanted, and the surface it's drawn on.
+    preview_wanted: Option<(u32, u32)>,
+    preview: Option<engine::Free<Shown>>,
 }
 
 enum Slot {
@@ -264,7 +272,7 @@ fn play(slots: &Slots, device: &ID3D11Device, slot: usize, words: &str, proxy: O
         match made {
             Ok(playing) if ours => {
                 let Slot::Starting(_, told) = std::mem::replace(&mut all[slot], Slot::Empty) else { return };
-                let mut stream = Stream { playing, screen, upkeep: Upkeep::new(), began: Instant::now(), cap, floor, direct: false, new: false, drawn: false, said: 0, complained: false, told_no_controls: false };
+                let mut stream = Stream { playing, screen, upkeep: Upkeep::new(), began: Instant::now(), cap, floor, direct: false, new: false, drawn: false, said: 0, complained: false, told_no_controls: false, preview_wanted: None, preview: None };
                 for line in told {
                     let (word, words) = line.split_once(' ').unwrap_or((line.as_str(), ""));
                     tell(&mut stream, word, words);
@@ -302,6 +310,12 @@ fn tell(stream: &mut Stream, word: &str, words: &str) {
             stream.direct = value != 0;
             Ok(())
         }
+        "preview" => {
+            let mut sizes = words.split_whitespace().filter_map(|n| n.parse::<u32>().ok());
+            let size = (sizes.next().unwrap_or(0).min(MOST_PREVIEW.0), sizes.next().unwrap_or(0).min(MOST_PREVIEW.1));
+            stream.preview_wanted = Some(size).filter(|(width, height)| *width > 0 && *height > 0);
+            Ok(())
+        }
         // Windows' media controls are MediaPlayer's: the engine doesn't put itself there.
         "media" if value != 0 && !stream.told_no_controls => {
             stream.told_no_controls = true;
@@ -325,6 +339,38 @@ fn never_started(stream: &Stream) -> Option<String> {
     }
     // A stream that doesn't come at all (a proxy that won't) isn't the engine's doing: the daemon tries again, as ever.
     (first.is_none() && stream.began.elapsed() > FIRST_SEGMENT).then(|| format!("failed no segment came in {} s", FIRST_SEGMENT.as_secs()))
+}
+
+/// The stream's new frame onto its bigger picture as well, if its set's remote wants one: on a surface of its own, made (and
+/// said) when it's first wanted or wanted another size, and let go of (and said) when it's no longer wanted. Presented by
+/// itself: it's one stream, for as long as a remote's up.
+fn bigger(stream: &mut Stream, device: &ID3D11Device) {
+    let Some((width, height)) = stream.preview_wanted else {
+        if stream.preview.take().is_some() {
+            stream.playing.said.say("preview 0");
+        }
+        return;
+    };
+    if stream.preview.as_ref().is_none_or(|s| (s.0.width, s.0.height) != (width, height)) {
+        stream.preview = match frames::shown(device, width, height) {
+            Ok(s) => {
+                stream.playing.said.say(&format!("preview {}", s.handle.0 as usize));
+                Some(engine::Free(s))
+            }
+            Err(e) => {
+                stream.playing.said.say(&format!("note frames: no bigger picture for the remote: {e}"));
+                stream.preview_wanted = None;
+                None
+            }
+        };
+    }
+    let Some(engine::Free(s)) = &stream.preview else { return };
+    let drawn = s.back.as_ref().ok_or_else(|| "no buffer".to_string()).and_then(|back| engine::transfer(&stream.playing, back, 0, 0, width, height)).and_then(|()| unsafe { s.chain.Present(0, DXGI_PRESENT(0)) }.ok().map_err(|e| format!("presenting: {e}")));
+    if drawn.is_err() {
+        stream.preview = None;
+        stream.preview_wanted = None;
+        stream.playing.said.say("preview 0");
+    }
 }
 
 /// Every stream's frames onto the surface, on the beat, until the process ends.
@@ -381,6 +427,7 @@ fn draw(slots: &Slots, device: &ID3D11Device, context: &ID3D11DeviceContext) {
             };
             if std::mem::take(&mut stream.new) {
                 let (left, top) = place(i, a.width, a.height);
+                bigger(stream, device);
                 match engine::transfer(&playing, &a.drawn, left * FINE, top * FINE, a.width * FINE, a.height * FINE) {
                     Ok(()) => (dirty, stream.drawn) = (true, true),
                     Err(e) if !stream.complained => {

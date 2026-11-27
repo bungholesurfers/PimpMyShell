@@ -61,6 +61,12 @@ struct Header {
     surface: AtomicU64,
     /// The part of the surface that's this screen's (`Part`); all zeros, the whole of it.
     surface_part: [AtomicU32; 6],
+    /// A bigger picture of what's playing, for the screen's remote to show while it's up: the size the reader wants it, in
+    /// pixels (zeros: none), and the surface the writer offers for it, as `surface` is offered (`offer_preview`).
+    preview_wanted: [AtomicU32; 2],
+    preview_offer: AtomicU64,
+    preview_from: AtomicU32,
+    preview: AtomicU64,
     /// The reader's answer: the last offer it's showing, and the last it couldn't.
     surface_shown: AtomicU64,
     surface_refused: AtomicU64,
@@ -461,6 +467,43 @@ impl Screen {
         }
     }
 
+    /// The reader wants a bigger picture of what's playing, `width` by `height` pixels (its remote is up), or no longer
+    /// (zeros).
+    pub fn want_preview(&self, width: u32, height: u32) {
+        let h = self.header();
+        let was = (h.preview_wanted[0].swap(width, Ordering::Relaxed), h.preview_wanted[1].swap(height, Ordering::Relaxed));
+        if was != (width, height) {
+            self.poke();
+        }
+    }
+
+    /// The size of bigger picture that's wanted, if one is.
+    pub fn preview_wanted(&self) -> Option<(u32, u32)> {
+        let h = self.header();
+        let size = (h.preview_wanted[0].load(Ordering::Relaxed), h.preview_wanted[1].load(Ordering::Relaxed));
+        (size.0 > 0 && size.1 > 0).then_some(size)
+    }
+
+    /// Offers the reader a surface with the bigger picture on it: its `handle` in process `from` (0: there's none now).
+    pub fn offer_preview(&self, from: u32, handle: u64) -> u64 {
+        let h = self.header();
+        h.preview_from.store(from, Ordering::Relaxed);
+        h.preview.store(handle, Ordering::Relaxed);
+        h.preview_offer.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    /// The bigger picture on offer, for the reader: (the offer's number, the process, the handle). A handle of 0 is none.
+    pub fn preview(&self) -> (u64, u32, u64) {
+        let h = self.header();
+        loop {
+            let n = h.preview_offer.load(Ordering::Acquire);
+            let (from, handle) = (h.preview_from.load(Ordering::Relaxed), h.preview.load(Ordering::Relaxed));
+            if h.preview_offer.load(Ordering::Acquire) == n {
+                return (n, from, handle);
+            }
+        }
+    }
+
     /// The reader says whether it's showing offer `n`.
     pub fn surface_taken(&self, n: u64, shown: bool) {
         let h = self.header();
@@ -735,6 +778,17 @@ mod tests {
         assert_eq!(reader.surface(), (outside, 1234, 0x4a8, None), "a part that isn't on the surface is no part");
         let whole = writer.offer_surface(1234, 0x4a8);
         assert_eq!(reader.surface(), (whole, 1234, 0x4a8, None));
+        // A bigger picture for the remote: asked for by the reader, offered by the writer, and taken back.
+        assert_eq!(writer.preview_wanted(), None);
+        reader.want_preview(464, 261);
+        assert_eq!(writer.preview_wanted(), Some((464, 261)));
+        let bigger = writer.offer_preview(1234, 0x5b0);
+        assert_eq!(reader.preview(), (bigger, 1234, 0x5b0));
+        reader.want_preview(0, 0);
+        assert_eq!(writer.preview_wanted(), None);
+        assert_eq!(reader.preview().2, 0x5b0, "what's offered stays until the writer takes it back");
+        writer.offer_preview(0, 0);
+        assert_eq!(reader.preview().2, 0);
         // Frames that went the other way: counted, with nothing for `latest` to take.
         reader.want(2, 1);
         let before = reader.frames();

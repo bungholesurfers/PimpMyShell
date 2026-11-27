@@ -186,6 +186,8 @@ pub enum Said {
     /// A DirectComposition surface it presents each frame to, straight from the GPU: its handle, in the player (0: none any
     /// more), for Explorer to show; and the part of it that's this stream's, where it's the wall's, with every stream on it.
     Surface(u64, Option<pms_screen::Part>),
+    /// A surface with a bigger picture of the stream on it, for the set's remote: its handle in the player (0: none any more).
+    Preview(u64),
 }
 
 /// How Windows' Media Engine failed a stream that Windows' MediaPlayer plays instead.
@@ -218,6 +220,7 @@ fn read(line: &str) -> Option<Said> {
             };
             Said::Fallback(how, why.to_string())
         }
+        "preview" => Said::Preview(rest.trim().parse().ok()?),
         "surface" => {
             let mut numbers = rest.split_whitespace().map(|n| n.parse::<u64>().ok());
             let handle = numbers.next()??;
@@ -685,6 +688,7 @@ mod tests {
         let part = pms_screen::Part { left: 87, top: 0, width: 85, height: 48, across: 435, down: 100 };
         assert_eq!(read("surface 2532 87 0 85 48 435 100"), Some(Said::Surface(2532, Some(part))));
         assert_eq!(read("surface 2532 87 0 85"), None, "half a part is no surface");
+        assert_eq!(read("preview 3120"), Some(Said::Preview(3120)));
         // The wall's lines say whose they are first.
         assert_eq!(read_walled("3 rate 1327200"), Some((3, Said::Rate(1_327_200))));
         assert_eq!(read_walled("1 surface 2532 87 0 85 48 435 100"), Some((1, Said::Surface(2532, Some(part)))));

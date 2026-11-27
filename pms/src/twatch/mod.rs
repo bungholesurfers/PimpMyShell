@@ -591,6 +591,9 @@ struct Set {
     rate: u32,
     /// Windows' MediaPlayer is playing it, Windows' Media Engine having failed to (how): its light and its remote say so.
     fallback: Option<Fallback>,
+    /// The size of bigger picture the set's remote wants (it's up), as the player was last told: the player draws one, and
+    /// its surface is offered through the set's screen.
+    preview_told: Option<(u32, u32)>,
     /// The channel the engine failed on, and how: its next player has Windows' MediaPlayer play it, for as long as the set
     /// stays on it.
     no_engine: Option<String>,
@@ -671,6 +674,7 @@ impl Set {
             pace: None,
             rate: 0,
             fallback: None,
+            preview_told: None,
             no_engine: None,
             gave_up: Fallback::Stopped,
             number: 0,
@@ -693,6 +697,9 @@ impl Set {
         self.pace = None;
         self.rate = 0;
         self.fallback = None;
+        if self.preview_told.take().is_some() {
+            self.screen.offer_preview(0, 0);
+        }
         self.shown = 0;
         self.video_off = false;
         self.volume_told = None;
@@ -740,6 +747,18 @@ impl Set {
                 self.go_direct(false);
             }
             None => self.go_direct(false),
+        }
+    }
+
+    /// The set's remote is up and wants a bigger picture of what's playing, or no longer: the player's told.
+    fn follow_preview(&mut self) {
+        let wanted = self.screen.preview_wanted();
+        if wanted != self.preview_told
+            && let Feed::Playing(player) = &mut self.feed
+        {
+            let (width, height) = wanted.unwrap_or((0, 0));
+            player.tell(&format!("preview {width} {height}"));
+            self.preview_told = wanted;
         }
     }
 
@@ -1347,6 +1366,10 @@ impl Running {
                         s.fallback = Some(how);
                     }
                     Said::Surface(handle, part) => s.offer_surface(handle, part),
+                    Said::Preview(handle) => {
+                        let pid = if let Feed::Playing(player) = &s.feed { player.pid() } else { 0 };
+                        s.screen.offer_preview(if handle == 0 { 0 } else { pid }, if pid == 0 { 0 } else { handle });
+                    }
                     Said::Failed(why) => s.trouble(&format!("the player: {why}")),
                     Said::Ended => {
                         let who = s.showing.clone();
@@ -1833,6 +1856,7 @@ impl Running {
         let usual = self.sets.iter().find_map(|s| s.screen.wanted());
         for s in &mut self.sets {
             s.follow_surface();
+            s.follow_preview();
             // A set still out of sight has to have its picture ready for when it's shown.
             let seen = s.screen.wanted().is_some() && !s.hidden;
             if let Some(size) = s.screen.wanted().or(usual) {
