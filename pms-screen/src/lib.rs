@@ -27,7 +27,7 @@ const SLOTS: usize = 3;
 const SLOT_BYTES: usize = (MAX_SIDE * MAX_SIDE * 4) as usize;
 const PIXELS_AT: usize = 4096;
 const BYTES: usize = PIXELS_AT + SLOTS * SLOT_BYTES;
-const MAGIC: u32 = u32::from_le_bytes(*b"PMS7");
+const MAGIC: u32 = u32::from_le_bytes(*b"PMS8");
 /// As much as a screen can say about itself, in the room before the pixels.
 const INFO_BYTES: usize = 3072;
 

@@ -78,6 +78,9 @@ unsafe impl<T> Sync for Free<T> {}
 pub(crate) struct Said {
     /// Which of a wall's streams it is (wall.rs), if it's one: what it says starts with that.
     slot: Option<u32>,
+    /// It's been stopped: whatever its threads still come back with (a segment that was on its way) is nobody's news, and
+    /// its slot may be another stream's by now.
+    over: AtomicBool,
     /// Whether it's muted (`mute`), as it starts: then the stream's sound isn't played at all (`sound`).
     pub(crate) muted: AtomicBool,
     /// Its first frame is ready.
@@ -98,6 +101,7 @@ impl Said {
     fn new(slot: Option<u32>) -> Said {
         Said {
             slot,
+            over: AtomicBool::new(false),
             muted: AtomicBool::new(true),
             shown: AtomicBool::new(false),
             playing: AtomicBool::new(false),
@@ -111,6 +115,9 @@ impl Said {
 
     /// A line for the daemon, as this stream's.
     pub(crate) fn say(&self, line: &str) {
+        if self.over.load(Ordering::Acquire) {
+            return;
+        }
         match self.slot {
             Some(slot) => say(&format!("{slot} {line}")),
             None => say(line),
@@ -544,6 +551,7 @@ fn sound(engine: &IMFMediaEngine, on: bool) -> R<()> {
 /// Stops it: the threads let go, the engine shut down.
 pub(crate) fn stop(playing: &Arc<Playing>) {
     playing.stop.store(true, Ordering::Release);
+    playing.said.over.store(true, Ordering::Release);
     if let Ok(source) = playing.source.lock()
         && let Source::Bytes(ts) = &source.0
     {
@@ -618,6 +626,10 @@ pub(crate) fn fetch(playing: &Arc<Playing>, agent: &net::Agent, variants: &[Vari
         if segment.ad != in_ad {
             in_ad = segment.ad;
             playing.said.say(if in_ad { "note engine: an ad break Twitch put in the stream starts" } else { "note engine: the ad break's over" });
+        }
+        // Stopped while it was coming: there's nothing to hand it to.
+        if playing.stop.load(Ordering::Acquire) {
+            return;
         }
         if let Err(e) = hand_on(playing, agent, &segment, &data, &mut inits) {
             playing.said.say(&format!("note engine: {e}"));
