@@ -1,5 +1,5 @@
-//! What fetches for it: HTTPS only, nobody's certificates but its own (WebPKI's), and through the proxy when it's given one,
-//! never around it.
+//! What fetches for it: HTTPS only (but for a build made to try it against a stand-in on this PC, `plain-http`), nobody's
+//! certificates but its own (WebPKI's), and through the proxy when it's given one, never around it.
 
 use std::time::{Duration, Instant};
 
@@ -23,7 +23,7 @@ pub(crate) fn direct() -> ureq::Agent {
 fn agent(proxy: Option<ureq::Proxy>) -> ureq::Agent {
     let tls = ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::WebPki).build();
     ureq::Agent::config_builder()
-        .https_only(true)
+        .https_only(!cfg!(feature = "plain-http"))
         .tls_config(tls)
         .proxy(proxy)
         .max_redirects(3)

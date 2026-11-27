@@ -181,6 +181,11 @@ with), channel up and down, and your favorites, live ones lit. Clicking the pict
 - It plays up to 480p by default, and up to 1080p60, or no more than 160p, if you ask. A stream that has nothing as low as you've
   asked (Twitch doesn't make the lower ones for every channel) plays the lowest it has. While your PC stays busy, or the stream keeps stalling, it steps down, a very small light
   shows on the set, and the remote says why. The network can lower it too, by itself.
+- A muted set's sound isn't played at all, not even silently: it's left out of what the player's given, which takes a third
+  off what the set costs your processor. Unmuting brings it back in a moment.
+- An ad break that Twitch puts in a stream plays like the rest of it.
+- If Windows' Media Engine can't play a stream, Windows' older player does, which costs more: a small blue light shows in
+  the set's top right corner, and the remote says so.
 - As more favorites go live and their streams start, more sets appear, and go away afterwards: up to three, unless you say otherwise (none to nine).
 - When a stream has a problem, the set shows No Signal and keeps trying.
 - Each set starts with a second of its logo.
@@ -197,8 +202,9 @@ by itself. Asked to, from that notification, from Settings or with `pms restart-
 or Explorer dialog open in the taskbar's process. It asks Explorer to leave, the way Exit Explorer does, and your taskbar is back
 in a few seconds.
 
-The player is `pms-twatch.exe`, its own process, using Windows' own media stack. The video never touches a window: frames are
-scaled down on the GPU and handed over in shared memory, like the console's.
+The player is `pms-twatch.exe`, its own process. It fetches the stream's playlists and video itself and has Windows' Media
+Engine decode them on its own graphics device. The video never touches a window: frames are scaled down on the GPU and
+shown by Explorer straight from there, or handed over in shared memory, like the console's.
 
 The console is `pms-pimpbox.exe`, its own process, so a crash can't touch your taskbar. What plays Doom's games on it is POOM:
 the engine from [room](https://github.com/sunsided/room), in `pms-poom.exe`, a program of its own that the console starts, so

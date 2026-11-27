@@ -3,8 +3,14 @@
 //! another at a segment is seamless.
 //!
 //! Twitch sends two kinds: segments of MPEG-TS (version 3), or fragmented MP4 (version 6, with an init segment named by
-//! `EXT-X-MAP` that each rendition has its own of). An ad break's segments aren't titled "live", and one may follow
-//! `EXT-X-DISCONTINUITY`: its times aren't the stream's.
+//! `EXT-X-MAP` that each rendition has its own of).
+//!
+//! Ads are stitched into the playlist in the stream's place (captures of them: pms-notes, twitch-ads-2026-11-26). A break
+//! is announced by an `EXT-X-DATERANGE` of class `twitch-stitched-ad`, one for each ad in it; its segments are titled
+//! `Amazon|...` rather than `live`, have times of their own (so `EXT-X-DISCONTINUITY` before each ad and before the stream
+//! comes back) and can be a fraction of a second long. A stream that starts with one has nothing but the ad's segments in
+//! its playlist, numbered from 0, one more each time it's looked at. `EXT-X-MEDIA-SEQUENCE` counts the ads' segments too, and
+//! is the playlist's own: what says where a segment is in the stream is its `EXT-X-PROGRAM-DATE-TIME`.
 
 /// A rendition of the stream, with a picture: audio-only ones are left out.
 #[derive(Clone, Debug, PartialEq)]
@@ -57,6 +63,8 @@ pub struct Segment {
     pub discontinuity: bool,
     /// One of an ad break's.
     pub ad: bool,
+    /// When it starts, in seconds since 1970, if the playlist says (`EXT-X-PROGRAM-DATE-TIME`).
+    pub date: Option<f64>,
 }
 
 /// What `text` says, its addresses made whole against `base`. None if it isn't a media playlist.
@@ -65,7 +73,7 @@ pub fn media(text: &str, base: &str) -> Option<Media> {
         return None;
     }
     let mut out = Media { target: 2.0, ..Media::default() };
-    let (mut sequence, mut map, mut duration, mut title, mut discontinuity, mut ad_break) = (0u64, None, None::<f32>, String::new(), false, false);
+    let (mut sequence, mut map, mut duration, mut title, mut discontinuity, mut ad_break, mut date) = (0u64, None, None::<f32>, String::new(), false, false, None::<f64>);
     for line in text.lines().map(str::trim) {
         if let Some(n) = line.strip_prefix("#EXT-X-MEDIA-SEQUENCE:") {
             sequence = n.trim().parse().unwrap_or(0);
@@ -81,9 +89,11 @@ pub fn media(text: &str, base: &str) -> Option<Media> {
             discontinuity = true;
         } else if let Some(tags) = line.strip_prefix("#EXT-X-DATERANGE:") {
             // An ad break Twitch stitched in: what follows, until the stream's own segments come back, is the ad's.
-            if attribute(tags, "CLASS") == Some("twitch-stitched-ad") {
+            if attribute(tags, "CLASS") == Some("twitch-stitched-ad") || attribute(tags, "ID").is_some_and(|id| id.starts_with("stitched-ad-")) {
                 ad_break = true;
             }
+        } else if let Some(when) = line.strip_prefix("#EXT-X-PROGRAM-DATE-TIME:") {
+            date = seconds_since_1970(when.trim());
         } else if line == "#EXT-X-ENDLIST" {
             out.ended = true;
         } else if !line.is_empty() && !line.starts_with('#') {
@@ -96,11 +106,41 @@ pub fn media(text: &str, base: &str) -> Option<Media> {
                 "" => ad_break,
                 _ => true,
             };
-            out.segments.push(Segment { sequence, duration: duration.take().unwrap_or(out.target), url: resolve(base, line), map: map.clone(), discontinuity, ad });
-            (sequence, discontinuity) = (sequence + 1, false);
+            let seconds = duration.take().unwrap_or(out.target);
+            out.segments.push(Segment { sequence, duration: seconds, url: resolve(base, line), map: map.clone(), discontinuity, ad, date });
+            // One with no date of its own follows on from the one before.
+            (sequence, discontinuity, date) = (sequence + 1, false, date.map(|d| d + f64::from(seconds)));
         }
     }
     Some(out)
+}
+
+/// An ISO 8601 date and time (`2026-11-26T09:05:04.231Z`, or with `+01:00` for the Z), in seconds since 1970.
+fn seconds_since_1970(when: &str) -> Option<f64> {
+    let (day, time) = when.split_once('T')?;
+    let mut ymd = day.split('-').map(|n| n.parse::<i64>().ok());
+    let (y, m, d) = (ymd.next()??, ymd.next()??, ymd.next()??);
+    // Where the clock's time ends and its offset from UTC begins.
+    let (clock, offset) = match time.find(['Z', '+', '-']) {
+        Some(i) => (&time[..i], &time[i..]),
+        None => (time, "Z"),
+    };
+    let mut hms = clock.split(':').map(|n| n.parse::<f64>().ok());
+    let seconds = hms.next()?? * 3600.0 + hms.next()?? * 60.0 + hms.next().flatten().unwrap_or(0.0);
+    let ahead = match offset.strip_prefix(['+', '-']) {
+        Some(by) => {
+            let (h, min) = by.split_once(':').unwrap_or((by, "0"));
+            (h.parse::<f64>().ok()? * 3600.0 + min.parse::<f64>().ok()? * 60.0) * if offset.starts_with('-') { -1.0 } else { 1.0 }
+        }
+        None => 0.0,
+    };
+    // Days since 1970-01-01, by the usual count from March (Howard Hinnant's days_from_civil).
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let days = era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468;
+    Some(days as f64 * 86_400.0 + seconds - ahead)
 }
 
 /// The value of `key` in an attribute list (`A=1,B="x,y"`), without its quotes.
@@ -181,6 +221,40 @@ mod tests {
         assert_eq!(seen, [(16610, false, false, false), (16611, false, false, false), (16612, true, true, false), (16613, false, true, false), (16614, true, false, false)]);
         assert_eq!(m.segments[2].duration, 2.002);
         assert_eq!(m.segments[4].url, "https://host.example/v1/segment/s3.ts");
+        // 2026-11-26T09:05:04.231Z; the ad's segments have no date of their own here, and follow on.
+        let dates: Vec<_> = m.segments.iter().map(|s| ((s.date.unwrap() - 1_795_683_904.0) * 1000.0).round() as i64).collect();
+        assert_eq!(dates, [231, 2231, 4231, 6233, 8235]);
+    }
+
+    /// A stream that starts with an ad, as Twitch sent one in 2025: nothing but the ad's segments, from 0, its DATERANGE
+    /// before them with the attributes in any order, and others that aren't ads'.
+    const PREROLL: &str = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:5\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-START:TIME-OFFSET=0.000\n\
+        #EXT-X-DATERANGE:ID=\"playlist-session-1761228882\",CLASS=\"twitch-session\",START-DATE=\"2025-10-23T14:14:42.893Z\",END-ON-NEXT=YES\n\
+        #EXT-X-DATERANGE:ID=\"stitched-ad-1761228876-15049949993\",START-DATE=\"2025-10-23T14:14:36.102Z\",DURATION=15.050,X-TV-TWITCH-AD-URL=\"https://help.twitch.tv/\",X-TV-TWITCH-AD-ROLL-TYPE=\"PREROLL\",CLASS=\"twitch-stitched-ad\"\n\
+        #EXT-X-DATERANGE:ID=\"source-1761228876\",CLASS=\"twitch-stream-source\",START-DATE=\"2025-10-23T14:14:36.102Z\",END-ON-NEXT=YES,X-TV-TWITCH-STREAM-SOURCE=\"Amazon|2474283100401\"\n\
+        #EXT-X-DATERANGE:ID=\"maf-ad-1780476352-60000000000\",CLASS=\"twitch-maf-ad\",START-DATE=\"2026-06-03T08:45:52.497Z\",PLANNED-DURATION=60.000\n\
+        #EXT-X-DISCONTINUITY\n#EXT-X-PROGRAM-DATE-TIME:2025-10-23T14:14:36.102Z\n#EXTINF:2.002,Amazon|2474283100401\nhttps://host.example/v1/segment/ad0.ts\n\
+        #EXT-X-PROGRAM-DATE-TIME:2025-10-23T14:14:38.104Z\n#EXTINF:0.168,Amazon|2474283100401\nhttps://host.example/v1/segment/ad1.ts\n\
+        #EXT-X-DATERANGE:ID=\"source-1761228891\",CLASS=\"twitch-stream-source\",START-DATE=\"2025-10-23T14:14:38.272Z\",END-ON-NEXT=YES,X-TV-TWITCH-STREAM-SOURCE=\"live\"\n\
+        #EXT-X-DISCONTINUITY\n#EXT-X-TWITCH-LIVE-SEQUENCE:7623\n#EXT-X-TWITCH-PREFETCH:https://host.example/v1/segment/soon.ts\n";
+
+    #[test]
+    fn a_stream_that_starts_with_an_ad_is_all_ad_from_nought() {
+        let m = media(PREROLL, "https://host.example/v1/playlist/x.m3u8").unwrap();
+        let seen: Vec<_> = m.segments.iter().map(|s| (s.sequence, s.discontinuity, s.ad, s.duration)).collect();
+        assert_eq!(seen, [(0, true, true, 2.002), (1, false, true, 0.168)], "and what's only on its way (prefetch) isn't a segment yet");
+        // The one cue that isn't a stitched ad's (an ad Twitch's own player would fetch by itself) makes nothing an ad.
+        let cue = "#EXTM3U\n#EXT-X-DATERANGE:ID=\"maf-ad-1\",CLASS=\"twitch-maf-ad\",START-DATE=\"2026-06-03T08:45:52.497Z\"\n#EXTINF:2.000,live\na.ts\n#EXTINF:2.000,\nb.ts\n";
+        assert!(media(cue, "https://host.example/x.m3u8").unwrap().segments.iter().all(|s| !s.ad));
+    }
+
+    #[test]
+    fn dates_are_read_whatever_their_offset() {
+        assert_eq!(seconds_since_1970("1970-01-01T00:00:00Z"), Some(0.0));
+        assert_eq!(seconds_since_1970("2024-01-13T16:03:47.085Z").map(|s| (s * 1000.0).round() as i64), Some(1_705_161_827_085));
+        assert_eq!(seconds_since_1970("2024-01-13T08:04:16.023-08:00").map(|s| (s * 1000.0).round() as i64), Some(1_705_161_856_023));
+        assert_eq!(seconds_since_1970("2024-02-29T23:59:59+01:00"), Some(1_709_247_599.0));
+        assert_eq!(seconds_since_1970("yesterday"), None);
     }
 
     const MP4: &str = "#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-TARGETDURATION:6\n#EXT-X-MEDIA-SEQUENCE:6705\n\

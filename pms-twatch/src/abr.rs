@@ -19,6 +19,8 @@ const FITS: f32 = 0.8;
 const ROOM: f32 = 0.6;
 /// A segment that took this many times its length is too slow on its own.
 const WAY_TOO_SLOW: f32 = 2.0;
+/// A segment shorter than this, in seconds, isn't gone by.
+const SHORTEST: f32 = 1.0;
 /// How many of the last segments' speeds it goes by.
 const LOOKS: usize = 3;
 /// How long after a change it stays put before going up.
@@ -90,6 +92,11 @@ impl Abr {
 
     /// A segment of `seconds` came, `bytes` of it in `took`: where it goes next, if it should change.
     pub fn fetched(&mut self, bytes: usize, took: Duration, seconds: f32, now: Instant) -> Option<usize> {
+        // The last segment of an ad can be a fraction of a second long: the round trip alone takes longer than it lasts,
+        // which says nothing about the network.
+        if seconds < SHORTEST {
+            return None;
+        }
         let took_s = took.as_secs_f32();
         let moving = (took_s - self.round_trip()).max(0.05);
         let fitted = took_s <= KEEPS_UP * seconds.max(0.1);
@@ -199,6 +206,18 @@ mod tests {
         for s in [40, 42, 44] {
             assert_eq!(segment(&mut abr, 4_000_000.0, 0.5, t + Duration::from_secs(s)), None);
         }
+    }
+
+    #[test]
+    fn an_ads_stub_of_a_segment_says_nothing_about_the_network() {
+        let t = Instant::now();
+        let mut abr = Abr::new(RATES.to_vec(), 0, 216_299, t);
+        trip(&mut abr, 400);
+        // 0.168 s of video that took 0.45 s to come, twice: nearly all of it the round trip.
+        for _ in 0..2 {
+            assert_eq!(abr.fetched(60_000, Duration::from_millis(450), 0.168, t), None);
+        }
+        assert_eq!(abr.at, 3, "it stays");
     }
 
     #[test]

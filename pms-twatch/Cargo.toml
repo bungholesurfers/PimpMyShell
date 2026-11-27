@@ -9,6 +9,11 @@ description = "Plays a live stream onto a screen in the taskbar"
 name = "pms-twatch"
 path = "src/main.rs"
 
+[features]
+# For trying the player against a stand-in for Twitch's servers on this PC, which speaks plain HTTP. Never in a build that's
+# given to anybody: without it, it fetches over HTTPS or not at all.
+plain-http = []
+
 [dependencies]
 pms-screen = { path = "../pms-screen" }
 windows-core = "0.62.2"
@@ -32,6 +37,8 @@ windows = { version = "0.62.2", features = [
     "Win32_Graphics_DirectComposition",
     "Win32_Media_MediaFoundation",
     "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
     "Win32_System_WinRT",
     "Win32_System_WinRT_Direct3D11",
     "Web_Http",

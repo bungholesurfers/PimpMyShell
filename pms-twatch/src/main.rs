@@ -9,6 +9,8 @@
 //! The daemon talks to it on stdin, a line at a time, and when stdin closes it stops. First, before anything plays:
 //!
 //!   proxy <address>       a socks5:// or socks5h:// address, if the video goes through the proxy
+//!   player <which>        for trying things out: `mediaplayer`, Windows' MediaPlayer plays it and the engine's never tried;
+//!                         `no-engine` or `no-picture`, the engine fails that way, and MediaPlayer takes over as it would
 //!   play <address>        the stream's master playlist, which carries Twitch's token for it
 //!
 //! both on stdin rather than its command line or environment, where any program could read them. Then, as it plays:
@@ -26,8 +28,9 @@
 //!   fps <frames a second> at most how many frames a second to take (0: every one there is): those between cost nothing
 //!   direct <0 or 1>       whether Explorer is showing the surface it said (`surface`): then frames go there alone
 //!
-//! and it answers on stdout: `playing <width> <height>`, `buffering`, `rate <bits a second>`, `failed <why>`, `ended`, and
-//! `surface <handle>`: a DirectComposition surface that each frame is presented to as well, straight from the GPU, for the
+//! and it answers on stdout: `playing <width> <height>`, `buffering`, `rate <bits a second>`, `failed <why>`, `ended`,
+//! `fallback <start or picture> <why>` (Windows' Media Engine couldn't start, or showed no picture, so Windows' MediaPlayer
+//! plays the stream instead: engine.rs), and `surface <handle>`: a DirectComposition surface that each frame is presented to as well, straight from the GPU, for the
 //! daemon to hand Explorer (0: there's none any more).
 //!
 //! With a proxy given, nothing goes over the network the way Windows' player would send it: Windows' player is given an HTTP
@@ -42,6 +45,7 @@ mod feed;
 mod frames;
 mod hls;
 mod net;
+mod ts;
 mod winrt;
 
 use std::io::{BufRead, Write};
@@ -78,8 +82,14 @@ fn run() -> R<()> {
         let line = line.map_err(|e| format!("stdin: {e}"))?;
         match line.split_once(' ') {
             Some(("proxy", p)) => proxy = Some(p.trim().to_string()).filter(|p| !p.is_empty()),
-            // Windows' MediaPlayer, not the engine: for comparing the two.
-            Some(("player", p)) => engine = p.trim() != "mediaplayer",
+            // Windows' MediaPlayer, not the engine: for comparing the two. Or the engine failing, one way or the other, for
+            // trying what happens then.
+            Some(("player", p)) => match p.trim() {
+                "mediaplayer" => engine = false,
+                "no-engine" => engine::FAILS.store(1, std::sync::atomic::Ordering::Relaxed),
+                "no-picture" => engine::FAILS.store(2, std::sync::atomic::Ordering::Relaxed),
+                _ => {}
+            },
             Some(("play", u)) => {
                 url = u.trim().to_string();
                 break;
@@ -97,7 +107,9 @@ fn run() -> R<()> {
     if engine {
         match engine::play(&url, proxy.as_deref(), cap, floor, frames.clone()) {
             engine::Ended::Played => return Ok(()),
-            engine::Ended::Couldnt(why) => say(&format!("note engine: {why}; Windows' MediaPlayer plays it instead")),
+            // Said for the set to show (its light, its remote), as well as logged: it costs the PC more this way.
+            engine::Ended::Couldnt(why) => say(&format!("fallback start {why}")),
+            engine::Ended::NoPicture(why) => say(&format!("fallback picture {why}")),
         }
     }
     winrt::play(&url, proxy, cap, floor, frames)
