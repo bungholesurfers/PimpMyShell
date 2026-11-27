@@ -108,6 +108,8 @@ pub struct Incoming {
     pub more: u32,
     /// Packaged apps resolve ms-appx/ms-appdata URIs and activators through their package.
     package: Option<Package>,
+    /// A card of PTV's own (notices.rs): it may have a style of its own (`[toasts] ptv_style`).
+    pub ptv: bool,
 }
 
 #[derive(Clone)]
@@ -137,6 +139,7 @@ impl Incoming {
             sticky: false,
             more: 0,
             package: None,
+            ptv: false,
         }
     }
 
@@ -492,6 +495,7 @@ impl Listener {
             sticky: false,
             more: 0,
             package,
+            ptv: false,
         };
         if let Err(err) = self.db.payload(id).and_then(|(xml, data)| t.read_payload(&xml, &data)) {
             crate::log(format!("couldn't read toast {id}'s layout ({err}): showing its app only"));
@@ -552,6 +556,7 @@ impl Listener {
             sticky: false,
             more: 0,
             package,
+            ptv: false,
         };
         if let Err(err) = self.db.payload(id).and_then(|(xml, data)| t.read_payload(&xml, &data)) {
             // Text-only fallback straight from the listener.

@@ -101,14 +101,27 @@ const COUNTDOWN: Color = Color { A: 0x90, R: 0xFF, G: 0xFF, B: 0xFF };
 const PROGRESS: Color = Color { A: 0xFF, R: 0x60, G: 0xCD, B: 0xFF };
 const TRANSPARENT: Color = Color { A: 0, R: 0, G: 0, B: 0 };
 
-/// A pimped card (`style=pimped`): gold where a standard one is white, and every SHEEN_MS a sheen crosses it.
-const GOLD: Color = Color { A: 0xFF, R: 0xFF, G: 0xD3, B: 0x5C };
-const GOLD_DIM: Color = Color { A: 0xB0, R: 0xFF, G: 0xD3, B: 0x5C };
-const GOLD_RIM: Color = Color { A: 0xC8, R: 0xE8, G: 0xB0, B: 0x30 };
-const GOLD_CARD: Color = Color { A: 0x34, R: 0xFF, G: 0xB8, B: 0x30 };
-const GOLD_HOVER: Color = Color { A: 0x50, R: 0xFF, G: 0xB8, B: 0x30 };
-const GOLD_BACK: Color = Color { A: 0x60, R: 0xFF, G: 0xB8, B: 0x30 };
+/// A pimped card (`style=pimped`): gold where a standard one is white, in a rim that's cut like a bar of it (light from
+/// the top left, as on everything else), with a gloss across its top half; every SHEEN_MS a sheen crosses it, with a
+/// thin bright one on its heels; and it glints, here and there (`GLINTS`).
+const GOLD: Color = Color { A: 0xFF, R: 0xFF, G: 0xDC, B: 0x6E };
+const GOLD_DIM: Color = Color { A: 0xC0, R: 0xFF, G: 0xD3, B: 0x5C };
+const GOLD_RIM: Color = Color { A: 0xE0, R: 0xE8, G: 0xB0, B: 0x30 };
+/// The rim, round from its lit corner to its shaded one.
+const GOLD_RIM_LIT: Color = Color { A: 0xFF, R: 0xFF, G: 0xF2, B: 0xB8 };
+const GOLD_RIM_SHADE: Color = Color { A: 0xE0, R: 0x9A, G: 0x66, B: 0x12 };
+/// The foot of its title's letters.
+const GOLD_DEEP: Color = Color { A: 0xFF, R: 0xF0, G: 0xA8, B: 0x1C };
+const GOLD_CARD: Color = Color { A: 0x48, R: 0xFF, G: 0xB4, B: 0x28 };
+const GOLD_HOVER: Color = Color { A: 0x62, R: 0xFF, G: 0xB8, B: 0x30 };
+const GOLD_BACK: Color = Color { A: 0x6C, R: 0xFF, G: 0xB8, B: 0x30 };
 const SHEEN_MS: i64 = 3200;
+/// The light off it: what the sheens, the gloss and the glints are made of.
+const SHINE: Color = Color { A: 0xFF, R: 0xFF, G: 0xF4, B: 0xD0 };
+/// Where a pimped card glints: how far across and down it (of its width and height), how long the glint's arms are in
+/// DIPs, how often it comes in milliseconds, and when in that time (0 to 1). Each has its own time, so that they never
+/// keep step, and nothing's left to chance: the same card always glints the same way.
+const GLINTS: [(f32, f32, f32, i64, f32); 5] = [(0.16, 0.24, 10.0, 2900, 0.10), (0.36, 0.80, 7.0, 4700, 0.62), (0.58, 0.22, 8.0, 3700, 0.40), (0.80, 0.70, 12.0, 4300, 0.22), (0.95, 0.26, 7.5, 3300, 0.78)];
 /// *Pimp hand!*: the note beside *Shut up, computer*, as in the window that asks.
 const PIMP_HAND: Color = Color { A: 0xFF, R: 0xFF, G: 0xD6, B: 0x00 };
 
@@ -818,8 +831,8 @@ fn build_card(id: u32, c: &Content, px: f64) -> R<Built> {
     card.SetCornerRadius(radius(6.0)).map_err(w)?;
     card.SetBackground(&brush(fill)?).map_err(w)?;
     if c.pimped {
-        card.SetBorderBrush(&brush(GOLD_RIM)?).map_err(w)?;
-        card.SetBorderThickness(Thickness { Left: 1.0, Top: 1.0, Right: 1.0, Bottom: 1.0 }).map_err(w)?;
+        card.SetBorderBrush(&gold_rim()?).map_err(w)?;
+        card.SetBorderThickness(Thickness { Left: 1.5, Top: 1.5, Right: 1.5, Bottom: 1.5 }).map_err(w)?;
     }
     card.SetMargin(Thickness { Left: 0.0, Top: 2.0, Right: 0.0, Bottom: 2.0 }).map_err(w)?;
     card.SetPadding(Thickness { Left: 8.0, Top: 0.0, Right: 6.0, Bottom: 0.0 }).map_err(w)?;
@@ -885,7 +898,11 @@ fn build_card(id: u32, c: &Content, px: f64) -> R<Built> {
         header.Children().map_err(w)?.Append(&ui(&text(&caption, 10.5, 12.0, 400, if c.pimped { GOLD_DIM } else { TEXT_FAINT })?)?).map_err(w)?;
         lines.Children().map_err(w)?.Append(&ui(&header)?).map_err(w)?;
     }
-    lines.Children().map_err(w)?.Append(&ui(&text(&c.title, 12.0, 14.5, 600, if c.pimped { GOLD } else { TEXT })?)?).map_err(w)?;
+    let title = text(&c.title, 12.0, 14.5, 600, if c.pimped { GOLD } else { TEXT })?;
+    if c.pimped {
+        title.SetForeground(&gold_letters()?).map_err(w)?;
+    }
+    lines.Children().map_err(w)?.Append(&ui(&title)?).map_err(w)?;
     if !c.body.is_empty() {
         lines.Children().map_err(w)?.Append(&ui(&text(&c.body, 11.5, 13.5, 400, TEXT_DIM)?)?).map_err(w)?;
     }
@@ -991,7 +1008,7 @@ fn make_card(id: u32, c: &Content, host: &Grid) -> R<Card> {
     let clip = card_v.Compositor().and_then(|c| c.CreateInsetClip()).map_err(w)?;
     card_v.SetClip(&clip).map_err(w)?;
     if c.pimped {
-        sheen(&card_el, &card_v)?;
+        bling(&card_el, &card_v)?;
     }
     draggable(&card_el, host, id)?;
     Ok(Card {
@@ -1012,30 +1029,134 @@ fn make_card(id: u32, c: &Content, host: &Grid) -> R<Card> {
     })
 }
 
-/// A band of light that crosses a pimped card, then waits: a child of the card's visual, so inside its clip, and over
-/// its content without taking its clicks.
-fn sheen(card: &UIElement, v: &Visual) -> R<()> {
-    let c = v.Compositor().map_err(w)?;
-    let gradient = c.CreateLinearGradientBrush().map_err(w)?;
-    gradient.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 }).map_err(w)?;
-    gradient.SetEndPoint(Vector2 { X: 1.0, Y: 0.25 }).map_err(w)?;
-    let stops = gradient.ColorStops().map_err(w)?;
-    for (at, a) in [(0.0, 0x00), (0.5, 0x58), (1.0, 0x00)] {
-        stops.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, Color { A: a, R: 0xFF, G: 0xF0, B: 0xC0 }).map_err(w)?).map_err(w)?;
+/// A pimped card's rim: lit at its top left, shaded at its bottom right, like the edge of something cast.
+fn gold_rim() -> R<pms_xaml::LinearGradientBrush> {
+    gold(1.0, &[(GOLD_RIM_LIT, 0.0), (GOLD_RIM, 0.35), (GOLD_RIM_SHADE, 0.8), (GOLD_RIM, 1.0)])
+}
+
+/// A pimped card's title: gold lettering, pale where the light's on it and deep under.
+fn gold_letters() -> R<pms_xaml::LinearGradientBrush> {
+    gold(0.0, &[(GOLD_RIM_LIT, 0.15), (GOLD, 0.5), (GOLD_DEEP, 0.95)])
+}
+
+/// A brush of XAML's that goes down what it fills through `stops`, and as far `across` it (1: corner to corner).
+fn gold(across: f64, stops: &[(Color, f64)]) -> R<pms_xaml::LinearGradientBrush> {
+    let gradient = pms_xaml::LinearGradientBrush::new().map_err(w)?;
+    gradient.SetStartPoint(windows::Foundation::Point { X: 0.0, Y: 0.0 }).map_err(w)?;
+    gradient.SetEndPoint(windows::Foundation::Point { X: across as f32, Y: 1.0 }).map_err(w)?;
+    let all = gradient.GradientStops().map_err(w)?;
+    for (color, at) in stops {
+        let stop = pms_xaml::GradientStop::new().map_err(w)?;
+        stop.SetColor(crate::themed(*color)).map_err(w)?;
+        stop.SetOffset(*at).map_err(w)?;
+        all.Append(&stop).map_err(w)?;
     }
-    // One used before, if there's one: a sprite once on screen is never freed; `unbuild` gives it back as the card goes.
-    let band = crate::stage::sprite(&c)?;
-    band.SetBrush(&gradient).map_err(w)?;
-    band.SetRelativeSizeAdjustment(Vector2 { X: 0.3, Y: 1.0 }).map_err(w)?;
-    let across = c.CreateVector3KeyFrameAnimation().map_err(w)?;
+    Ok(gradient)
+}
+
+/// `SHINE`, as see-through as `alpha` says.
+fn shine(alpha: u8) -> Color {
+    Color { A: alpha, ..SHINE }
+}
+
+/// A brush that goes from one colour to the next, from `start` to `end` (of what it fills, 0 to 1 each way).
+fn fading(c: &Compositor, start: Vector2, end: Vector2, stops: &[(f32, Color)]) -> R<CompositionLinearGradientBrush> {
+    let gradient = c.CreateLinearGradientBrush().map_err(w)?;
+    gradient.SetStartPoint(start).map_err(w)?;
+    gradient.SetEndPoint(end).map_err(w)?;
+    let all = gradient.ColorStops().map_err(w)?;
+    for (at, color) in stops {
+        all.Append(&c.CreateColorGradientStopWithOffsetAndColor(*at, *color).map_err(w)?).map_err(w)?;
+    }
+    Ok(gradient)
+}
+
+/// All that shines on a pimped card, in a layer over it: a child of the card's visual, so inside its clip, and over its
+/// content without taking its clicks. Every visual's one used before, if there's one (a visual once on screen is never
+/// freed), and `unbuild` gives the layer and all that's in it back as the card goes; so only what it knows to stop is
+/// animated here (stage.rs's `give_back`).
+fn bling(card: &UIElement, v: &Visual) -> R<()> {
+    let c = v.Compositor().map_err(w)?;
+    let layer = crate::stage::container(&c)?;
+    // As big as the card, whatever size that comes to be: by the card's own visual, since what XAML hangs this on has no
+    // size of its own for it to be a share of (a layer that's all of its parent, as elsewhere, is nothing at all here: the
+    // sheen wasn't to be seen for months).
+    let as_big = c.CreateExpressionAnimationWithExpression(&HSTRING::from("card.Size")).map_err(w)?;
+    as_big.SetReferenceParameter(&HSTRING::from("card"), v).map_err(w)?;
+    layer.StartAnimation(&HSTRING::from("Size"), &as_big).map_err(w)?;
+    let on_it = layer.Children().map_err(w)?;
+    // The gloss: light on its top half, as on anything polished.
+    let gloss = crate::stage::sprite(&c)?;
+    gloss.SetBrush(&fading(&c, Vector2 { X: 0.0, Y: 0.0 }, Vector2 { X: 0.0, Y: 1.0 }, &[(0.0, shine(0x34)), (0.42, shine(0x0E)), (0.5, shine(0x00)), (1.0, shine(0x00))])?).map_err(w)?;
+    gloss.SetRelativeSizeAdjustment(Vector2 { X: 1.0, Y: 1.0 }).map_err(w)?;
+    on_it.InsertAtTop(&gloss).map_err(w)?;
+    // The sheens: a broad soft band that crosses it and then waits, and a thin bright one a little behind.
     let linear = c.CreateLinearEasingFunction().map_err(w)?;
-    across.InsertKeyFrame(0.0, Vector3 { X: -0.3, Y: 0.0, Z: 0.0 }).map_err(w)?;
-    across.InsertKeyFrameWithEasingFunction(0.4, Vector3 { X: 1.0, Y: 0.0, Z: 0.0 }, &linear).map_err(w)?;
-    across.InsertKeyFrameWithEasingFunction(1.0, Vector3 { X: 1.0, Y: 0.0, Z: 0.0 }, &linear).map_err(w)?;
-    across.SetDuration(ms(SHEEN_MS)).map_err(w)?;
-    across.SetIterationBehavior(AnimationIterationBehavior::Forever).map_err(w)?;
-    band.StartAnimation(&HSTRING::from("RelativeOffsetAdjustment"), &across).map_err(w)?;
-    ElementCompositionPreview::SetElementChildVisual(card, &band).map_err(w)
+    for (wide, alpha, sets_off, arrives) in [(0.30f32, 0x58u8, 0.0f32, 0.40f32), (0.05, 0xA0, 0.10, 0.46)] {
+        let band = crate::stage::sprite(&c)?;
+        band.SetBrush(&fading(&c, Vector2 { X: 0.0, Y: 0.0 }, Vector2 { X: 1.0, Y: 0.25 }, &[(0.0, shine(0x00)), (0.5, shine(alpha)), (1.0, shine(0x00))])?).map_err(w)?;
+        band.SetRelativeSizeAdjustment(Vector2 { X: wide, Y: 1.0 }).map_err(w)?;
+        let across = c.CreateVector3KeyFrameAnimation().map_err(w)?;
+        let (off, over) = (Vector3 { X: -wide, Y: 0.0, Z: 0.0 }, Vector3 { X: 1.0, Y: 0.0, Z: 0.0 });
+        across.InsertKeyFrame(0.0, off).map_err(w)?;
+        across.InsertKeyFrameWithEasingFunction(sets_off, off, &linear).map_err(w)?;
+        across.InsertKeyFrameWithEasingFunction(arrives, over, &linear).map_err(w)?;
+        across.InsertKeyFrameWithEasingFunction(1.0, over, &linear).map_err(w)?;
+        across.SetDuration(ms(SHEEN_MS)).map_err(w)?;
+        across.SetIterationBehavior(AnimationIterationBehavior::Forever).map_err(w)?;
+        band.SetRelativeOffsetAdjustment(off).map_err(w)?;
+        band.StartAnimation(&HSTRING::from("RelativeOffsetAdjustment"), &across).map_err(w)?;
+        on_it.InsertAtTop(&band).map_err(w)?;
+    }
+    // The glints: four-pointed, each two bars of light crossed on its spot over a soft light, that swell up out of nothing
+    // as they turn, and are gone again.
+    for (across, down, arm, every, when) in GLINTS {
+        let glint = crate::stage::container(&c)?;
+        glint.SetRelativeOffsetAdjustment(Vector3 { X: across, Y: down, Z: 0.0 }).map_err(w)?;
+        let bars = glint.Children().map_err(w)?;
+        const THICK: f32 = 2.0;
+        let heart = crate::stage::sprite(&c)?;
+        let round = c.CreateRadialGradientBrush().map_err(w)?;
+        for (at, alpha) in [(0.0, 0xD0), (0.35, 0x50), (1.0, 0x00)] {
+            round.ColorStops().map_err(w)?.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, shine(alpha)).map_err(w)?).map_err(w)?;
+        }
+        heart.SetBrush(&round).map_err(w)?;
+        heart.SetSize(Vector2 { X: arm, Y: arm }).map_err(w)?;
+        heart.SetOffset(Vector3 { X: -arm / 2.0, Y: -arm / 2.0, Z: 0.0 }).map_err(w)?;
+        bars.InsertAtTop(&heart).map_err(w)?;
+        for upright in [false, true] {
+            let bar = crate::stage::sprite(&c)?;
+            let end = if upright { Vector2 { X: 0.0, Y: 1.0 } } else { Vector2 { X: 1.0, Y: 0.0 } };
+            bar.SetBrush(&fading(&c, Vector2 { X: 0.0, Y: 0.0 }, end, &[(0.0, shine(0x00)), (0.5, shine(0xFF)), (1.0, shine(0x00))])?).map_err(w)?;
+            let (long, short) = (2.0 * arm, THICK);
+            bar.SetSize(if upright { Vector2 { X: short, Y: long } } else { Vector2 { X: long, Y: short } }).map_err(w)?;
+            bar.SetOffset(if upright { Vector3 { X: -short / 2.0, Y: -arm, Z: 0.0 } } else { Vector3 { X: -arm, Y: -short / 2.0, Z: 0.0 } }).map_err(w)?;
+            bars.InsertAtTop(&bar).map_err(w)?;
+        }
+        // There for about a seventh of its time: up fast, down slower.
+        let (comes, full, goes) = (when, when + 0.045, (when + 0.15).min(0.999));
+        let seen = c.CreateScalarKeyFrameAnimation().map_err(w)?;
+        for (at, opacity) in [(0.0, 0.0), (comes, 0.0), (full, 1.0), (goes, 0.0), (1.0, 0.0)] {
+            seen.InsertKeyFrameWithEasingFunction(at, opacity, &linear).map_err(w)?;
+        }
+        let grown = c.CreateVector3KeyFrameAnimation().map_err(w)?;
+        let size = |s: f32| Vector3 { X: s, Y: s, Z: 1.0 };
+        for (at, s) in [(0.0, 0.2), (comes, 0.2), (full, 1.0), (goes, 0.2), (1.0, 0.2)] {
+            grown.InsertKeyFrameWithEasingFunction(at, size(s), &linear).map_err(w)?;
+        }
+        let turned = c.CreateScalarKeyFrameAnimation().map_err(w)?;
+        for (at, angle) in [(0.0, 0.0), (comes, 0.0), (goes, std::f32::consts::FRAC_PI_4), (1.0, std::f32::consts::FRAC_PI_4)] {
+            turned.InsertKeyFrameWithEasingFunction(at, angle, &linear).map_err(w)?;
+        }
+        glint.SetOpacity(0.0).map_err(w)?;
+        for (property, animation) in [("Opacity", seen.cast::<KeyFrameAnimation>().map_err(w)?), ("Scale", grown.cast().map_err(w)?), ("RotationAngle", turned.cast().map_err(w)?)] {
+            animation.SetDuration(ms(every)).map_err(w)?;
+            animation.SetIterationBehavior(AnimationIterationBehavior::Forever).map_err(w)?;
+            glint.StartAnimation(&HSTRING::from(property), &animation).map_err(w)?;
+        }
+        on_it.InsertAtTop(&glint).map_err(w)?;
+    }
+    ElementCompositionPreview::SetElementChildVisual(card, &layer).map_err(w)
 }
 
 fn show(ctx: &Ctx, id: u32, c: Content) -> R<String> {

@@ -502,6 +502,20 @@ pub(crate) fn logo_file() -> Result<PathBuf, String> {
     Ok(logo)
 }
 
+/// PTV's mark as the notifications show it: what PTV tells you comes with its own logo, not PimpMyShell's.
+const PTV_128: &[u8] = include_bytes!("../../assets/icon/ptv-128.png");
+
+/// PTV's logo as a file (`ptv-128.png` in %LOCALAPPDATA%\PimpMyShell), for its notifications in the taskbar.
+pub(crate) fn ptv_logo_file() -> Result<PathBuf, String> {
+    let dir = pms_tap::data_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let logo = dir.join("ptv-128.png");
+    if std::fs::read(&logo).ok().as_deref() != Some(PTV_128) {
+        std::fs::write(&logo, PTV_128).map_err(|e| format!("{}: {e}", logo.display()))?;
+    }
+    Ok(logo)
+}
+
 pub(crate) fn toast(title: &str, text: &str) -> Result<(), String> {
     use windows::Data::Xml::Dom::XmlDocument;
     use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
@@ -603,16 +617,43 @@ fn run() {
     }
 }
 
-/// The logo, at the small-icon size, from the exe's own icon (the build puts assets/icon/pms.ico in it).
+/// How many pixels a small icon is where the taskbar is. The daemon isn't DPI-aware (its windows are Windows' own dialogs),
+/// so Windows tells it 16 whatever the display's scale, and Explorer stretched the 16 it was given to 24 or 32: a blur at
+/// 150% and 200%. Asked as a thread that is aware, for the moment of asking, it's told what the taskbar's display has.
+fn small_icon_side() -> i32 {
+    use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForSystem, GetDpiForWindow, GetSystemMetricsForDpi, SetThreadDpiAwarenessContext};
+    unsafe {
+        let before = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let dpi = FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()).ok().map(|taskbar| GetDpiForWindow(taskbar)).filter(|dpi| *dpi > 0).unwrap_or_else(|| GetDpiForSystem());
+        let side = GetSystemMetricsForDpi(SM_CXSMICON, dpi);
+        if !before.0.is_null() {
+            SetThreadDpiAwarenessContext(before);
+        }
+        side.max(16)
+    }
+}
+
+/// The side the tray's icon was last made at: for telling when the display's scale has changed.
+static ICON_SIDE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+/// The logo, at the small-icon size where the taskbar is, from the exe's own icon (the build puts assets/icon/pms.ico in it,
+/// with a picture for each size from 16 to 256: Windows takes the nearest). Made again when that size changes.
 fn icon() -> HICON {
-    static ICON: OnceLock<isize> = OnceLock::new();
-    HICON(*ICON.get_or_init(|| {
-        let side = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16);
+    static ICON: Mutex<(i32, isize)> = Mutex::new((0, 0));
+    let side = small_icon_side();
+    let mut kept = ICON.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if kept.0 != side {
         let module = unsafe { windows::Win32::System::LibraryLoader::GetModuleHandleW(PCWSTR::null()) }.unwrap_or_default();
         // Resource number 1: the icon group pms-res writes.
         let handle = unsafe { LoadImageW(Some(module.into()), PCWSTR(std::ptr::without_provenance(1)), IMAGE_ICON, side, side, LR_DEFAULTCOLOR) };
-        handle.map_or(0, |h| h.0 as isize)
-    }) as *mut _)
+        if kept.1 != 0 {
+            let _ = unsafe { DestroyIcon(HICON(kept.1 as *mut _)) };
+        }
+        *kept = (side, handle.map_or(0, |h| h.0 as isize));
+        log(format!("tray: its icon is {side} px a side"));
+    }
+    ICON_SIDE.store(side, std::sync::atomic::Ordering::Relaxed);
+    HICON(kept.1 as *mut _)
 }
 
 extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -630,6 +671,14 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
                 WM_CONTEXTMENU => menu(hwnd),
                 _ => {}
             }
+            LRESULT(0)
+        }
+        // The display's changed (its scale, or which one the taskbar's on): the icon at its new size, if that's another.
+        WM_DISPLAYCHANGE | WM_SETTINGCHANGE if small_icon_side() != ICON_SIDE.load(std::sync::atomic::Ordering::Relaxed) => {
+            let mut data = icon_data(hwnd);
+            data.uFlags = NIF_ICON;
+            data.hIcon = icon();
+            let _ = unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) };
             LRESULT(0)
         }
         WM_STATE => {

@@ -2364,6 +2364,23 @@ impl Settings {
                     }),
                 ),
                 row(
+                    "toasts.ptv_style",
+                    t.ptv_style != d.ptv_style,
+                    {
+                        let to = d.ptv_style.clone();
+                        Some(act(cx, move |s| {
+                            if let Some(t) = s.m.config.toasts.as_mut() {
+                                t.ptv_style = to.clone();
+                            }
+                        }))
+                    },
+                    choice(cx, &t.ptv_style, copy::PTV_STYLES, |s, v| {
+                        if let Some(t) = s.m.config.toasts.as_mut() {
+                            t.ptv_style = v;
+                        }
+                    }),
+                ),
+                row(
                     "toasts.source",
                     t.source != d.source,
                     {

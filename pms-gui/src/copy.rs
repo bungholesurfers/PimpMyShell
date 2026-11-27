@@ -161,6 +161,7 @@ pub fn setting(id: &str) -> (&str, &str) {
         "toasts.duration_ms" => (s::TOASTS_DURATION_MS.t(), s::TOASTS_DURATION_MS_HELP.t()),
         "toasts.confirm_clicks" => (s::TOASTS_CONFIRM_CLICKS.t(), s::TOASTS_CONFIRM_CLICKS_HELP.t()),
         "toasts.source" => (s::TOASTS_SOURCE.t(), s::TOASTS_SOURCE_HELP.t()),
+        "toasts.ptv_style" => (s::TOASTS_PTV_STYLE.t(), s::TOASTS_PTV_STYLE_HELP.t()),
         "toasts.position" => (s::TOASTS_POSITION.t(), s::TOASTS_POSITION_HELP.t()),
         "toasts.style" => (s::TOASTS_STYLE.t(), s::TOASTS_STYLE_HELP.t()),
         "toasts.ignore" => (s::TOASTS_IGNORE.t(), s::TOASTS_IGNORE_HELP.t()),
@@ -269,6 +270,7 @@ pub const TOAST_STYLES: &[(&str, Id)] = &[("standard", s::TOAST_STYLES_STANDARD)
 pub const TOAST_POSITIONS: &[(&str, Id)] = &[("clock", s::TOAST_POSITIONS_CLOCK), ("tray", s::TOAST_POSITIONS_TRAY), ("tv", s::TOAST_POSITIONS_TV), ("mic", s::TOAST_POSITIONS_MIC)];
 pub const CONFIRMS: &[(&str, Id)] = &[("card", s::CONFIRMS_CARD), ("window", s::CONFIRMS_WINDOW), ("off", s::CONFIRMS_OFF)];
 pub const SOURCES: &[(&str, Id)] = &[("windows", s::SOURCES_WINDOWS), ("database", s::SOURCES_DATABASE)];
+pub const PTV_STYLES: &[(&str, Id)] = &[("same", s::PTV_STYLES_SAME), ("pimped", s::PTV_STYLES_PIMPED)];
 pub const MIC_POSITIONS: &[(&str, Id)] = &[("tray", s::MIC_POSITIONS_TRAY), ("start", s::MIC_POSITIONS_START)];
 pub const STYLES: &[(&str, Id)] = &[
     ("history", s::STYLES_HISTORY),

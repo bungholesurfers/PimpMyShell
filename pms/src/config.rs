@@ -852,6 +852,7 @@ const CARD_POSITIONS: [&str; 4] = ["clock", "tray", "tv", "mic"];
 const CARD_STYLES: [&str; 2] = ["standard", "pimped"];
 const CONFIRMS: [&str; 3] = ["card", "window", "off"];
 const SOURCES: [&str; 2] = ["windows", "database"];
+const PTV_STYLES: [&str; 2] = ["same", "pimped"];
 const MIC_POSITIONS: [&str; 2] = ["tray", "start"];
 
 /// Whether `s` is a color as the taskbar takes one: #RRGGBB, or #AARRGGBB.
@@ -916,7 +917,7 @@ fn not_usable(c: &Config) -> Option<String> {
         ]);
     }
     if let Some(t) = &c.toasts {
-        found.extend([choice("toasts.position", &t.position, &CARD_POSITIONS), choice("toasts.style", &t.style, &CARD_STYLES), choice("toasts.confirm_clicks", &t.confirm_clicks, &CONFIRMS), choice("toasts.source", &t.source, &SOURCES)]);
+        found.extend([choice("toasts.position", &t.position, &CARD_POSITIONS), choice("toasts.style", &t.style, &CARD_STYLES), choice("toasts.confirm_clicks", &t.confirm_clicks, &CONFIRMS), choice("toasts.source", &t.source, &SOURCES), choice("toasts.ptv_style", &t.ptv_style, &PTV_STYLES)]);
     }
     if let Some(h) = &c.hotmic {
         found.extend([color("hotmic.color", &h.color), choice("hotmic.position", &h.position, &MIC_POSITIONS)]);
@@ -1483,6 +1484,18 @@ pub struct Toasts {
     /// listener again, whatever this says.
     #[serde(default = "default_source", skip_serializing_if = "is_windows")]
     pub source: String,
+    /// How the cards of what PTV tells you look (Number One's news): "same", as `style` has the rest, or "pimped", gold,
+    /// whatever the rest are.
+    #[serde(default = "default_ptv_style", skip_serializing_if = "is_same")]
+    pub ptv_style: String,
+}
+
+fn default_ptv_style() -> String {
+    "same".to_string()
+}
+
+fn is_same(style: &String) -> bool {
+    style == "same"
 }
 
 fn default_source() -> String {
@@ -1566,7 +1579,7 @@ impl AppGlow {
 
 impl Default for Toasts {
     fn default() -> Self {
-        Toasts { enabled: true, duration_ms: 7000, ignore: Vec::new(), position: default_position(), style: "standard".into(), confirm_clicks: "card".into(), source: default_source() }
+        Toasts { enabled: true, duration_ms: 7000, ignore: Vec::new(), position: default_position(), style: "standard".into(), confirm_clicks: "card".into(), source: default_source(), ptv_style: default_ptv_style() }
     }
 }
 

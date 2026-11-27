@@ -679,6 +679,8 @@ pub fn write_all(root: &Path, d: &Design) -> Result<String, String> {
     }
     // Number One's mark, PTV, for its page in the settings.
     write(icons.join("ptv-64.png"), &smooth_png(PTV, 64, 64)?)?;
+    // And for what PTV tells you itself: its notifications' logo.
+    write(icons.join("ptv-128.png"), &smooth_png(PTV, 128, 128)?)?;
     // The PIMPBOX's icon colors, into its source: it draws its icons from them (as it runs, and its program file's as it's built).
     let looks = root.join("pms-pimpbox/boot/src/looks.txt");
     write(looks.clone(), d.pimpbox.looks_txt().as_bytes())?;

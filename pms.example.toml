@@ -185,6 +185,7 @@ duration_ms = 7000    # each toast in front (one that comes forward again with m
 # style     = "pimped"  # gold cards with a sheen sweeping across (default: "standard")
 # confirm_clicks = "window"  # before a notification opens something, ask in a window with room for every detail
                              # (default: "card", in the notification itself; "off": don't ask)
+# ptv_style = "pimped" # what PTV tells you (Number One's news) comes on gold cards, whatever `style` is (default: "same")
 # source = "database"  # find arriving notifications in Windows' notification database alone, and ask nothing of Windows'
                        # notification service (default: "windows", which asks its listener when the database changes).
                        # For PCs where that service takes being asked badly. If an update changes the database's

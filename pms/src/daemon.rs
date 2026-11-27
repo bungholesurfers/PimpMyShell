@@ -1968,7 +1968,10 @@ impl Daemon {
             let logo = tray::logo_file().ok();
             for (id, n) in self.notices.due(now) {
                 log(format!("notice: {}", n.title));
-                let mut card = Incoming::own(id, &n.title, &n.body, logo.clone());
+                // What PTV tells you has PTV's logo on it.
+                let logo = if n.ptv { tray::ptv_logo_file().ok().or_else(|| logo.clone()) } else { logo.clone() };
+                let mut card = Incoming::own(id, &n.title, &n.body, logo);
+                (card.ptv, card.app) = (n.ptv, if n.ptv { "PTV".into() } else { card.app });
                 card.long = !n.brief;
                 f.queue.push_back(card);
             }
@@ -1984,7 +1987,7 @@ impl Daemon {
             }
             let ms = front_ms(cfg, &n, 1);
             let asks = if cfg.confirm_clicks == "card" && !Notices::is_ours(n.id) { n.asks() } else { Vec::new() };
-            match send(&n.command(ms, cfg.pimped(), &asks)) {
+            match send(&n.command(ms, cfg.pimped() || (n.ptv && cfg.ptv_style == "pimped"), &asks)) {
                 Ok(r) if !r.starts_with("error") => {
                     if n.more > 0 {
                         log(format!("toast from {}, standing for {} more", n.app, n.more));
