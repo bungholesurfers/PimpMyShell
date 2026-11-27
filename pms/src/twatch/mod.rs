@@ -1785,7 +1785,10 @@ impl Running {
             };
             // Where the picture comes from, while there's one, and what's missing, while video is wanted and can't be had.
             let via = match &s.feed {
-                Feed::Playing(_) if s.has_picture() => t::VIA_STREAMLINK.with(&[("version", &self.streamlink_version.as_deref().unwrap_or_default())]),
+                Feed::Playing(_) if s.has_picture() => {
+                    let player = if s.fallback.is_some() { t::PLAYER_OWN } else { t::PLAYER_ENGINE };
+                    t::VIA_STREAMLINK.with(&[("player", &player.t()), ("version", &self.streamlink_version.as_deref().unwrap_or_default())])
+                }
                 Feed::Stills if s.has_picture() => t::VIA_PREVIEWS.t().to_string(),
                 _ => String::new(),
             };

@@ -99,9 +99,43 @@ fn measured(pid: u32) -> Option<(u64, u64)> {
     }
 }
 
-/// PimpMyShell's processes: each of its own programs, with everything it started under it, in that order.
+/// Where the program a process runs is, and when the process was started (as Windows counts time). None if it can't be asked.
+fn where_and_when(pid: u32) -> Option<(std::path::PathBuf, u64)> {
+    use windows::Win32::System::Threading::{PROCESS_NAME_WIN32, QueryFullProcessImageNameW};
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let (mut name, mut size) = ([0u16; 1024], 1024u32);
+        let named = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, windows_core::PWSTR(name.as_mut_ptr()), &mut size).is_ok();
+        let (mut made, mut left, mut kernel, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+        let timed = GetProcessTimes(process, &mut made, &mut left, &mut kernel, &mut user).is_ok();
+        let _ = CloseHandle(process);
+        (named && timed).then(|| (String::from_utf16_lossy(&name[..size as usize]).into(), u64::from(made.dwHighDateTime) << 32 | u64::from(made.dwLowDateTime)))
+    }
+}
+
+/// Whether a process that says one of ours started it is one of PimpMyShell's: its program is in one of `folders`
+/// (PimpMyShell's own, and where it keeps what it fetched: Streamlink, say), and it was started no earlier than the one it
+/// says started it.
+///
+/// What a process says started it is only a number, which Windows gives to another process once the first has ended: a
+/// browser whose first process ended long ago can have children that name whatever has that number now (reported 2026-11:
+/// dozens of firefox.exe listed under PimpMyShell). And a browser opened by a click on a set really is started by the
+/// daemon, and is no more PimpMyShell's for it.
+fn belongs(program: &std::path::Path, started: u64, parent_started: u64, folders: &[std::path::PathBuf]) -> bool {
+    started >= parent_started && folders.iter().any(|folder| program.starts_with(folder))
+}
+
+/// The folders PimpMyShell's programs are in: its own, and where it keeps what it fetched.
+fn folders() -> Vec<std::path::PathBuf> {
+    let own = std::env::current_exe().ok().and_then(|exe| exe.parent().map(std::path::Path::to_path_buf));
+    own.into_iter().chain([pms_tap::data_dir()]).collect()
+}
+
+/// PimpMyShell's processes: each of its own programs, with what it started under it that's PimpMyShell's too (`belongs`), in
+/// that order.
 pub fn ours() -> Vec<Proc> {
     let everything = all();
+    let folders = folders();
     let is_ours = |name: &str| OURS.iter().any(|o| o.eq_ignore_ascii_case(name));
     let mut found: Vec<Proc> = Vec::new();
     // From each of ours that none of ours started, down through whatever it started.
@@ -118,7 +152,9 @@ pub fn ours() -> Vec<Proc> {
         let Some((_, _, name)) = everything.iter().find(|(p, ..)| *p == pid) else { continue };
         let Some((busy, private)) = measured(pid) else { continue };
         found.push(Proc { pid, name: name.clone(), depth, busy, private });
-        todo.extend(everything.iter().filter(|(child, parent, _)| *parent == pid && *child != pid).map(|(child, ..)| (*child, depth + 1)).rev());
+        let parent_started = where_and_when(pid).map_or(0, |(_, started)| started);
+        let mine = |child: &u32| where_and_when(*child).is_some_and(|(program, started)| belongs(&program, started, parent_started, &folders));
+        todo.extend(everything.iter().filter(|(child, parent, _)| *parent == pid && *child != pid && mine(child)).map(|(child, ..)| (*child, depth + 1)).rev());
     }
     found
 }
@@ -415,5 +451,15 @@ mod tests {
         assert!((one - 100.0 / processors() as f32).abs() < 0.01, "{one}");
         assert_eq!(share(5, 5, std::time::Duration::from_secs(1)), 0.0);
         assert_eq!(share(0, 10, std::time::Duration::ZERO), 0.0);
+    }
+    #[test]
+    fn only_what_is_pimpmyshells_is_listed_under_it() {
+        use std::path::{Path, PathBuf};
+        let folders = [PathBuf::from(r"C:\Program Files\PimpMyShell"), PathBuf::from(r"C:\Users\me\AppData\Local\PimpMyShell")];
+        assert!(belongs(Path::new(r"C:\Program Files\PimpMyShell\pms-twatch.exe"), 200, 100, &folders));
+        assert!(belongs(Path::new(r"C:\Users\me\AppData\Local\PimpMyShell\streamlink\8.6.3\Python\python.exe"), 200, 100, &folders), "what it fetched");
+        assert!(!belongs(Path::new(r"C:\Program Files\Mozilla Firefox\firefox.exe"), 200, 100, &folders), "a browser a click opened");
+        assert!(!belongs(Path::new(r"C:\Program Files\PimpMyShell\pms-fetch.exe"), 50, 100, &folders), "older than what it says started it: the number's been given out again");
+        assert!(!belongs(Path::new(r"C:\Program Files\PimpMyShellNot\x.exe"), 200, 100, &folders), "a folder that only starts the same");
     }
 }
