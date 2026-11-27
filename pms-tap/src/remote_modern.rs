@@ -40,6 +40,8 @@ const WARN_TEXT: Color = rgb(0xFF, 0xD6, 0x8A);
 const NOT_LIVE: Color = rgb(0x4A, 0x4E, 0x58);
 /// The light a set shows while its quality's lowered (pms's twatch/look.rs), for the words that say why.
 const LOWERED: Color = rgb(0xFF, 0xB0, 0x20);
+/// The light a set shows while Windows' own player plays it, Windows' Media Engine having failed to (pms's twatch/look.rs).
+const FALLBACK: Color = rgb(0x40, 0x9C, 0xFF);
 const CLEAR: Color = Color { A: 0, R: 0, G: 0, B: 0 };
 const WIDTH: f64 = 257.0;
 /// What's inside its edge (1) and padding (12) on each side, which the widest rows fill exactly: four 54-wide keys with three
@@ -82,6 +84,8 @@ struct Remote {
     about: TextBlock,
     /// Why the quality's lowered, if it is.
     lowered: TextBlock,
+    /// That Windows' own player is playing it, and why, if it is.
+    fallback: TextBlock,
     /// Where the picture comes from, and what's missing, if anything is.
     via: TextBlock,
     warn: Border,
@@ -624,6 +628,9 @@ fn build(root: &XamlRoot) -> R<Remote> {
     let lowered = words("", 11.0, LOWERED)?;
     lowered.SetTextWrapping(TextWrapping::Wrap).map_err(w)?;
     lowered.SetMargin(thickness(0.0, 2.0, 0.0, 0.0)).map_err(w)?;
+    let fallback = words("", 11.0, FALLBACK)?;
+    fallback.SetTextWrapping(TextWrapping::Wrap).map_err(w)?;
+    fallback.SetMargin(thickness(0.0, 2.0, 0.0, 0.0)).map_err(w)?;
     let via = words("", 11.0, QUIET)?;
     via.SetTextWrapping(TextWrapping::Wrap).map_err(w)?;
     via.SetMargin(thickness(0.0, 2.0, 0.0, 0.0)).map_err(w)?;
@@ -761,7 +768,7 @@ fn build(root: &XamlRoot) -> R<Remote> {
         rows.push((line, dot, name));
     }
 
-    let head = panel(&[ui(&top)?, ui(&handle)?, ui(&title)?, ui(&about)?, ui(&lowered)?, ui(&via)?, ui(&warn)?])?;
+    let head = panel(&[ui(&top)?, ui(&handle)?, ui(&title)?, ui(&about)?, ui(&lowered)?, ui(&fallback)?, ui(&via)?, ui(&warn)?])?;
     let controls = panel(&[ui(&keys)?, ui(&plays)?, ui(&ways)?, ui(&way_hint)?, ui(&every)?, ui(&quality)?, ui(&loudness)?, ui(&first)?, ui(&heading_row)?, ui(&list)?, ui(&nuke_key)?])?;
     let (sets, [sets_name, sets_value, switch_name, switch_state], [fewer, more, track, knob]) = sets_part()?;
     let body = panel(&[logo()?, ui(&head)?, ui(&plan)?, ui(&sets)?, ui(&controls)?])?;
@@ -790,7 +797,7 @@ fn build(root: &XamlRoot) -> R<Remote> {
     pulse.InsertKeyFrame(1.0, 1.0).map_err(w)?;
     pulse.SetDuration(TimeSpan { Duration: PULSE_MS * 10_000 }).map_err(w)?;
     pulse.SetIterationBehavior(AnimationIterationBehavior::Forever).map_err(w)?;
-    Ok(Remote { values, pulse, popup, head, controls, handle, state, light: dot, title, about, lowered, via, warn, warn_words, plan, power, follow, stay, only, way_hint, nuke, top: top_value, volume: loud_value, sound, heading, heading_row, first, rows, sets, sets_name, said, sets_value, fewer, more, switch_name, track, knob, switch_state, source: String::new(), placed: None })
+    Ok(Remote { values, pulse, popup, head, controls, handle, state, light: dot, title, about, lowered, fallback, via, warn, warn_words, plan, power, follow, stay, only, way_hint, nuke, top: top_value, volume: loud_value, sound, heading, heading_row, first, rows, sets, sets_name, said, sets_value, fewer, more, switch_name, track, knob, switch_state, source: String::new(), placed: None })
 }
 
 /// What a set says about itself.
@@ -802,6 +809,8 @@ struct Info {
     quality: String,
     /// Why the quality's lowered, if it is.
     low: String,
+    /// That Windows' own player is playing it, and why, if it is.
+    old: String,
     state: String,
     plan: String,
     /// Where the picture comes from, and what's missing.
@@ -831,6 +840,7 @@ fn read(info: &str) -> Info {
             // A line separator is where a new line starts: the info's lines can't hold one.
             ["how", plan] => out.plan = plan.replace('\u{2028}', "\n"),
             ["low", why] => out.low = why.to_string(),
+            ["old", why] => out.old = why.to_string(),
             ["via", via] => out.via = via.to_string(),
             ["warn", warn] => out.warn = warn.to_string(),
             ["top", top, lower, higher] => out.top = Steps::read(top, lower, higher),
@@ -901,6 +911,7 @@ fn show_status(r: &Remote) -> R<()> {
     let about: Vec<&str> = [info.category.as_str(), info.quality.as_str()].into_iter().filter(|t| !t.is_empty()).collect();
     say(&r.about, &about.join("  ·  "))?;
     say(&r.lowered, &info.low)?;
+    say(&r.fallback, &info.old)?;
     say(&r.via, &info.via)?;
     say(&r.warn_words, &info.warn)?;
     r.warn.SetVisibility(if info.warn.is_empty() { Visibility::Collapsed } else { Visibility::Visible }).map_err(w)?;
@@ -1059,6 +1070,7 @@ mod tests {
         assert_eq!(info.state, "Live");
         assert_eq!(info.favorites, [("crab".to_string(), true), ("lobster".to_string(), false)]);
         assert_eq!(read(""), Info::default());
+        assert_eq!(read("low\tLowered: this PC is busy\nold\tWindows' own player is playing this\n").old, "Windows' own player is playing this");
         assert_eq!(read("now\tcut sho").handle, "", "half a line is no line");
         let missing = read("via\t\nwarn\tLive video needs Streamlink, which isn't installed\n");
         assert_eq!((missing.via.as_str(), missing.warn.as_str()), ("", "Live video needs Streamlink, which isn't installed"));

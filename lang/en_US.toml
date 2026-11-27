@@ -981,6 +981,10 @@ click_for_video = "Click the TwaTV for video"
 lowered_busy = "Lowered: this PC is busy"
 lowered_stalling = "Lowered: the stream keeps stalling"
 lowered_network = "Lowered: the network can't keep up"
+# Windows' Media Engine couldn't play the stream, so Windows' own player does: a line of its own, in the colour of the light
+# the set shows for it (blue, in its top right corner).
+own_player_couldnt = "Windows' own player is playing this, which costs the PC more: Windows' Media Engine couldn't start"
+own_player_no_picture = "Windows' own player is playing this, which costs the PC more: Windows' Media Engine showed no picture"
 via_streamlink = "Live video through Streamlink {version}"
 via_previews = "A new picture every minute, from Twitch's previews"
 no_player = "{name} is live, but the player, {player}, is missing: installing PimpMyShell again puts it back"

@@ -32,7 +32,7 @@ use crate::pressure::Pressure;
 use crate::streamlink::{self, Asked as Answer, Stream};
 use crate::tv::Canvas;
 use live::{Slot, Watch};
-use player::{Pace, Player, Quality, Said, Tier, Why};
+use player::{Fallback, Pace, Player, Quality, Said, Tier, Why};
 
 /// The most sets that can come and go, beside the one you put there.
 pub const MOST_MORE_SETS: u32 = 9;
@@ -549,7 +549,7 @@ struct Set {
     /// goes over it, on nothing, whenever that changes (`over_drawn`).
     surface_offer: u64,
     direct: bool,
-    over_drawn: Option<(bool, bool, u32, u32)>,
+    over_drawn: Option<(bool, bool, bool, u32, u32)>,
     /// What's up is only what goes over the video, see-through elsewhere: with the video gone, that's a hole in the taskbar, so
     /// it isn't a picture to keep up while dozing.
     see_through: bool,
@@ -586,6 +586,8 @@ struct Set {
     stream: Option<Stream>,
     pace: Option<Pace>,
     rate: u32,
+    /// Windows' MediaPlayer is playing it, Windows' Media Engine having failed to (how): its light and its remote say so.
+    fallback: Option<Fallback>,
     number: i64,
     shown: u64,
     frame_at: Instant,
@@ -661,6 +663,7 @@ impl Set {
             stream: None,
             pace: None,
             rate: 0,
+            fallback: None,
             number: 0,
             shown: 0,
             frame_at: now,
@@ -680,6 +683,7 @@ impl Set {
         self.stream = None;
         self.pace = None;
         self.rate = 0;
+        self.fallback = None;
         self.shown = 0;
         self.video_off = false;
         self.volume_told = None;
@@ -891,7 +895,7 @@ impl Set {
             true
         } else if over_video {
             // Only what goes over the video, on nothing (Explorer shows the video under it), and only when that changes.
-            let over = (self.number > 0, self.lowered(), w, h);
+            let over = (self.number > 0, self.lowered(), self.fallback.is_some(), w, h);
             if self.over_drawn == Some(over) {
                 false
             } else {
@@ -971,6 +975,19 @@ impl Set {
         }
         if self.lowered() {
             look::lowered(c);
+        }
+        if self.fallback.is_some() {
+            look::fallback(c);
+        }
+    }
+
+    /// What the remote says while Windows' MediaPlayer plays it instead of Windows' Media Engine, in its light's colour.
+    fn fallback_words(&self) -> &'static str {
+        use crate::lang::twatch as t;
+        match self.fallback {
+            Some(Fallback::Start) => t::OWN_PLAYER_COULDNT.t(),
+            Some(Fallback::Picture) => t::OWN_PLAYER_NO_PICTURE.t(),
+            None => "",
         }
     }
 
@@ -1289,6 +1306,10 @@ impl Running {
                     Said::Buffering => {}
                     Said::Rate(rate) => s.rate = rate,
                     Said::Note(note) => crate::log(format!("{}: {note}", s.name)),
+                    Said::Fallback(how, why) => {
+                        crate::log(format!("{}: Windows' Media Engine couldn't play it ({why}), so Windows' MediaPlayer does", s.name));
+                        s.fallback = Some(how);
+                    }
                     Said::Surface(handle) => s.offer_surface(handle),
                     Said::Failed(why) => s.trouble(&format!("the player: {why}")),
                     Said::Ended => {
@@ -1743,6 +1764,7 @@ impl Running {
             let clean = |t: &str| t.replace(['\t', '\n', '\r'], " ");
             let (quality, lowered) = s.quality(setup);
             let now = format!("now\t{}\t{}\t{}\t{}\t{}\nlive\t{}\nlow\t{}\n", s.showing.as_deref().or(s.only.as_deref()).unwrap_or(""), clean(&title), clean(&category), clean(&quality), clean(state), u8::from(live), clean(&lowered));
+            let now = format!("{now}old\t{}\n", clean(s.fallback_words()));
             let seen = checked.map_or(String::new(), |ago| format!("seen\t{ago}\n"));
             // The quality and the volume, each with what its keys would make it.
             let top = steps_from(clean(&setup.top).replace(',', " "), |q, by| quality_after(q, by), String::clone);

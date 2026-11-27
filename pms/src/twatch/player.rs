@@ -180,9 +180,21 @@ pub enum Said {
     Failed(String),
     Ended,
     Note(String),
+    /// Windows' Media Engine couldn't play it, so Windows' MediaPlayer does, which costs the PC more: how it failed, and why,
+    /// for the log.
+    Fallback(Fallback, String),
     /// A DirectComposition surface it presents each frame to, straight from the GPU: its handle, in the player (0: none any
     /// more), for Explorer to show.
     Surface(u64),
+}
+
+/// How Windows' Media Engine failed a stream that Windows' MediaPlayer plays instead.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Fallback {
+    /// It couldn't start.
+    Start,
+    /// It started, the stream came, and no picture did.
+    Picture,
 }
 
 fn read(line: &str) -> Option<Said> {
@@ -194,6 +206,10 @@ fn read(line: &str) -> Option<Said> {
         "failed" => Said::Failed(rest.to_string()),
         "ended" => Said::Ended,
         "note" => Said::Note(rest.to_string()),
+        "fallback" => {
+            let (how, why) = rest.split_once(' ').unwrap_or((rest, ""));
+            Said::Fallback(if how == "picture" { Fallback::Picture } else { Fallback::Start }, why.to_string())
+        }
         "surface" => Said::Surface(rest.trim().parse().ok()?),
         _ => return None,
     })
@@ -236,7 +252,10 @@ impl Player {
         let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else { return Err("pms-twatch: no pipes".into()) };
         // Through the proxy, if that's where the video goes: then it fetches everything itself, not Windows.
         let proxy = relayed.or_else(|| crate::net::route_as(crate::net::Use::Video, session)).map_or(String::new(), |p| format!("proxy {p}\n"));
-        stdin.write_all(format!("{proxy}play {url}\n").as_bytes()).map_err(|e| format!("pms-twatch: {e}"))?;
+        // For trying things out: `mediaplayer` (Windows' MediaPlayer plays it, as before there was the engine), or `no-engine`
+        // and `no-picture` (the engine fails that way, and MediaPlayer takes over, as it would for real).
+        let how = std::env::var("PMS_TWATCH_PLAYER").ok().filter(|p| p.chars().all(|c| c.is_ascii_alphabetic() || c == '-')).map_or(String::new(), |p| format!("player {p}\n"));
+        stdin.write_all(format!("{proxy}{how}play {url}\n").as_bytes()).map_err(|e| format!("pms-twatch: {e}"))?;
         std::thread::spawn(move || {
             for line in std::io::BufReader::new(stdout).lines().map_while(Result::ok) {
                 if let Some(said) = read(&line) {
@@ -440,6 +459,8 @@ mod tests {
         assert_eq!(read("rate 3400000"), Some(Said::Rate(3_400_000)));
         assert_eq!(read("failed it broke badly"), Some(Said::Failed("it broke badly".into())));
         assert_eq!(read("surface 1192"), Some(Said::Surface(1192)));
+        assert_eq!(read("fallback picture no picture 20 s after its first segment"), Some(Said::Fallback(Fallback::Picture, "no picture 20 s after its first segment".into())));
+        assert_eq!(read("fallback start MSE didn't open"), Some(Said::Fallback(Fallback::Start, "MSE didn't open".into())));
         assert_eq!(read("surface"), None);
         assert_eq!(read("what"), None);
     }
