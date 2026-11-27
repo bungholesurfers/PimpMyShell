@@ -195,6 +195,9 @@ pub enum Fallback {
     Start,
     /// It started, the stream came, and no picture did.
     Picture,
+    /// It played, and failed partway through: that player's ended, and the next one for the channel is told to have
+    /// Windows' MediaPlayer play it.
+    Stopped,
 }
 
 fn read(line: &str) -> Option<Said> {
@@ -208,7 +211,12 @@ fn read(line: &str) -> Option<Said> {
         "note" => Said::Note(rest.to_string()),
         "fallback" => {
             let (how, why) = rest.split_once(' ').unwrap_or((rest, ""));
-            Said::Fallback(if how == "picture" { Fallback::Picture } else { Fallback::Start }, why.to_string())
+            let how = match how {
+                "picture" => Fallback::Picture,
+                "stopped" => Fallback::Stopped,
+                _ => Fallback::Start,
+            };
+            Said::Fallback(how, why.to_string())
         }
         "surface" => Said::Surface(rest.trim().parse().ok()?),
         _ => return None,
@@ -229,7 +237,9 @@ impl Player {
     /// name, and is handed to it. The stream's address, which carries Twitch's token for it, and the proxy, which can carry a
     /// password, go down its stdin before anything else, never on its command line or in its environment, where any program
     /// could read them. Through the proxy, it goes as `session` (net::route_as): the somebody the stream was found as.
-    pub fn start(url: &str, session: Option<&crate::net::Session>, pace: &Pace, set: usize, id: u64, events: Sender<Event>) -> Result<Player, String> {
+    ///
+    /// `own_player`: Windows' MediaPlayer plays it, the engine having failed on this channel partway through.
+    pub fn start(url: &str, session: Option<&crate::net::Session>, pace: &Pace, own_player: bool, set: usize, id: u64, events: Sender<Event>) -> Result<Player, String> {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name("pms-twatch.exe");
         let screen = Screen::unnamed()?;
         let (mapping, frame) = screen.handles();
@@ -255,6 +265,7 @@ impl Player {
         // For trying things out: `mediaplayer` (Windows' MediaPlayer plays it, as before there was the engine), or `no-engine`
         // and `no-picture` (the engine fails that way, and MediaPlayer takes over, as it would for real).
         let how = std::env::var("PMS_TWATCH_PLAYER").ok().filter(|p| p.chars().all(|c| c.is_ascii_alphabetic() || c == '-')).map_or(String::new(), |p| format!("player {p}\n"));
+        let how = if own_player { "player mediaplayer\n".to_string() } else { how };
         stdin.write_all(format!("{proxy}{how}play {url}\n").as_bytes()).map_err(|e| format!("pms-twatch: {e}"))?;
         std::thread::spawn(move || {
             for line in std::io::BufReader::new(stdout).lines().map_while(Result::ok) {
@@ -461,6 +472,7 @@ mod tests {
         assert_eq!(read("surface 1192"), Some(Said::Surface(1192)));
         assert_eq!(read("fallback picture no picture 20 s after its first segment"), Some(Said::Fallback(Fallback::Picture, "no picture 20 s after its first segment".into())));
         assert_eq!(read("fallback start MSE didn't open"), Some(Said::Fallback(Fallback::Start, "MSE didn't open".into())));
+        assert_eq!(read("fallback stopped error 3"), Some(Said::Fallback(Fallback::Stopped, "error 3".into())));
         assert_eq!(read("surface"), None);
         assert_eq!(read("what"), None);
     }

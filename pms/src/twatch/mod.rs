@@ -588,6 +588,9 @@ struct Set {
     rate: u32,
     /// Windows' MediaPlayer is playing it, Windows' Media Engine having failed to (how): its light and its remote say so.
     fallback: Option<Fallback>,
+    /// The channel the engine failed on partway through: its next player has Windows' MediaPlayer play it, for as long as
+    /// the set stays on it.
+    no_engine: Option<String>,
     number: i64,
     shown: u64,
     frame_at: Instant,
@@ -664,6 +667,7 @@ impl Set {
             pace: None,
             rate: 0,
             fallback: None,
+            no_engine: None,
             number: 0,
             shown: 0,
             frame_at: now,
@@ -753,6 +757,9 @@ impl Set {
         self.tries = 0;
         self.retry_at = Instant::now();
         self.number = if who.is_some() { NUMBER } else { 0 };
+        if self.no_engine != who {
+            self.no_engine = None;
+        }
         self.showing = who;
     }
 
@@ -987,6 +994,7 @@ impl Set {
         match self.fallback {
             Some(Fallback::Start) => t::OWN_PLAYER_COULDNT.t(),
             Some(Fallback::Picture) => t::OWN_PLAYER_NO_PICTURE.t(),
+            Some(Fallback::Stopped) => t::OWN_PLAYER_STOPPED.t(),
             None => "",
         }
     }
@@ -1056,11 +1064,22 @@ fn still(handle: &str) -> Result<Option<Picture>, String> {
 
 /// Asks about `handle`, and reads its renditions: for the TwaTV `label` says, as a somebody of its own through the proxy (a
 /// net::Session, made for this), which the stream it finds carries on to its player.
+///
+/// Through a proxy that gives each login a route of its own, Twitch refuses some routes, and what Streamlink says then is
+/// what it says of a channel that's off: no playable streams, for every channel (seen 2026-11-26). A set only asks about a
+/// channel that looked live a moment ago, so that answer through the proxy is asked about once more, as somebody else.
 fn find(handle: &str, label: &str) -> (Answer, Vec<Tier>) {
-    let session = crate::net::Session::new(label);
+    let mut session = crate::net::Session::new(label);
     let asked = match std::env::var("PMS_TWATCH_SOURCE") {
         Ok(master) => Answer::Live(Stream { master, title: format!("{handle}, from a test stream"), category: "Testing".into(), session: Some(session.clone()) }),
-        Err(_) => streamlink::ask(handle, Some(&session)),
+        Err(_) => match streamlink::ask(handle, Some(&session)) {
+            Answer::Offline if crate::net::route_as(crate::net::Use::Streams, Some(&session)).is_some() => {
+                crate::log(format!("Twatch TV {label}: Streamlink found no stream for a channel that looked live: asking once more, as somebody else through the proxy"));
+                session = crate::net::Session::new(label);
+                streamlink::ask(handle, Some(&session))
+            }
+            asked => asked,
+        },
     };
     let tiers = match &asked {
         Answer::Live(stream) => crate::fetch::fetch_as(crate::net::Use::Video, &session, crate::fetch::Kind::Get, &stream.master, Duration::from_secs(15), 3, 1 << 20)
@@ -1230,8 +1249,10 @@ impl Running {
                 match asked {
                     Answer::Live(stream) => {
                         let pace = Pace::new(tiers, setup.best, Instant::now());
-                        match Player::start(&stream.master, stream.session.as_ref(), &pace, set, id, events) {
+                        let own_player = s.no_engine.is_some() && s.no_engine == s.showing;
+                        match Player::start(&stream.master, stream.session.as_ref(), &pace, own_player, set, id, events) {
                             Ok(mut player) => {
+                                s.fallback = own_player.then_some(Fallback::Stopped);
                                 player.tell(&format!("mute {}", u8::from(s.muted)));
                                 player.tell(&format!("volume {}", setup.volume));
                                 player.tell(&format!("fps {}", setup.fps));
@@ -1306,6 +1327,13 @@ impl Running {
                     Said::Buffering => {}
                     Said::Rate(rate) => s.rate = rate,
                     Said::Note(note) => crate::log(format!("{}: {note}", s.name)),
+                    Said::Fallback(Fallback::Stopped, why) => {
+                        // That player's ended: another, at once, and not counted as a stream in trouble.
+                        crate::log(format!("{}: Windows' Media Engine stopped partway ({why}), so Windows' MediaPlayer plays it from here", s.name));
+                        s.no_engine = s.showing.clone();
+                        s.dozing |= s.has_picture();
+                        s.stop();
+                    }
                     Said::Fallback(how, why) => {
                         crate::log(format!("{}: Windows' Media Engine couldn't play it ({why}), so Windows' MediaPlayer does", s.name));
                         s.fallback = Some(how);

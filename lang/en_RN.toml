@@ -953,6 +953,7 @@ lowered_stalling = "turned down: the stream keeps a-stallin"  # en:e50b26ec
 lowered_network = "turned down: the network cain't keep up"  # en:a877b5a9
 own_player_couldnt = "winders' own player's playin dis one, which costs the pee-see more: winders' media engine couldn't git goin"  # en:5dc410e4
 own_player_no_picture = "winders' own player's playin dis one, which costs the pee-see more: winders' media engine showed no pitcher"  # en:2f9a3367
+own_player_stopped = "winders' own player's playin dis one, which costs the pee-see more: winders' media engine quit partway through"  # en:83fcae32
 via_streamlink = "live video through Streamlink {version}"  # en:c437192d
 via_previews = "a new pitcher every minute, from Twitch's previews"  # en:c00fe377
 no_player = "{name} is on, but the player, {player}, is missin: installin PimpMyShell agin puts it back"  # en:eb2c74d1

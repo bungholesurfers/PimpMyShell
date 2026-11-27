@@ -10,7 +10,8 @@
 //!
 //!   proxy <address>       a socks5:// or socks5h:// address, if the video goes through the proxy
 //!   player <which>        for trying things out: `mediaplayer`, Windows' MediaPlayer plays it and the engine's never tried;
-//!                         `no-engine` or `no-picture`, the engine fails that way, and MediaPlayer takes over as it would
+//!                         `no-engine`, `no-picture` or `stops`, the engine fails that way, and MediaPlayer takes over as it
+//!                         would
 //!   play <address>        the stream's master playlist, which carries Twitch's token for it
 //!
 //! both on stdin rather than its command line or environment, where any program could read them. Then, as it plays:
@@ -30,7 +31,8 @@
 //!
 //! and it answers on stdout: `playing <width> <height>`, `buffering`, `rate <bits a second>`, `failed <why>`, `ended`,
 //! `fallback <start or picture> <why>` (Windows' Media Engine couldn't start, or showed no picture, so Windows' MediaPlayer
-//! plays the stream instead: engine.rs), and `surface <handle>`: a DirectComposition surface that each frame is presented to as well, straight from the GPU, for the
+//! plays the stream instead: engine.rs), `fallback stopped <why>` (the engine failed partway through, and it's ended: the
+//! daemon starts another, with `player mediaplayer`), and `surface <handle>`: a DirectComposition surface that each frame is presented to as well, straight from the GPU, for the
 //! daemon to hand Explorer (0: there's none any more).
 //!
 //! With a proxy given, nothing goes over the network the way Windows' player would send it: Windows' player is given an HTTP
@@ -88,6 +90,7 @@ fn run() -> R<()> {
                 "mediaplayer" => engine = false,
                 "no-engine" => engine::FAILS.store(1, std::sync::atomic::Ordering::Relaxed),
                 "no-picture" => engine::FAILS.store(2, std::sync::atomic::Ordering::Relaxed),
+                "stops" => engine::FAILS.store(3, std::sync::atomic::Ordering::Relaxed),
                 _ => {}
             },
             Some(("play", u)) => {

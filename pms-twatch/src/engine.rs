@@ -57,7 +57,11 @@ const PLAYED_OUT: Duration = Duration::from_millis(400);
 /// The made-up address the extension answers with the MSE object.
 const MSE_ADDRESS: &str = "blob:pms-twatch";
 
-/// For trying the fallback out (`player`, main.rs): 1, the engine can't be had; 2, it never says it has a first frame.
+/// An error from the engine partway through a stream, this long after the one before, is worth starting the stream again
+/// for (MPEG-TS, which can be); sooner than that, the engine isn't going to play this stream.
+const AGAIN_AFTER: Duration = Duration::from_secs(60);
+/// For trying the fallback out (`player`, main.rs): 1, the engine can't be had; 2, it never says it has a first frame; 3,
+/// it fails every 15 s once it's playing.
 pub(crate) static FAILS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
 /// Whether the picture's wanted (`video`): without it, frames aren't taken, and cost nothing past decoding.
@@ -99,6 +103,11 @@ impl Said {
 
     fn failed(&self) -> Option<String> {
         self.failed.lock().ok().and_then(|f| f.clone())
+    }
+
+    /// What it failed with, for something to be done about it: it can fail again after.
+    fn take_failed(&self) -> Option<String> {
+        self.failed.lock().ok().and_then(|mut f| f.take())
     }
 }
 
@@ -275,6 +284,16 @@ impl Ts {
         }
         self.fed = true;
         Ok(())
+    }
+
+    /// From the last segments again, or on to what's waiting: after the engine failed on what it was reading.
+    fn start_again(&mut self, engine: &IMFMediaEngine, said: &Said) -> R<()> {
+        self.feed.end();
+        if self.next.is_some() {
+            return self.on(engine, said);
+        }
+        let fresh = self.again();
+        self.play(engine, said, fresh)
     }
 
     /// On to what's waiting, if anything is.
@@ -730,7 +749,31 @@ fn keep_up(playing: &Playing) {
 fn draw(playing: &Playing, frames: &Mutex<Frames>) {
     let engine = &playing.engine.0;
     let (mut complained, mut last_frame) = (false, Instant::now());
+    let (mut started_again, mut told_to_fail) = (None::<Instant>, Instant::now());
     while !playing.stop.load(Ordering::Acquire) {
+        let shown = playing.said.shown.load(Ordering::Acquire);
+        if FAILS.load(Ordering::Relaxed) == 3 && (!shown || told_to_fail.elapsed() > Duration::from_secs(15)) {
+            if shown {
+                playing.said.fail("told to (player stops)".into());
+            }
+            told_to_fail = Instant::now();
+        }
+        // The engine's given up partway through (before its first frame, `play` is still looking). An MPEG-TS stream starts
+        // again from its last segments, once; if that doesn't do, or it's MSE, the daemon's told, and starts a player that
+        // has Windows' MediaPlayer play it: what it's been told (the volume, the limits) is the daemon's to say again.
+        if shown && let Some(why) = playing.said.take_failed() {
+            let again = started_again.is_none_or(|at| at.elapsed() > AGAIN_AFTER)
+                && playing.source.lock().is_ok_and(|mut source| match &mut source.0 {
+                    Source::Bytes(ts) => ts.start_again(engine, &playing.said).is_ok(),
+                    Source::Mse { .. } => false,
+                });
+            if !again {
+                say(&format!("fallback stopped {why}"));
+                std::process::exit(0);
+            }
+            say(&format!("note engine: {why}: its stream starts again"));
+            (started_again, last_frame) = (Some(Instant::now()), Instant::now());
+        }
         let fps = FPS.load(Ordering::Relaxed);
         let look = Duration::from_secs_f32(1.0 / (2.0 * if fps == 0 { 60.0 } else { fps.min(60) as f32 }));
         // The HRESULT itself: S_OK a new frame, S_FALSE none (the wrapper says Ok to both). Asked even while the picture

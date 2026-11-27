@@ -985,6 +985,7 @@ lowered_network = "Lowered: the network can't keep up"
 # the set shows for it (blue, in its top right corner).
 own_player_couldnt = "Windows' own player is playing this, which costs the PC more: Windows' Media Engine couldn't start"
 own_player_no_picture = "Windows' own player is playing this, which costs the PC more: Windows' Media Engine showed no picture"
+own_player_stopped = "Windows' own player is playing this, which costs the PC more: Windows' Media Engine stopped partway through"
 via_streamlink = "Live video through Streamlink {version}"
 via_previews = "A new picture every minute, from Twitch's previews"
 no_player = "{name} is live, but the player, {player}, is missing: installing PimpMyShell again puts it back"
