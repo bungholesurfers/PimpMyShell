@@ -12,7 +12,7 @@
 //!   video <0 or 1>, fps <frames a second>     as main.rs has them
 //!   player <which>                            as main.rs has it: for trying what happens when the engine fails
 //!
-//! and for one, `<slot>` being which (0 to 9: its place on the surface):
+//! and for one, `<slot>` being which (0 to 31: its place on the surface):
 //!
 //!   <slot> proxy <address>                    before `play`: the proxy its video goes through, as that stream's somebody
 //!   <slot> play <mapping> <event> <cap> <floor> <address>
@@ -46,10 +46,11 @@ use crate::engine::{self, FAILS, FIRST_FRAME, FIRST_SEGMENT, Playing, Upkeep};
 use crate::frames::{self, FINE, FPS, LEVELS, Shown};
 use crate::{R, net, say, w};
 
-/// How many streams there's room for, and how they're laid out on the surface.
-pub(crate) const SLOTS: usize = (ACROSS * DOWN) as usize;
-const ACROSS: u32 = 5;
-const DOWN: u32 = 2;
+/// How many streams there's room for, and how many go across the surface: it has as many rows as the streams there are
+/// need, and grows by one when another's needed (the daemon gives out the lowest slot that's free), so that a few sets
+/// don't pay for a surface big enough for all there could ever be.
+pub(crate) const SLOTS: usize = 32;
+const ACROSS: u32 = 8;
 /// The pixels between two streams' parts, so that neither's edge takes on the other's colours where it's shown.
 const GAP: u32 = 2;
 /// The biggest a stream's bigger picture is drawn, in pixels.
@@ -93,9 +94,14 @@ fn place(i: usize, width: u32, height: u32) -> (u32, u32) {
     ((i as u32 % ACROSS) * (width + GAP), (i as u32 / ACROSS) * (height + GAP))
 }
 
-/// The whole surface's size, for parts of `width` by `height`.
-fn whole(width: u32, height: u32) -> (u32, u32) {
-    (ACROSS * (width + GAP), DOWN * (height + GAP))
+/// The whole surface's size, for `rows` rows of parts of `width` by `height`.
+fn whole(width: u32, height: u32, rows: u32) -> (u32, u32) {
+    (ACROSS * (width + GAP), rows * (height + GAP))
+}
+
+/// How many rows it takes for slot `highest` to be on the surface.
+fn rows_for(highest: usize) -> u32 {
+    highest as u32 / ACROSS + 1
 }
 
 /// How many beats apart a stream of `frames_a_second` puts its frames up, taking at most `cap` a second (0: all).
@@ -120,9 +126,10 @@ fn beat(step: u64) -> u64 {
 /// The surface, and what's drawn on the way to it: every stream's frame FINE times bigger each way on `drawn`, averaged down
 /// by the GPU on `mipped`, whose last level is what's presented (frames.rs has why).
 struct Atlas {
-    /// A part's size.
+    /// A part's size, and how many rows of them there are.
     width: u32,
     height: u32,
+    rows: u32,
     drawn: ID3D11Texture2D,
     mipped: ID3D11Texture2D,
     view: ID3D11ShaderResourceView,
@@ -136,8 +143,8 @@ struct Atlas {
 }
 
 impl Atlas {
-    fn new(device: &ID3D11Device, width: u32, height: u32, number: u64) -> R<Atlas> {
-        let (across, down) = whole(width, height);
+    fn new(device: &ID3D11Device, width: u32, height: u32, rows: u32, number: u64) -> R<Atlas> {
+        let (across, down) = whole(width, height, rows);
         let drawn = frames::texture(device, across * FINE, down * FINE, false, 1)?;
         let mipped = frames::texture(device, across * FINE, down * FINE, false, LEVELS)?;
         let mut view = None;
@@ -150,7 +157,7 @@ impl Atlas {
                 None
             }
         };
-        Ok(Atlas { width, height, drawn, mipped, view: view.ok_or("no view")?, readable, out: vec![0; (width * height * 4) as usize], shown, number })
+        Ok(Atlas { width, height, rows, drawn, mipped, view: view.ok_or("no view")?, readable, out: vec![0; (width * height * 4) as usize], shown, number })
     }
 
     /// Averages what's drawn and puts it up.
@@ -383,11 +390,15 @@ fn draw(slots: &Slots, device: &ID3D11Device, context: &ID3D11DeviceContext) {
         let (cap, wanted) = (FPS.load(Ordering::Relaxed), engine::picture_wanted());
         // The parts are the size the screens want: one size for all, the biggest asked for.
         let size = all.iter().filter_map(|s| if let Slot::Playing(stream) = s { stream.screen.wanted() } else { None }).reduce(|a, b| (a.0.max(b.0), a.1.max(b.1)));
+        // And as many rows as the highest slot in use needs: more when another's needed, never fewer while it lasts (a
+        // new surface is every set's picture taken up again by Explorer).
+        let highest = all.iter().rposition(|s| !matches!(s, Slot::Empty)).unwrap_or(0);
+        let rows = rows_for(highest).max(atlas.as_ref().map_or(1, |a| a.rows));
         if let Some((width, height)) = size
-            && atlas.as_ref().is_none_or(|a| (a.width, a.height) != (width, height))
+            && atlas.as_ref().is_none_or(|a| (a.width, a.height, a.rows) != (width, height, rows))
         {
             made += 1;
-            atlas = match Atlas::new(device, width, height, made) {
+            atlas = match Atlas::new(device, width, height, rows, made) {
                 Ok(a) => Some(a),
                 Err(e) => {
                     say(&format!("note frames: no surface for the streams: {e}"));
@@ -450,7 +461,7 @@ fn draw(slots: &Slots, device: &ID3D11Device, context: &ID3D11DeviceContext) {
                 }
                 // Its part's said once there's something of its own on it: what was there before was another stream's.
                 if let Some(s) = a.shown.as_ref().filter(|_| stream.said != a.number) {
-                    let ((left, top), (across, down)) = (place(i, a.width, a.height), whole(a.width, a.height));
+                    let ((left, top), (across, down)) = (place(i, a.width, a.height), whole(a.width, a.height, a.rows));
                     stream.playing.said.say(&format!("surface {} {left} {top} {} {} {across} {down}", s.handle.0 as usize, a.width, a.height));
                     stream.said = a.number;
                 }
@@ -474,7 +485,9 @@ mod tests {
     #[test]
     fn every_slot_has_a_part_of_its_own_on_the_surface() {
         let (width, height) = (85, 48);
-        let (across, down) = whole(width, height);
+        let (across, down) = whole(width, height, rows_for(SLOTS - 1));
+        assert_eq!((rows_for(0), rows_for(7), rows_for(8), rows_for(SLOTS - 1)), (1, 1, 2, 4), "a row more when the one before is full");
+        assert_eq!(whole(width, height, 1), (8 * 87, 50), "eight sets or fewer: one row");
         let parts: Vec<(u32, u32)> = (0..SLOTS).map(|i| place(i, width, height)).collect();
         for (i, (left, top)) in parts.iter().enumerate() {
             assert!(left + width <= across && top + height <= down, "slot {i} is on it");

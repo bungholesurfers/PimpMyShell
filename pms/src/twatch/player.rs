@@ -274,7 +274,7 @@ struct Wall {
 }
 
 /// How many streams the wall has room for (pms-twatch's SLOTS).
-const SLOTS: usize = 10;
+const SLOTS: usize = 32;
 /// How long the wall stays with nothing to play: a set that's between two streams finds it still there.
 const WALL_IDLES: Duration = Duration::from_secs(30);
 
@@ -693,7 +693,7 @@ mod tests {
         assert_eq!(read_walled("3 rate 1327200"), Some((3, Said::Rate(1_327_200))));
         assert_eq!(read_walled("1 surface 2532 87 0 85 48 435 100"), Some((1, Said::Surface(2532, Some(part)))));
         assert_eq!(read_walled("note frames: not straight to the taskbar"), None, "one that's about them all");
-        assert_eq!(read_walled("10 playing 852 480"), None, "there's no such slot");
+        assert_eq!(read_walled("32 playing 852 480"), None, "there's no such slot");
         assert_eq!(read("fallback picture no picture 20 s after its first segment"), Some(Said::Fallback(Fallback::Picture, "no picture 20 s after its first segment".into())));
         assert_eq!(read("fallback start MSE didn't open"), Some(Said::Fallback(Fallback::Start, "MSE didn't open".into())));
         assert_eq!(read("fallback stopped error 3"), Some(Said::Fallback(Fallback::Stopped, "error 3".into())));
