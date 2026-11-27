@@ -250,14 +250,15 @@ pub struct Config {
     #[serde(default = "usual_video", skip_serializing_if = "is_usual_video")]
     pub console_video: String,
     /// The console's title loop plays real speed demos from the Doom Speed Demo Archive (demos.rs), each checked here first, in
-    /// place of the game's own. Off unless you say so: it goes online.
-    #[serde(default, skip_serializing_if = "is_false")]
+    /// place of the game's own. On unless you say otherwise; it goes online for them, as little and as seldom as `[demos]` says.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub console_demos: bool,
-    /// A TV starting up runs through its channels, from `tv_intro_from` to `tv_intro_to`, game or no game. Off, it comes on where
-    /// it was left.
+    /// A TV starting up runs through its channels, from `tv_intro_from` to `tv_intro_to`, game or no game, and is in Smart-o-Matic
+    /// from there on. Off, it comes on where it was left, and as it was left.
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub tv_intro: bool,
-    /// The channel the run starts on (Captain Midnight's, 1295), and the one it ends on and stays (the console's, 304).
+    /// The channel the run starts on (Captain Midnight's, 1295), and the one it ends on (the console's, 304), where Smart-o-Matic
+    /// takes over.
     #[serde(default = "intro_from", skip_serializing_if = "is_intro_from")]
     pub tv_intro_from: u32,
     #[serde(default = "intro_to", skip_serializing_if = "is_intro_to")]
@@ -309,7 +310,7 @@ pub struct Config {
     pub efficiency: Option<Efficiency>,
     /// How much the Doom Speed Demo Archive is asked of, and when, while `console_demos` is on (demos.rs). Absent: the defaults.
     pub demos: Option<Demos>,
-    /// Channel 37, Number One: the ISS's urine tank (iss/). Absent: its defaults, which have it switched off.
+    /// Channel 37, Number One: the ISS's urine tank (iss/). Absent: its defaults, which have it switched on.
     pub iss: Option<Iss>,
     /// A proxy, and what goes through it (net.rs). It lives in a file of its own (`network_path`), as the favorites do, so that the
     /// settings file can be shared without it: read here from a file from before that, and not written here again. Absent: none.
@@ -1344,7 +1345,8 @@ impl Sandboxes {
 #[derive(Deserialize, Serialize, Clone, PartialEq, Debug)]
 #[serde(deny_unknown_fields, default)]
 pub struct Demos {
-    /// When demos are fetched and checked: "always" (while PimpMyShell runs), or "console" (only while the console's on).
+    /// When demos are fetched and checked: "console" (only while the console's on, the usual: the archive's only asked where
+    /// somebody might be watching), or "always" (while PimpMyShell runs).
     pub when: String,
     /// Hours from one go to the next, 1 to 168.
     pub every_hours: u32,
@@ -1372,7 +1374,7 @@ impl Default for Demos {
 #[serde(deny_unknown_fields, default)]
 pub struct Iss {
     /// It goes online for the telemetry (Settings > Network says where), in the background, as often as the tank wants (iss/plan.rs):
-    /// off unless you switch it on. Off, the channel says so.
+    /// on unless you switch it off. Off, the channel says so.
     pub online: bool,
     /// How often it looked, from before that was the tank's to say. Read, and forgotten.
     #[serde(default, skip_serializing)]
@@ -1387,12 +1389,12 @@ pub struct Iss {
 
 impl Default for Iss {
     fn default() -> Iss {
-        Iss { online: false, every: None, notify_flush: true, bumps: crate::iss::BUMPS[0].into() }
+        Iss { online: true, every: None, notify_flush: true, bumps: crate::iss::BUMPS[0].into() }
     }
 }
 
 /// When demos are fetched and checked: the usual one first.
-pub const DEMOS_WHEN: [&str; 2] = ["always", "console"];
+pub const DEMOS_WHEN: [&str; 2] = ["console", "always"];
 
 impl Config {
     /// What the settings say about speed demos' traffic: theirs, or the defaults.
@@ -2031,14 +2033,21 @@ prxy = 1
     }
 
     #[test]
-    fn number_one_is_off_until_you_say_and_its_defaults_are_not_written() {
+    fn number_one_is_on_unless_you_say_and_its_defaults_are_not_written() {
         let c = parse(HEADER).unwrap();
-        assert!(c.iss.is_none() && !Iss::default().online && Iss::default().notify_flush && Iss::default().bumps == "often");
+        assert!(c.iss.is_none() && Iss::default().online && Iss::default().notify_flush && Iss::default().bumps == "often");
+        // What's on unless you say: Number One, the speed demos, and every helper's sandbox. Said off, each stays off, and is
+        // written, so that it's still off the next time.
+        assert!(c.console_demos && crate::sandbox::Helper::ALL.iter().all(|h| c.sandboxed(*h)));
+        let c = parse(&format!("{HEADER}console_demos = false\n\n[iss]\nonline = false\n\n[sandbox]\npoom = false\n")).unwrap();
+        assert!(!c.console_demos && !c.iss.as_ref().unwrap().online && !c.sandboxed(crate::sandbox::Helper::Poom) && c.sandboxed(crate::sandbox::Helper::Fetch));
+        let written = to_toml(&c).unwrap();
+        assert!(written.contains("console_demos = false") && written.contains("online = false") && written.contains("poom = false"), "{written}");
         let c = parse(&format!("{HEADER}[iss]\nonline = true\nevery = \"live\"\n")).unwrap();
         assert!(c.issues.is_empty(), "how often it looks is the tank's to say now: an old `every` is read, and forgotten: {:?}", c.issues);
         assert_eq!(c.iss.as_ref().map(|i| (i.online, i.every.clone(), i.notify_flush)), Some((true, None, true)));
         let written = to_toml(&c).unwrap();
-        assert!(written.contains("online = true") && !written.contains("notify_flush") && !written.contains("every ="), "{written}");
+        assert!(!written.contains("online") && !written.contains("notify_flush") && !written.contains("every ="), "what's as usual isn't written: {written}");
         // Switched off, that's what's written.
         let c = parse(&format!("{HEADER}[iss]\nonline = true\nnotify_flush = false\n")).unwrap();
         assert!(to_toml(&c).unwrap().contains("notify_flush = false"));

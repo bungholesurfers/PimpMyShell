@@ -1976,7 +1976,7 @@ impl Settings {
         let console = vec![
             row("console_autostart", auto != shipped, Some(act(cx, move |s| s.m.config.console_autostart = shipped)), toggle(cx, auto, |s, v| s.m.config.console_autostart = v)),
             row("console_video", video != usual_video, Some(act(cx, move |s| s.m.config.console_video = usual_video.clone())), choice(cx, &video, copy::CONSOLE_VIDEO, |s, v| s.m.config.console_video = v)),
-            row("console_demos", demos_on, Some(act(cx, |s| s.m.config.console_demos = false)), toggle(cx, demos_on, |s, v| s.m.config.console_demos = v)),
+            row("console_demos", !demos_on, Some(act(cx, |s| s.m.config.console_demos = true)), toggle(cx, demos_on, |s, v| s.m.config.console_demos = v)),
             settings_card(Some("\u{E74D}"), copy::CLEAR_SHADERS.0.t(), copy::CLEAR_SHADERS.1.t(), None, Button::new().on_click(act(cx, |s| s.confirm_shaders = true)).content(s::PIMPBOX_CLEAR.t())),
         ];
         let note = |text: &str| TextBlock::new().text(text.to_string()).text_wrapping(TextWrapping::Wrap).font_size(12.0).opacity(0.7);

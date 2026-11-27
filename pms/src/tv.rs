@@ -607,12 +607,14 @@ impl Tv {
         tv
     }
 
-    /// Starting up: up through the channels from `from` to `to`, where it stays, whatever's in the console.
+    /// Starting up: up through the channels from `from` to `to`, whatever's in the console, and in Smart-o-Matic from there on,
+    /// however it was left: it stays on `to` for as long as that's worth, and then it's off on its own (`think` waits for the
+    /// run to be over).
     pub fn start_intro(&mut self, from: u32, to: u32) {
         if !self.on {
             return;
         }
-        self.shuffle = false;
+        self.shuffle = true;
         self.intro_to = if CHANNELS.contains(&to) { to } else { INTRO_TO };
         self.intro = intro(from, to).into_iter().rev().collect();
         self.in_intro = true;
@@ -1843,7 +1845,7 @@ impl Screens {
             self.shared.game_on.store(game_on, Ordering::Relaxed);
         }
         self.shared.battery.store(battery, Ordering::Relaxed);
-        crate::iss::follow(config, battery);
+        crate::iss::follow(config, names.len(), battery);
         let was = self.shared.busy.swap(self.load.busy(Instant::now()), Ordering::Relaxed);
         if self.shared.busy.load(Ordering::Relaxed) != was {
             crate::log(format!("TV: {} fps, as the PC is {}", if was { FPS } else { BUSY_FPS }, if was { "quiet again" } else { "busy" }));
@@ -2268,7 +2270,7 @@ mod tests {
     fn starting_up_runs_through_to_the_console() {
         let (mut tv, mut px) = (Tv::new(3, Kept::default(), true), vec![0; W * H * 4]);
         tv.start_intro(INTRO_FROM, INTRO_TO);
-        assert!(!tv.shuffle);
+        assert!(tv.shuffle, "in Smart-o-Matic, for when the run's over");
         let (mut seen, mut ms) = (vec![channel(&tv)], 0);
         while channel(&tv) != GAME && ms < 30_000 {
             tv.frame(DT, W, H, &mut px, None);
@@ -2279,6 +2281,31 @@ mod tests {
         }
         assert_eq!(seen, [1295, 2, 3, 4, 5, 37, 304]);
         assert!((15_500..17_000).contains(&ms), "Captain Midnight for six seconds, then two for each channel: {ms}");
+    }
+
+    #[test]
+    fn a_set_that_has_started_up_is_in_smart_o_matic_once_its_run_is_over_however_it_was_left() {
+        // Left on a channel, held: started up with the run, it's in Smart-o-Matic, which waits for the run to be over.
+        let (mut tv, mut px) = (Tv::new(3, Kept { channel: 5, shuffle: false, on: true }, true), vec![0; W * H * 4]);
+        tv.start_intro(INTRO_FROM, INTRO_TO);
+        let mut ms = 0;
+        while tv.in_intro && ms < 30_000 {
+            tv.set_clock(ms as u64);
+            tv.frame(DT, W, H, &mut px, None);
+            ms += DT;
+        }
+        assert!(!tv.in_intro && tv.shuffle && tv.kept().shuffle);
+        assert_eq!(channel(&tv), GAME, "the run ends where it always did");
+        // It stays there for as long as the console's worth, and up to half as long again; and then it's off on its own.
+        let over = ms as u64;
+        let left = moves(&mut tv, over, 4 * dwell(GAME));
+        assert_eq!(left.first().map(|(_, from, _)| *from), Some(GAME));
+        let stayed = left[0].0 - over;
+        assert!((dwell(GAME)..=dwell(GAME) * 3 / 2 + STEP).contains(&stayed), "{stayed}");
+        // Without the run, a set comes on as it was left: held, it holds.
+        let mut held = Tv::new(3, Kept { channel: 5, shuffle: false, on: true }, true);
+        assert_eq!(moves(&mut held, 0, 10 * 60 * SECOND), []);
+        assert!(!held.shuffle);
     }
 
     #[test]
@@ -2493,7 +2520,6 @@ mod tests {
         let mut starting = shuffling(5);
         starting.set_iss(true);
         starting.start_intro(INTRO_FROM, INTRO_TO);
-        starting.shuffle = true;
         starting.set_news(fresh);
         assert_eq!(moves(&mut starting, at, SECOND), []);
         // Number One switched off.
@@ -2554,7 +2580,7 @@ mod tests {
     fn the_run_goes_on_without_a_game_and_from_and_to_where_you_say() {
         let mut tv = Tv::new(3, Kept::default(), false);
         tv.start_intro(INTRO_FROM, INTRO_TO);
-        assert!(!tv.intro.is_empty() && !tv.shuffle, "no game needed");
+        assert!(!tv.intro.is_empty() && tv.shuffle, "no game needed");
         assert_eq!(intro(3, 5), [(3, INTRO_MS), (4, INTRO_MS)]);
         assert_eq!(intro(4, 2), [(4, INTRO_MS), (5, INTRO_MS), (ISS, INTRO_MS), (GAME, INTRO_MS), (MIDNIGHT_CHANNEL, INTRO_MIDNIGHT_MS)], "round past the top");
         assert!(intro(5, 5).is_empty(), "starting where it ends: it just goes there");

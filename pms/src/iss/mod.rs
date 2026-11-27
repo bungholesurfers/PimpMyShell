@@ -198,11 +198,13 @@ fn source() -> Option<std::path::PathBuf> {
     std::env::var_os("PMS_ISS_SOURCE").map(Into::into)
 }
 
-/// Takes up what the settings say, and whether the PC's on battery: every second or so.
-pub fn follow(config: &crate::config::Config, battery: bool) {
+/// Takes up what the settings say, how many TVs there are (`sets`), and whether the PC's on battery: every second or so.
+pub fn follow(config: &crate::config::Config, sets: usize, battery: bool) {
     let iss = config.iss.clone().unwrap_or_default();
     if let Ok(mut w) = WANTED.lock() {
-        *w = Wanted { bumps: BUMPS.iter().position(|b| *b == iss.bumps).unwrap_or(0), online: iss.online, notify: iss.notify_flush, battery };
+        // It's on unless the settings say, so it only goes online where there's a TV to show it on: with none on the taskbar,
+        // nobody's asked for the station's numbers, and nobody's server is asked for them.
+        *w = Wanted { bumps: BUMPS.iter().position(|b| *b == iss.bumps).unwrap_or(0), online: iss.online && sets > 0, notify: iss.notify_flush, battery };
     }
     presence();
     // Switched on, it looks in the background, whatever the TVs show.

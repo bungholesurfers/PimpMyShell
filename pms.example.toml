@@ -56,12 +56,26 @@ language = "auto"
 
 # When nobody's playing, the console shows real speedruns of its game from the Doom Speed Demo Archive (dsdarchive.com), in
 # place of the game's own demos: each checked here first, unseen, and shown only if it plays out as it did for its runner.
-# Off by default: it goes online for them, as a download.
-# console_demos = true
+# On by default; it goes online for them, as a download, as little and as seldom as [demos] says.
+# console_demos = false
+#
+# [demos]: how much the archive is asked of, and when. It's somebody else's site: the first look comes up to half an hour after
+# PimpMyShell starts, starting again isn't another look, and when the archive can't be reached or says no it's left alone for a
+# day, then a week, then a month at a time, whatever's set here.
+#
+#   [demos]
+#   when            = "console"   # only while the console's on (the default), or "always": whenever PimpMyShell runs
+#   every_hours     = 6           # hours from one look to the next, at least, 1 to 168
+#   at_once         = 10          # demos fetched and checked in a look, 1 to 50
+#   gap_seconds     = 5           # seconds from one download to the next, 1 to 60
+#   most            = 40          # demos fetched for a game in all, 1 to 500: after that, no more are
+#   list_days       = 7           # days from asking the archive what it has to asking again, 1 to 90 (twice as long each
+#                                 # time there's nothing new, up to eight times)
+#   fired_at_least  = 10          # only runs where the player fires at least this often are shown, 0 to 1000
 
 # A TV starting up (PimpMyShell starting, or a TV added) flips up through its channels, from tv_intro_from to tv_intro_to,
-# where it stays: by default from Captain Midnight's 1295, round to the console on channel 304. Off, it comes on where it was
-# left. The channels: 2, 3, 4, 5, 37, 304 and 1295. (The console was on 6 until 0.1.8: a 6 here is read as 304.)
+# where Smart-o-Matic takes over: by default from Captain Midnight's 1295, round to the console on channel 304. Off, it comes on
+# where it was left, and as it was left. The channels: 2, 3, 4, 5, 37, 304 and 1295. (The console was on 6 until 0.1.8: a 6 here is read as 304.)
 # tv_intro      = false
 # tv_intro_from = 1295
 # tv_intro_to   = 304
@@ -110,15 +124,15 @@ ignore    = []        # e.g. ["obs64.exe"]: substrings of the app's consent-stor
 position  = "tray"    # where the "in use by" label goes: "tray", after the meters, or "start", before them
 
 # [iss]: Number One, on TV channel 37: the International Space Station's urine tank, from NASA's ISSLive! telemetry (by way of
-# Lightstreamer), after pISSStream by Jaennaet. Off until you switch it on, as it goes online for it: in the background, as often
+# Lightstreamer), after pISSStream by Jaennaet. On unless you switch it off; it goes online for it, in the background, as often
 # as the tank needs (every 15 minutes while it fills, more often as it drains, live in the last minutes before it's empty; half as
 # often while you're away or on battery), through the proxy if pms-network.toml says (iss, below). Off, the channel says so, and
 # shuffling passes it by.
 #
 #   [iss]
-#   online       = true                        # look at the station's telemetry, in the background
+#   online       = false                       # don't look at the station's telemetry: the channel says it's switched off
 #   notify_flush = false                       # no notification when the station empties its urine tank (a drain from 30% or
-#                                              # more reaching its bottom); on unless you say, once Number One's switched on
+#                                              # more reaching its bottom); on unless you say, while Number One's switched on
 #   bumps        = "often"                     # PTV's idents and homages on the channel, a few seconds of 3D each: "often" (an ident
 #                                              # on the quarter hour, a homage on the hour, an ident when you're back after 10 minutes
 #                                              # away, a homage on a toilet when the station flushes, the showroom when it's first

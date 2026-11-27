@@ -69,6 +69,13 @@ pub struct Demo {
     /// (`archive_names`). Empty in what an older version kept: the one name there was then.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub wad: String,
+    /// How many times fetching it has failed: after `TRIES`, it's left be for good.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub tries: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 /// What checking a demo finds out, as of this version: 1, whether it plays here as it did there; 2, and how many times the player
@@ -94,6 +101,16 @@ struct Game {
     /// When the archive was last asked (seconds since 1970).
     #[serde(default)]
     listed: u64,
+    /// How many times in a row asking brought nothing new: each doubles the wait before it's asked again (`DRY_MOST`).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    dry: u32,
+    /// When the last go began (seconds since 1970): kept, so that starting PimpMyShell again isn't another go.
+    #[serde(default)]
+    went: u64,
+    /// How the last goes in a row went wrong at the archive's end, weighed (`Trouble::weight`): the more, the longer it's left
+    /// alone (`wait_after`). A go that goes well clears it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    failures: u32,
     #[serde(default)]
     demo: Vec<Demo>,
     /// Its maps, as its own directory lists them (`pms-poom --maps`): which of the archive's runs it could play.
@@ -111,6 +128,59 @@ struct Game {
 /// a game that isn't that one plays none of them (each leaves its level at another tic, or never does), and one that is plays
 /// nearly all of them.
 const TRY: usize = 5;
+/// How many times a demo's fetch may fail before it's left be for good: the archive isn't asked for it for ever.
+const TRIES: u32 = 4;
+/// The most times the wait before the list's asked for again is doubled, while asking brings nothing new: 7 days become 56.
+const DRY_MOST: u32 = 3;
+/// How long after PimpMyShell starts the first go may come, in seconds: somewhere in here, by chance, so that everybody who
+/// starts their PC on the hour, or takes an update the day it's out, doesn't arrive at the archive together.
+const FIRST: (u64, u64) = (60, 30 * 60);
+const DAY: u64 = 24 * 3600;
+
+/// How long the archive's left alone, at least, after goes in a row that failed there, as `failures` weighs them: a day, three,
+/// a week, and then a month at a time. One that didn't get through (weight 1) is tried again the usual time later, the first
+/// time; one the archive refused (weight 2: it's busy, or it's had enough of us) waits a day at once, a week the next time, and
+/// a month after that. It's somebody else's site: when it says no, or can't be reached, asking again soon helps nobody.
+fn wait_after(failures: u32) -> u64 {
+    match failures {
+        0 | 1 => 0,
+        2 => DAY,
+        3 => 3 * DAY,
+        4 => 7 * DAY,
+        _ => 30 * DAY,
+    }
+}
+
+/// Why a go couldn't have something from the archive.
+#[derive(Debug, PartialEq)]
+enum Trouble {
+    /// No answer that could be used: the network, the proxy, an answer too big or one that never ends.
+    Unanswered(String),
+    /// It answered, and not with what was asked for (403, 429, 503): it doesn't want this now.
+    Refused(u16),
+    /// Nothing of the archive's: what came couldn't be kept here.
+    Here(String),
+}
+
+impl Trouble {
+    /// How much it counts for, in leaving the archive alone: nothing, if it wasn't the archive's.
+    fn weight(&self) -> u32 {
+        match self {
+            Trouble::Unanswered(_) => 1,
+            Trouble::Refused(_) => 2,
+            Trouble::Here(_) => 0,
+        }
+    }
+}
+
+impl std::fmt::Display for Trouble {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Trouble::Unanswered(why) | Trouble::Here(why) => f.write_str(why),
+            Trouble::Refused(status) => write!(f, "the archive answered {status}"),
+        }
+    }
+}
 
 #[derive(Serialize, Deserialize, Default)]
 struct Record {
@@ -129,6 +199,16 @@ fn record_file() -> PathBuf {
 
 fn load() -> Record {
     std::fs::read_to_string(record_file()).ok().and_then(|t| toml::from_str(&t).ok()).unwrap_or_default()
+}
+
+/// The record, for a go: one that isn't there yet is empty, but one that's there and can't be read is an error, and no go.
+/// Taken as empty, everything in it would be asked for and fetched again, and what it knew written over.
+fn load_for_go() -> Result<Record, String> {
+    match std::fs::read_to_string(record_file()) {
+        Ok(text) => toml::from_str(&text).map_err(|e| format!("{} can't be read, so nothing's fetched until it's put right or deleted: {e}", record_file().display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Record::default()),
+        Err(e) => Err(format!("{}: {e}", record_file().display())),
+    }
 }
 
 fn save(record: &Record) -> Result<(), String> {
@@ -296,17 +376,21 @@ pub fn same_time(archive: &str, tics: u32) -> bool {
     }
 }
 
-/// Whether a go is under way, and when the last one began (and for which game); and whether demos are wanted, as the settings
-/// last said.
+/// Whether a go is under way, and when the next look at whether one's due is (and for which game); and whether demos are
+/// wanted, as the settings last said.
 static BUSY: AtomicBool = AtomicBool::new(false);
-static LAST: Mutex<Option<(Instant, PathBuf)>> = Mutex::new(None);
+static NEXT: Mutex<Option<(Instant, PathBuf)>> = Mutex::new(None);
 static WANTED: AtomicBool = AtomicBool::new(false);
 /// How often the player has to fire in a demo for it to be shown, as the settings last said.
 static FIRED_AT_LEAST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// Keeps the demos up to date while the settings want them (`console_demos`): a go now and then, on a thread of its own, to ask
 /// the archive what's new and fetch and check what's not been yet, as often and as much as the settings say (`[demos]`), and
-/// only while the console's on (`console_on`) if that's what they say. Costs nothing when it isn't time.
+/// only while the console's on (`console_on`) unless they say always. Costs nothing when it isn't time.
+///
+/// They're on unless the settings say, so this is everybody, and the archive's a few people's own site. So: the first look of
+/// a run comes a while after it starts, by chance (`FIRST`); when the last go was is kept (`Game::went`), so that starting again
+/// isn't another; and what fails there is left alone for longer each time (`wait_after`), never asked again and again.
 pub fn keep_up(config: &crate::config::Config, console_on: bool) {
     let on = config.console_demos;
     let how = config.demos();
@@ -315,23 +399,40 @@ pub fn keep_up(config: &crate::config::Config, console_on: bool) {
     static WAS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
     let now_is = u64::from(on) << 32 | u64::from(how.fired_at_least);
     FIRED_AT_LEAST.store(how.fired_at_least, Ordering::Relaxed);
-    if WAS.swap(now_is, Ordering::Relaxed) != now_is && !BUSY.load(Ordering::Acquire) {
+    let was = WAS.swap(now_is, Ordering::Relaxed);
+    if was != now_is && !BUSY.load(Ordering::Acquire) {
         publish(on);
     }
-    if !on || BUSY.load(Ordering::Acquire) || (how.when == "console" && !console_on) {
+    // Always, only if that's what they say: anything else is only while the console's on.
+    if !on || BUSY.load(Ordering::Acquire) || (how.when != "always" && !console_on) {
         return;
     }
     let Some(iwad) = crate::wads::chosen() else { return };
-    let Ok(mut last) = LAST.lock() else { return };
-    let every = Duration::from_secs(u64::from(how.every_hours.clamp(1, 168)) * 3600);
-    if last.as_ref().is_some_and(|(at, game)| *game == iwad && at.elapsed() < every) {
-        return;
+    let Ok(mut next) = NEXT.lock() else { return };
+    // Switched on by hand, in this run: that's one person, now, and not everybody at once.
+    let by_hand = was != u64::MAX && was >> 32 == 0;
+    match next.as_ref() {
+        None if !by_hand => {
+            *next = Some((Instant::now() + Duration::from_secs(crate::update::random_secs(FIRST)), iwad));
+            return;
+        }
+        Some((at, game)) if *game == iwad && Instant::now() < *at && !by_hand => return,
+        _ => {}
     }
-    *last = Some((Instant::now(), iwad.clone()));
+    // Until the go says when the next one's due (the record knows): the usual time from now.
+    let every = Duration::from_secs(u64::from(how.every_hours.clamp(1, 168)) * 3600);
+    *next = Some((Instant::now() + every, iwad.clone()));
+    drop(next);
     BUSY.store(true, Ordering::Release);
     let spawned = std::thread::Builder::new().name("demos".into()).spawn(move || {
-        if let Err(e) = go(&iwad, &how) {
-            crate::log(format!("demos: {e}"));
+        match go(&iwad, &how) {
+            Ok(Some(wait)) => {
+                if let Ok(mut next) = NEXT.lock() {
+                    *next = Some((Instant::now() + Duration::from_secs(wait), iwad));
+                }
+            }
+            Ok(None) => {}
+            Err(e) => crate::log(format!("demos: {e}")),
         }
         BUSY.store(false, Ordering::Release);
     });
@@ -344,11 +445,21 @@ fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-/// One go, for the game in `iwad`, as much as `how` says.
-fn go(iwad: &Path, how: &crate::config::Demos) -> Result<(), String> {
+/// How long from `now` until a go's due for `game`, in seconds, when one isn't yet: `every` after the last one began, and
+/// longer after goes that failed at the archive (`wait_after`). A last go in the future (the clock's been put back) is no go
+/// at all.
+fn not_yet(game: &Game, every: u64, now: u64) -> Option<u64> {
+    let due = game.went.saturating_add(every.max(wait_after(game.failures)));
+    (game.went <= now && now < due).then(|| due - now)
+}
+
+/// One go, for the game in `iwad`, as much as `how` says: or none, if it isn't time for one. How long until the next is due, in
+/// seconds, if that's known. An error is something wrong here, before the archive's been asked anything.
+fn go(iwad: &Path, how: &crate::config::Demos) -> Result<Option<u64>, String> {
     let gap = Duration::from_secs(u64::from(how.gap_seconds.clamp(1, 60)));
+    let every = u64::from(how.every_hours.clamp(1, 168)) * 3600;
     let sha = sha256(iwad).ok_or("the game couldn't be read")?;
-    let mut record = load();
+    let mut record = load_for_go()?;
     let at = match record.game.iter().position(|g| g.sha256 == sha) {
         Some(at) => at,
         None => {
@@ -356,38 +467,57 @@ fn go(iwad: &Path, how: &crate::config::Demos) -> Result<(), String> {
             record.game.len() - 1
         }
     };
+    if let Some(wait) = not_yet(&record.game[at], every, now()) {
+        return Ok(Some(wait));
+    }
+    // That a go began now is kept before anything's asked for: a record that can't be written is no go, rather than one that
+    // asks for the same again every time.
+    record.game[at].went = now();
+    save(&record)?;
     // What game it is, whatever it's called: its maps, read once (in the game's sandbox), then the names it might go by.
     if record.game[at].maps.is_empty() && !is_free(iwad) {
         record.game[at].maps = maps_in(iwad)?;
         save(&record)?;
     }
     let names = archive_names(iwad, &record.game[at].maps);
-    let Some(wad) = settle_on(&mut record.game[at], &names) else { return Ok(()) };
+    let Some(wad) = settle_on(&mut record.game[at], &names) else { return Ok(None) };
     let trying = record.game[at].wad.is_empty();
     let maps = record.game[at].maps.clone();
     let most = how.most.clamp(1, 500) as usize;
-    // Only so many of a name that's being tried: most of them are no use if it's the wrong one.
-    let wanted = if trying { TRY } else { most };
+    // As many as are wanted in all are kept from the one list, even of a name that's only being tried (of which only `TRY` are
+    // fetched, to find out): the list isn't asked for a second time for the rest.
+    let wanted = most;
     let of_it = |g: &Game| g.demo.iter().filter(|d| d.wad == wad).count();
-    let list_every = u64::from(how.list_days.clamp(1, 90)) * 24 * 3600;
+    // Asked, and nothing new: the wait's twice as long each time, up to eight times.
+    let list_every = (u64::from(how.list_days.clamp(1, 90)) * DAY) << record.game[at].dry.min(DRY_MOST);
+    // What went wrong at the archive, if anything did: that's the end of the asking, this go.
+    let mut trouble: Option<Trouble> = None;
     if of_it(&record.game[at]) < wanted && now().saturating_sub(record.game[at].listed) >= list_every {
-        let listed = listed(wad, &maps, gap)?;
-        let game = &mut record.game[at];
-        let new: Vec<Demo> = listed.into_iter().filter(|d| !game.demo.iter().any(|k| k.id == d.id)).collect();
-        let found = new.len();
-        // As many as are still wanted, of the ones most worth it.
-        let room = wanted - of_it(game);
-        game.demo.extend(worth_most(new, room));
-        crate::log(format!(
-            "demos: the archive has {found} new for {wad} that this game could play{}; {} to be checked",
-            if trying { ", if it's that one" } else { "" },
-            game.demo.iter().filter(|d| !d.checked).count()
-        ));
-        game.listed = now();
-        if trying && of_it(game) == 0 {
-            give_up(game, wad);
+        match listed(wad, &maps, gap) {
+            Ok(listed) => {
+                let game = &mut record.game[at];
+                let new: Vec<Demo> = listed.into_iter().filter(|d| !game.demo.iter().any(|k| k.id == d.id)).collect();
+                let found = new.len();
+                // As many as are still wanted, of the ones most worth it.
+                let room = wanted - of_it(game);
+                game.demo.extend(worth_most(new, room));
+                crate::log(format!(
+                    "demos: the archive has {found} new for {wad} that this game could play{}; {} to be checked",
+                    if trying { ", if it's that one" } else { "" },
+                    game.demo.iter().filter(|d| !d.checked).count()
+                ));
+                game.listed = now();
+                game.dry = if found == 0 { game.dry.saturating_add(1) } else { 0 };
+                if trying && of_it(game) == 0 {
+                    give_up(game, wad);
+                }
+                save(&record)?;
+            }
+            Err(t) => {
+                crate::log(format!("demos: the archive's list for {wad} couldn't be had this time: {t}"));
+                trouble = Some(t);
+            }
         }
-        save(&record)?;
     }
     // Fewer wanted than are waiting (the settings changed): the ones least worth it go. What's been checked stays, so that it's
     // never fetched again.
@@ -426,28 +556,50 @@ fn go(iwad: &Path, how: &crate::config::Demos) -> Result<(), String> {
         save(&record)?;
     }
     let at_once = how.at_once.clamp(1, 50) as usize;
-    let waiting: Vec<usize> = (0..record.game[at].demo.len()).filter(|i| !record.game[at].demo[*i].checked && record.game[at].demo[*i].wad == wad).take(at_once).collect();
+    // Of a name that's only being tried, no more than it takes to know: most of them are no use if it's the wrong one.
+    let tried = record.game[at].demo.iter().filter(|d| d.wad == wad && d.checked).count();
+    let batch = if trying { at_once.min(TRY.saturating_sub(tried)) } else { at_once };
+    let waiting: Vec<usize> = (0..record.game[at].demo.len()).filter(|i| !record.game[at].demo[*i].checked && record.game[at].demo[*i].wad == wad).take(batch).collect();
     let (mut plays, mut doesnt) = (0, 0);
     for i in waiting {
+        // The list couldn't be had: nothing more's asked of the archive this go.
+        if trouble.is_some() {
+            break;
+        }
         let demo = record.game[at].demo[i].clone();
-        let came = fetched_and_checked(iwad, &demo);
-        let d = &mut record.game[at].demo[i];
-        match came {
-            Ok(found) => {
-                if found.0.is_none() {
-                    plays += 1;
-                } else {
-                    doesnt += 1;
+        // One that was fetched before and couldn't be checked then is here still: it isn't fetched again.
+        let here = if demo.lmp().is_file() { Ok(None) } else { fetched(&demo) };
+        let found = match here {
+            Ok(Some(found)) => found,
+            Ok(None) => match checked(iwad, &demo) {
+                Ok(found) => found,
+                // Something here (the game's sandbox, pms-poom.exe): it's kept, and checked on another go, without another download.
+                Err(e) => {
+                    crate::log(format!("demos: {} {} ({}) couldn't be checked this time: {e}", demo.level, demo.category, demo.id));
+                    break;
                 }
-                settle(d, found);
-            }
-            // Not this time (the archive, or the network): it's tried again on another go.
-            Err(e) => {
-                crate::log(format!("demos: {} {} ({}) couldn't be fetched or checked this time: {e}", demo.level, demo.category, demo.id));
-                let _ = std::fs::remove_file(demo.lmp());
+            },
+            // Not this time. What the archive wouldn't give is asked for again on another go, a few times and no more: the rest
+            // aren't kept waiting behind it for ever, and the archive isn't asked for it for ever.
+            Err(t) => {
+                crate::log(format!("demos: {} {} ({}) couldn't be fetched this time: {t}", demo.level, demo.category, demo.id));
+                let d = &mut record.game[at].demo[i];
+                if t.weight() > 0 {
+                    d.tries += 1;
+                    if d.tries >= TRIES {
+                        settle(d, (Some(format!("it couldn't be fetched, {TRIES} times over: {t}")), 0));
+                    }
+                }
+                trouble = Some(t);
                 break;
             }
+        };
+        if found.0.is_none() {
+            plays += 1;
+        } else {
+            doesnt += 1;
         }
+        settle(&mut record.game[at].demo[i], found);
         save(&record)?;
         // One at a time, and not in a rush: it's somebody else's archive.
         std::thread::sleep(gap);
@@ -456,22 +608,32 @@ fn go(iwad: &Path, how: &crate::config::Demos) -> Result<(), String> {
         crate::log(format!("demos: checked {}: {plays} play here, {doesnt} don't", plays + doesnt));
     }
     // A name that was being tried: one of its demos plays, so that's the game; or as many as are tried have been checked and
-    // none does, so it isn't, and the next name's listed on the next go.
+    // none does, so it isn't: what's waiting of it goes, and the next name's listed on the next go.
     let game = &mut record.game[at];
     if trying {
         let of_wad = || game.demo.iter().filter(|d| d.wad == wad);
         if of_wad().any(|d| d.plays) {
             game.wad = wad.to_string();
             crate::log(format!("demos: this game is the archive's {wad}"));
-            save(&record)?;
-        } else if of_wad().all(|d| d.checked) && of_wad().count() > 0 {
+        } else if of_wad().count() > 0 && of_wad().filter(|d| d.checked).count() >= TRY.min(of_wad().count()) {
             give_up(game, wad);
-            save(&record)?;
         }
     }
+    // How it went at the archive: what failed there makes the wait until the next go longer, and a go that went well makes it
+    // the usual one again.
+    game.failures = match &trouble {
+        Some(t) if t.weight() > 0 => (game.failures + t.weight()).min(8),
+        Some(_) => game.failures,
+        None => 0,
+    };
+    let wait = every.max(wait_after(game.failures));
+    if trouble.as_ref().is_some_and(|t| t.weight() > 0) {
+        crate::log(format!("demos: the archive's left alone for {} hours", wait / 3600));
+    }
+    save(&record)?;
     // What plays now, for the console's next game: unless they've been switched off meanwhile.
     publish(WANTED.load(Ordering::Relaxed));
-    Ok(())
+    Ok(Some(wait))
 }
 
 /// `wad` isn't what `game` is: none of its demos play here. What's waiting from there goes; the next name's listed on the next go.
@@ -480,6 +642,7 @@ fn give_up(game: &mut Game, wad: &str) {
     game.demo.retain(|d| d.checked || d.wad != wad);
     game.tried.push(wad.to_string());
     game.listed = 0;
+    game.dry = 0;
 }
 
 /// The maps in the game in `iwad`, as its directory lists them (pms-poom.exe --maps, in the game's sandbox if it has one: it's
@@ -513,11 +676,35 @@ fn worth_most(mut demos: Vec<Demo>, n: usize) -> Vec<Demo> {
 
 /// What the archive lists for `wad`, one player's, not tool-assisted, not under suspicion, of a map this game has, and nothing
 /// else: none of them checked yet.
-fn listed(wad: &str, maps: &[String], gap: Duration) -> Result<Vec<Demo>, String> {
+fn listed(wad: &str, maps: &[String], gap: Duration) -> Result<Vec<Demo>, Trouble> {
+    let mut found = Vec::new();
+    let mut page = 1;
+    loop {
+        let url = format!("{API}?wad={wad}&only_records=true&per=200&page={page}");
+        let got = crate::fetch::fetch(crate::net::Use::Downloads, crate::fetch::Kind::Get, &url, Duration::from_secs(60), 3, MOST).map_err(Trouble::Unanswered)?;
+        if got.status != 200 {
+            return Err(Trouble::Refused(got.status));
+        }
+        let (demos, pages) = read_list(&got.body, wad, maps).map_err(Trouble::Unanswered)?;
+        found.extend(demos);
+        // Not without end, whatever it says.
+        if page >= pages.min(20) {
+            break;
+        }
+        page += 1;
+        std::thread::sleep(gap);
+    }
+    Ok(found)
+}
+
+/// A page of the archive's list, read: the demos on it that this game could play (see `listed`), and how many pages it says
+/// there are. An entry that can't be read (one with no time, say) is passed over: it's no reason to ask for the whole list
+/// again.
+fn read_list(body: &[u8], wad: &str, maps: &[String]) -> Result<(Vec<Demo>, u32), String> {
     let has = |level: &str| maps.iter().any(|m| m == level);
     #[derive(Deserialize)]
     struct Page {
-        demos: Vec<Listed>,
+        demos: Vec<serde_json::Value>,
         #[serde(default)]
         total_pages: u32,
     }
@@ -542,57 +729,49 @@ fn listed(wad: &str, maps: &[String], gap: Duration) -> Result<Vec<Demo>, String
         #[serde(default)]
         file: Option<String>,
     }
+    let listing: Page = serde_json::from_slice(body).map_err(|e| format!("the archive's list: {e}"))?;
     let mut found = Vec::new();
-    let mut page = 1;
-    loop {
-        let url = format!("{API}?wad={wad}&only_records=true&per=200&page={page}");
-        let got = crate::fetch::fetch(crate::net::Use::Downloads, crate::fetch::Kind::Get, &url, Duration::from_secs(60), 3, MOST)?;
-        if got.status != 200 {
-            return Err(format!("the archive answered {}", got.status));
+    for d in listing.demos {
+        let Ok(d) = serde_json::from_value::<Listed>(d) else { continue };
+        let file = d.file.unwrap_or_default();
+        if d.tas || d.guys != 1 || d.suspect || d.cheated || !has(&d.level) || !file.starts_with(FILES) || file.contains(char::is_whitespace) {
+            continue;
         }
-        let listing: Page = serde_json::from_slice(&got.body).map_err(|e| format!("the archive's list: {e}"))?;
-        for d in listing.demos {
-            let file = d.file.unwrap_or_default();
-            if d.tas || d.guys != 1 || d.suspect || d.cheated || !has(&d.level) || !file.starts_with(FILES) || file.contains(char::is_whitespace) {
-                continue;
-            }
-            found.push(Demo { id: d.id, level: d.level, category: d.category, time: d.time, players: d.players, engine: d.engine.unwrap_or_default(), file, checked: false, plays: false, why: String::new(), fired: 0, analysis: 0, wad: wad.to_string() });
-        }
-        // Not without end, whatever it says.
-        if page >= listing.total_pages.min(20) {
-            break;
-        }
-        page += 1;
-        std::thread::sleep(gap);
+        found.push(Demo { id: d.id, level: d.level, category: d.category, time: d.time, players: d.players, engine: d.engine.unwrap_or_default(), file, checked: false, plays: false, why: String::new(), fired: 0, analysis: 0, wad: wad.to_string(), tries: 0 });
     }
-    Ok(found)
+    Ok((found, listing.total_pages))
 }
 
 /// What checking a demo found: None if it plays here as it did there, or why it doesn't; and how many times the player fired.
 type Found = (Option<String>, u32);
 
-/// Fetches `demo` and checks it on the game in `iwad`; an error if that couldn't be found out this time.
-fn fetched_and_checked(iwad: &Path, demo: &Demo) -> Result<Found, String> {
-    let doesnt = |why: String| Ok((Some(why), 0));
+/// Fetches `demo`, to be checked (it's here then, as its `lmp`): or what's found of it without checking, when what came, or
+/// didn't, says it all. An error if it couldn't be had this time.
+fn fetched(demo: &Demo) -> Result<Option<Found>, Trouble> {
+    let doesnt = |why: String| Ok(Some((Some(why), 0)));
     let got = match crate::fetch::fetch(crate::net::Use::Downloads, crate::fetch::Kind::Lmp, &demo.file, Duration::from_secs(120), 3, MOST) {
         Ok(got) => got,
         // What came is no use, and would be the same next time: it doesn't play here.
         Err(e) if e.starts_with(crate::fetch::UNUSABLE) => return doesnt(e[crate::fetch::UNUSABLE.len()..].to_string()),
-        Err(e) => return Err(e),
+        Err(e) => return Err(Trouble::Unanswered(e)),
     };
     match got.status {
         200 => {}
         404 | 410 => return doesnt("the archive doesn't have it any more".into()),
-        other => return Err(format!("the archive answered {other}")),
+        other => return Err(Trouble::Refused(other)),
     }
     match got.body.first() {
         Some(&VANILLA) => {}
         Some(other) => return doesnt(format!("it was recorded for another engine (version {other})")),
         None => return doesnt("it's empty".into()),
     }
-    std::fs::create_dir_all(folder()).map_err(|e| e.to_string())?;
-    std::fs::write(demo.lmp(), &got.body).map_err(|e| e.to_string())?;
-    checked(iwad, demo)
+    let kept = std::fs::create_dir_all(folder()).and_then(|()| std::fs::write(demo.lmp(), &got.body));
+    if let Err(e) = kept {
+        // Half of one is none: it isn't taken for one that's here.
+        let _ = std::fs::remove_file(demo.lmp());
+        return Err(Trouble::Here(format!("{}: {e}", demo.lmp().display())));
+    }
+    Ok(None)
 }
 
 /// Checks `demo`, which is here already, on the game in `iwad`.
@@ -658,6 +837,50 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_archive_is_left_alone_for_longer_each_time_it_fails() {
+        // A go that went well, or one that didn't get through for the first time: the usual wait. After that, a day, three, a
+        // week, and a month at a time, however often it's failed.
+        assert_eq!([0, 1, 2, 3, 4, 5, 8, 99].map(wait_after), [0, 0, DAY, 3 * DAY, 7 * DAY, 30 * DAY, 30 * DAY, 30 * DAY]);
+        // The archive saying no counts for two: a day at once, a week the next time.
+        assert_eq!((Trouble::Unanswered(String::new()).weight(), Trouble::Refused(429).weight(), Trouble::Here(String::new()).weight()), (1, 2, 0));
+        assert_eq!(Trouble::Refused(429).to_string(), "the archive answered 429");
+        // When the last go was is the record's, not this run's: started again an hour after a go, it's five hours yet.
+        let hour = 3600;
+        let game = |went, failures| Game { went, failures, ..Default::default() };
+        assert_eq!(not_yet(&game(0, 0), 6 * hour, 1_000_000), None, "never gone: it's due");
+        assert_eq!(not_yet(&game(1_000_000, 0), 6 * hour, 1_000_000 + hour), Some(5 * hour));
+        assert_eq!(not_yet(&game(1_000_000, 0), 6 * hour, 1_000_000 + 6 * hour), None);
+        // Refused, it waits its day, whatever the settings' hours; and a week after the second time.
+        assert_eq!(not_yet(&game(1_000_000, 2), 6 * hour, 1_000_000 + 7 * hour), Some(17 * hour));
+        assert_eq!(not_yet(&game(1_000_000, 4), 6 * hour, 1_000_000 + 6 * DAY), Some(DAY));
+        // More hours between looks than the wait: the settings' hours.
+        assert_eq!(not_yet(&game(1_000_000, 2), 48 * hour, 1_000_000 + 25 * hour), Some(23 * hour));
+        // The clock's been put back since: a last go in the future keeps nothing waiting.
+        assert_eq!(not_yet(&game(2_000_000, 0), 6 * hour, 1_000_000), None);
+    }
+
+    #[test]
+    fn an_entry_of_the_list_that_cannot_be_read_is_passed_over() {
+        let maps = ["E1M1".to_string(), "E1M2".to_string()];
+        let file = format!("{FILES}1/e1m1-009.zip");
+        let body = format!(
+            r#"{{"total_pages": 3, "demos": [
+                {{"id": 1, "players": ["a"], "time": "0:09.00", "category": "UV Speed", "level": "E1M1", "guys": 1, "file": "{file}"}},
+                {{"id": 2, "players": ["b"], "time": null, "category": "UV Speed", "level": "E1M1", "guys": 1, "file": "{file}"}},
+                {{"id": 3, "players": ["c"], "time": "0:30.00", "category": "UV Max", "level": "MAP01", "guys": 1, "file": "{file}"}},
+                {{"id": 4, "players": ["d"], "time": "0:12.00", "category": "Pacifist", "level": "E1M2", "guys": 1, "tas": true, "file": "{file}"}},
+                {{"id": 5, "players": ["e"], "time": "0:13.00", "category": "Pacifist", "level": "E1M2", "guys": 1, "file": "https://example.com/elsewhere.zip"}},
+                "nonsense",
+                {{"id": 6, "players": ["f"], "time": "0:14.00", "category": "Tyson", "level": "E1M2", "guys": 1, "file": "{file}"}}
+            ]}}"#
+        );
+        let (found, pages) = read_list(body.as_bytes(), "doom", &maps).unwrap();
+        assert_eq!((found.iter().map(|d| d.id).collect::<Vec<_>>(), pages), (vec![1, 6], 3), "one with no time, and one that's no entry at all, don't lose the rest");
+        assert!(found.iter().all(|d| d.wad == "doom" && !d.checked && d.tries == 0));
+        assert!(read_list(b"<html>busy</html>", "doom", &maps).is_err());
+    }
+
+    #[test]
     fn a_time_is_the_archives_to_the_tic() {
         // E1M2 UV Speed, 0:21.94, left at 768 tics (21.942...).
         assert!(same_time("0:21.94", 768));
@@ -685,7 +908,7 @@ mod tests {
     }
 
     fn demo(id: u64, wad: &str, checked: bool, plays: bool) -> Demo {
-        Demo { id, level: "MAP01".into(), category: "UV Speed".into(), time: "0:10.00".into(), players: vec![], engine: String::new(), file: String::new(), checked, plays, why: String::new(), fired: 0, analysis: ANALYSIS, wad: wad.into() }
+        Demo { id, level: "MAP01".into(), category: "UV Speed".into(), time: "0:10.00".into(), players: vec![], engine: String::new(), file: String::new(), checked, plays, why: String::new(), fired: 0, analysis: ANALYSIS, wad: wad.into(), tries: 0 }
     }
 
     #[test]
@@ -715,7 +938,7 @@ mod tests {
 
     #[test]
     fn a_demos_page_is_its_leaderboard() {
-        let d = Demo { id: 1, level: "E1M2".into(), category: "UV Speed".into(), time: "0:21.94".into(), players: vec![], engine: String::new(), file: String::new(), checked: true, plays: true, why: String::new(), fired: 0, analysis: ANALYSIS, wad: "doom".into() };
+        let d = Demo { id: 1, level: "E1M2".into(), category: "UV Speed".into(), time: "0:21.94".into(), players: vec![], engine: String::new(), file: String::new(), checked: true, plays: true, why: String::new(), fired: 0, analysis: ANALYSIS, wad: "doom".into(), tries: 0 };
         assert_eq!(d.page(), "https://dsdarchive.com/wads/doom/leaderboard?category=UV+Speed&level=E1M2");
     }
 

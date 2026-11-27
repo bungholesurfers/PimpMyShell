@@ -90,7 +90,7 @@ a random while more, so no two sets keep step. When the space station's tank goe
 There's nothing to set, which is the point. Add as many sets as you like in
 Settings > TV, and move them along the taskbar on Settings > Widgets.
 
-On starting, each set flips up through its channels, from Captain Midnight's 1295 round to channel 304, and stays there. Settings > TV
+On starting, each set flips up through its channels, from Captain Midnight's 1295 round to channel 304, and Smart-o-Matic takes it from there. Settings > TV
 changes where it starts and stops, or turns that off.
 
 | Channel | |
@@ -133,7 +133,7 @@ the taskbar nothing that way. Click the picture for the station's other water, t
 seconds each. The remote has the rest beside it: what the processor's doing and for how long, and when it last heard.
 
 The numbers are NASA's own ISSLive! telemetry, by way of [Lightstreamer](https://lightstreamer.com/), and the idea is [pISSStream](https://github.com/Jaennaet/pISSStream)'s, by Jaennaet
-(none of its code). It's off until you switch it on in Settings > TV, as it goes online for them, in the background, through the
+(none of its code). It's on unless you switch it off in Settings > TV; it goes online for them, in the background, through the
 proxy if you say so on Settings > Network. How often follows the tank: it fills for most of a day and then drains for a few
 hours, a percent every five minutes or so, so it looks every 15 minutes while it fills, more often as it drains, and live (each
 change as it comes) for the last few minutes, to catch the flush as it happens. Half as often while you're away or on battery.
@@ -215,13 +215,16 @@ it shares nothing with the MIT parts but frames in shared memory (`pms-screen`).
 ([`pms-pimpbox/boot`](pms-pimpbox/boot), MIT) is drawn by the graphics card with Direct3D 11, from arithmetic alone: there's no
 picture, model or font file in it. Its one shader is compiled the first time and kept, and Settings > PIMPBOX can clear it.
 
-Switch on speed demos (Settings > PIMPBOX) and, when nobody's playing, the console shows real speedruns of its game from the
+With speed demos on (Settings > PIMPBOX, on unless you switch them off), when nobody's playing, the console shows real speedruns of its game from the
 [Doom Speed Demo Archive](https://dsdarchive.com) in place of the game's own demos. Each is played here first, unseen, in the
 game's sandbox, and shown only if it leaves its level at the very tic the archive says it did: a demo goes out of step on a map
 that isn't quite the one it was recorded on, and that one's never shown. A check takes about a tenth of a second. How much the
 archive is asked of, and when, is up to you: whenever PimpMyShell runs or only while the console's on, how many hours between
 looks, how many demos a look, how many seconds between downloads, how many demos a game in all, and how often its list is
-asked for. By default, a look every six hours, ten demos at most, five seconds apart, forty in all.
+asked for. By default, only while the console's on, a look every six hours, ten demos at most, five seconds apart, forty in
+all, and then no more. It's somebody else's site, so PimpMyShell keeps out of its way: the first look comes up to half an hour
+after starting, starting again isn't another look, the list is asked for once, and when the archive can't be reached or says no
+it's left alone for a day, then a week, then a month at a time.
 
 ## Using it
 
