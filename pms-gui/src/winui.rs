@@ -2364,6 +2364,23 @@ impl Settings {
                     }),
                 ),
                 row(
+                    "toasts.source",
+                    t.source != d.source,
+                    {
+                        let to = d.source.clone();
+                        Some(act(cx, move |s| {
+                            if let Some(t) = s.m.config.toasts.as_mut() {
+                                t.source = to.clone();
+                            }
+                        }))
+                    },
+                    choice(cx, &t.source, copy::SOURCES, |s, v| {
+                        if let Some(t) = s.m.config.toasts.as_mut() {
+                            t.source = v;
+                        }
+                    }),
+                ),
+                row(
                     "toasts.position",
                     t.position != d.position,
                     {

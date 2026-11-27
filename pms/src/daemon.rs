@@ -339,7 +339,7 @@ impl ToastFeed {
     /// Start listening for notifications, if Windows lets us: then native banners go (to the taskbar from now on),
     /// and so do the notices that said it couldn't. Otherwise a notice says why, and it tries again in a while.
     fn listen(&mut self, cfg: &crate::config::Toasts, notices: &mut Notices, now: Instant) {
-        match Listener::new() {
+        match Listener::new(cfg.source == "database") {
             Ok(l) => {
                 self.listener = Some(l);
                 self.banners.suppress_known(|aumid| cfg.ignores("", aumid));

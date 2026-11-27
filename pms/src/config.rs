@@ -851,6 +851,7 @@ const MEDIA_CONTROLS: [&str; 3] = ["never", "unmuted", "playing"];
 const CARD_POSITIONS: [&str; 4] = ["clock", "tray", "tv", "mic"];
 const CARD_STYLES: [&str; 2] = ["standard", "pimped"];
 const CONFIRMS: [&str; 3] = ["card", "window", "off"];
+const SOURCES: [&str; 2] = ["windows", "database"];
 const MIC_POSITIONS: [&str; 2] = ["tray", "start"];
 
 /// Whether `s` is a color as the taskbar takes one: #RRGGBB, or #AARRGGBB.
@@ -915,7 +916,7 @@ fn not_usable(c: &Config) -> Option<String> {
         ]);
     }
     if let Some(t) = &c.toasts {
-        found.extend([choice("toasts.position", &t.position, &CARD_POSITIONS), choice("toasts.style", &t.style, &CARD_STYLES), choice("toasts.confirm_clicks", &t.confirm_clicks, &CONFIRMS)]);
+        found.extend([choice("toasts.position", &t.position, &CARD_POSITIONS), choice("toasts.style", &t.style, &CARD_STYLES), choice("toasts.confirm_clicks", &t.confirm_clicks, &CONFIRMS), choice("toasts.source", &t.source, &SOURCES)]);
     }
     if let Some(h) = &c.hotmic {
         found.extend([color("hotmic.color", &h.color), choice("hotmic.position", &h.position, &MIC_POSITIONS)]);
@@ -1476,6 +1477,20 @@ pub struct Toasts {
     /// a window of its own with room for all of it; "off". Answering *Shut up, computer* makes it "off".
     #[serde(skip_serializing_if = "is_card")]
     pub confirm_clicks: String,
+    /// Where arriving notifications are found: "windows", by asking Windows' notification listener when its database says
+    /// something changed; or "database", in that database alone, with nothing asked of Windows' notification service
+    /// (which some PCs' takes badly). The database's layout is Windows' own, and an update can change it: then it's the
+    /// listener again, whatever this says.
+    #[serde(default = "default_source", skip_serializing_if = "is_windows")]
+    pub source: String,
+}
+
+fn default_source() -> String {
+    "windows".to_string()
+}
+
+fn is_windows(source: &String) -> bool {
+    source == "windows"
 }
 
 fn is_card(how: &String) -> bool {
@@ -1551,7 +1566,7 @@ impl AppGlow {
 
 impl Default for Toasts {
     fn default() -> Self {
-        Toasts { enabled: true, duration_ms: 7000, ignore: Vec::new(), position: default_position(), style: "standard".into(), confirm_clicks: "card".into() }
+        Toasts { enabled: true, duration_ms: 7000, ignore: Vec::new(), position: default_position(), style: "standard".into(), confirm_clicks: "card".into(), source: default_source() }
     }
 }
 

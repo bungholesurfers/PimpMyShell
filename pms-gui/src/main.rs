@@ -1936,6 +1936,7 @@ fn toasts(ui: &mut egui::Ui, t: &mut Option<Toasts>) {
     section(ui, s::TOASTS_TASKBAR_NOTIFICATIONS.t(), |ui| {
         row(ui, "toasts.duration_ms", &mut t.duration_ms, d.duration_ms, |ui, v| number(ui, v, 1000..=60_000, " ms"));
         row(ui, "toasts.confirm_clicks", &mut t.confirm_clicks, d.confirm_clicks.clone(), |ui, v| choice(ui, "toast-confirm", v, copy::CONFIRMS));
+        row(ui, "toasts.source", &mut t.source, d.source.clone(), |ui, v| choice(ui, "toast-source", v, copy::SOURCES));
         row(ui, "toasts.position", &mut t.position, d.position.clone(), |ui, v| choice(ui, "toast-position", v, copy::TOAST_POSITIONS));
         row(ui, "toasts.style", &mut t.style, d.style.clone(), |ui, v| choice(ui, "toast-style", v, copy::TOAST_STYLES));
         row(ui, "toasts.ignore", &mut t.ignore, Vec::new(), |ui, v| string_list(ui, "toast-ignore", v, s::TOASTS_FOR_EXAMPLE_TEAMS.t()));

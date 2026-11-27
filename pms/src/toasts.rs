@@ -186,15 +186,42 @@ pub struct Listener {
     mark: Option<Mark>,
     asked: Option<std::time::Instant>,
     db: Db,
+    /// What's arrived is found in the database alone, and Windows' listener never asked (`[toasts] source = "database"`).
+    from_database: bool,
+    /// Each packaged app's package, looked up once (the listener gives it with the notification; the database doesn't).
+    packages: HashMap<String, Option<Package>>,
+    /// How many asks in a row have failed, and until when nothing's asked for it.
+    failures: u32,
+    wait_until: Option<std::time::Instant>,
+    /// When Windows was last asked whether notifications may be read, and that the database couldn't be read has been said.
+    allowed_at: Option<std::time::Instant>,
+    said_unreadable: bool,
 }
 
 /// How many notifications have arrived since the daemon started: for what watches Windows' notification service (leaks.rs)
 /// to say how many came while it was busy.
 pub(crate) static ARRIVED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// What's in the notification center, going by the notification platform's database: the newest id it has given out, how
-/// many notifications it holds, and the order of the last one. Any arrival or departure changes it.
+/// What's in the notification center, going by the notification platform's database: the newest toast's id, how many
+/// toasts it holds, and the order of the last one. A toast arriving or leaving changes it; a tile or a badge (they're in
+/// the same table) doesn't.
 type Mark = (i64, i64, i64);
+
+/// How often Windows is asked while the database can't be read, which leaves no telling whether anything changed: not at
+/// every look, which is what once had WpnUserService writing without end.
+const UNREADABLE_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// How long nothing's asked after so many asks in a row have failed: a service that's unwell isn't helped by being asked
+/// twice a second.
+fn backoff(failures: u32) -> std::time::Duration {
+    std::time::Duration::from_secs((1u64 << failures.clamp(1, 6)).min(60))
+}
+
+/// Now, as the database counts time: 100-nanosecond steps since 1601.
+fn filetime_now() -> i64 {
+    let since_1970 = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() / 100);
+    (since_1970 + 116_444_736_000_000_000) as i64
+}
 
 /// How long the listener goes unasked while the database says nothing changed: in case it says so wrongly.
 const RECHECK: std::time::Duration = std::time::Duration::from_secs(30);
@@ -206,12 +233,14 @@ const RECHECK: std::time::Duration = std::time::Duration::from_secs(30);
 struct Db {
     path: Option<PathBuf>,
     conn: Option<rusqlite::Connection>,
+    /// Why the last ask failed, until it's been taken to be said.
+    error: Option<String>,
 }
 
 impl Db {
     fn new() -> Db {
         let path = std::env::var_os("LOCALAPPDATA").map(|l| PathBuf::from(l).join(r"Microsoft\Windows\Notifications\wpndatabase.db"));
-        Db { path, conn: None }
+        Db { path, conn: None, error: None }
     }
 
     fn ask<T>(&mut self, f: impl FnOnce(&rusqlite::Connection) -> rusqlite::Result<T>) -> Result<T, String> {
@@ -219,13 +248,21 @@ impl Db {
             Some(db) => db,
             None => {
                 let path = self.path.as_ref().ok_or("no LOCALAPPDATA")?;
-                self.conn.insert(rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|e| e.to_string())?)
+                let opened = rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|e| e.to_string());
+                if let Err(e) = &opened {
+                    self.error = Some(e.clone());
+                }
+                let db = self.conn.insert(opened?);
+                // The service's writing, a moment: it's asked again at the next look, not waited for on the daemon's loop.
+                let _ = db.busy_timeout(std::time::Duration::from_millis(50));
+                db
             }
         };
         // A toast that's gone by the time it's asked for isn't the connection's fault.
         f(db).map_err(|e| {
             if !matches!(e, rusqlite::Error::QueryReturnedNoRows) {
                 self.conn = None;
+                self.error = Some(e.to_string());
             }
             e.to_string()
         })
@@ -236,10 +273,22 @@ impl Db {
     /// and with some setups, a stream of writes to its database. None if the database can't be read.
     fn mark(&mut self) -> Option<Mark> {
         self.ask(|db| {
-            db.prepare_cached("select coalesce((select Value from Metadata where Key = 'CurrentNotificationId'), 0), count(*), coalesce(max([Order]), 0) from Notification")?
+            db.prepare_cached("select coalesce(max(Id), 0), count(*), coalesce(max([Order]), 0) from Notification where Type = 'toast'")?
                 .query_row([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
         })
         .ok()
+    }
+
+    /// Every toast in the notification center that hasn't expired, oldest first: its id, and the app it's from (its AUMID).
+    fn toasts(&mut self) -> Result<Vec<(u32, String)>, String> {
+        let now = filetime_now();
+        self.ask(|db| {
+            let mut q = db.prepare_cached(
+                "select n.Id, h.PrimaryId from Notification n join NotificationHandler h on h.RecordId = n.HandlerId \
+                 where n.Type = 'toast' and (n.ExpiryTime is null or n.ExpiryTime = 0 or n.ExpiryTime > ?1) order by n.Id",
+            )?;
+            q.query_map([now], |r| Ok((r.get::<_, u32>(0)?, r.get::<_, String>(1)?)))?.collect()
+        })
     }
 
     /// The toast's XML as the app sent it, and its data-binding values (progress bars bind theirs).
@@ -264,22 +313,68 @@ pub fn access_allowed() -> bool {
         .map_or(true, |a| matches!(a, UserNotificationListenerAccessStatus::Allowed | UserNotificationListenerAccessStatus::Unspecified))
 }
 
+/// What's said when Windows doesn't let notifications be read.
+const DENIED: &str = "notification access denied (Settings > Privacy & security > Notifications)";
+
+/// The package of the packaged app `aumid` is (`<family>!<app>`): what its ms-appx addresses and its activator go by. None
+/// for an app that isn't packaged, or one that isn't installed for this user any more.
+fn package_of(aumid: &str) -> Option<Package> {
+    let (family, _) = aumid.split_once('!')?;
+    let found = windows::Management::Deployment::PackageManager::new().ok()?.FindPackagesByUserSecurityIdPackageFamilyName(&HSTRING::new(), &HSTRING::from(family)).ok()?;
+    let installed = found.into_iter().find_map(|p| p.InstalledPath().ok())?;
+    Some(Package { family: family.to_string(), installed: PathBuf::from(installed.to_string()) })
+}
+
 impl Listener {
-    pub fn new() -> Result<Listener, String> {
+    /// `from_database`: what's arrived is found in the notification platform's database alone, and the listener's only
+    /// asked whether notifications may be read (the privacy setting is Windows' to keep, whoever does the reading).
+    pub fn new(from_database: bool) -> Result<Listener, String> {
         let inner = UserNotificationListener::Current().map_err(e)?;
         let mut access = inner.GetAccessStatus().map_err(e)?;
-        if access == UserNotificationListenerAccessStatus::Unspecified {
+        // Asked for once a run: asking again while it's undecided only puts Windows' question up again.
+        static ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if access == UserNotificationListenerAccessStatus::Unspecified && !ASKED.swap(true, std::sync::atomic::Ordering::Relaxed) {
             access = inner.RequestAccessAsync().and_then(|op| op.join()).map_err(e)?;
         }
         if access != UserNotificationListenerAccessStatus::Allowed {
-            return Err("notification access denied (Settings > Privacy & security > Notifications)".into());
+            return Err(DENIED.into());
         }
-        let mut l = Listener { inner, seen: HashSet::new(), apps: HashMap::new(), mark: None, asked: None, db: Db::new() };
+        let now = std::time::Instant::now();
+        let mut l = Listener {
+            inner,
+            seen: HashSet::new(),
+            apps: HashMap::new(),
+            mark: None,
+            asked: None,
+            db: Db::new(),
+            from_database,
+            packages: HashMap::new(),
+            failures: 0,
+            wait_until: None,
+            allowed_at: Some(now),
+            said_unreadable: false,
+        };
         // Whatever is already in the notification center is old news.
         l.mark = l.db.mark();
-        l.seen = l.current()?.iter().filter_map(|n| n.Id().ok()).collect();
-        l.asked = Some(std::time::Instant::now());
+        l.seen = match l.db.toasts() {
+            Ok(rows) if from_database => rows.into_iter().map(|(id, _)| id).collect(),
+            _ => l.current()?.iter().filter_map(|n| n.Id().ok()).collect(),
+        };
+        l.asked = Some(now);
         Ok(l)
+    }
+
+    /// Whether Windows still lets notifications be read: it's said to fail silently once it doesn't, with an empty list,
+    /// so it's asked. With the listener, at every ask of it; with the database, now and then.
+    fn allowed(&mut self, now: std::time::Instant) -> Result<(), String> {
+        if self.from_database && self.allowed_at.is_some_and(|at| now.duration_since(at) < RECHECK) {
+            return Ok(());
+        }
+        self.allowed_at = Some(now);
+        match self.inner.GetAccessStatus().map_err(e)? {
+            UserNotificationListenerAccessStatus::Allowed => Ok(()),
+            _ => Err(DENIED.into()),
+        }
     }
 
     fn current(&self) -> Result<Vec<UserNotification>, String> {
@@ -290,13 +385,54 @@ impl Listener {
     /// Notifications that arrived since the last poll, oldest first. The listener is only asked when the database says something
     /// came or went (read first, so that what comes meanwhile is seen next time), or now and then in case; or every time, if the
     /// database can't be read.
+    ///
+    /// An ask that fails isn't made again at the next look: after each failure in a row nothing's asked for twice as long
+    /// (`backoff`), and the failure's only said the first time and now and then. And with the database unreadable, Windows
+    /// is asked every few seconds, not at every look.
     pub fn poll(&mut self) -> Result<Vec<Incoming>, String> {
-        let mark = self.db.mark();
-        if mark.is_some() && mark == self.mark && self.asked.is_some_and(|t| t.elapsed() < RECHECK) {
+        let now = std::time::Instant::now();
+        if self.wait_until.is_some_and(|until| now < until) {
             return Ok(Vec::new());
         }
+        let mark = self.db.mark();
+        match (&mark, self.db.error.take()) {
+            (None, Some(why)) if !self.said_unreadable => {
+                crate::log(format!("the notification database can't be read ({why}): Windows is asked every {} s instead", UNREADABLE_EVERY.as_secs()));
+                self.said_unreadable = true;
+            }
+            (Some(_), _) if self.said_unreadable => {
+                crate::log("the notification database can be read again");
+                self.said_unreadable = false;
+            }
+            _ => {}
+        }
+        let since = self.asked.map(|at| now.duration_since(at));
+        let due = match &mark {
+            Some(_) => mark != self.mark || since.is_none_or(|s| s >= RECHECK),
+            None => since.is_none_or(|s| s >= UNREADABLE_EVERY),
+        };
+        if !due {
+            return Ok(Vec::new());
+        }
+        self.asked = Some(now);
+        let found = self.allowed(now).and_then(|()| if self.from_database && mark.is_some() { self.by_rows() } else { self.by_listener() });
+        match found {
+            Ok(out) => {
+                (self.mark, self.failures, self.wait_until) = (mark, 0, None);
+                ARRIVED.fetch_add(out.len() as u64, std::sync::atomic::Ordering::Relaxed);
+                Ok(out)
+            }
+            Err(why) => {
+                self.failures += 1;
+                self.wait_until = Some(now + backoff(self.failures));
+                if self.failures == 1 || self.failures.is_multiple_of(20) { Err(why) } else { Ok(Vec::new()) }
+            }
+        }
+    }
+
+    /// What's new in the notification center, by Windows' listener: it gathers every notification there is, each time.
+    fn by_listener(&mut self) -> Result<Vec<Incoming>, String> {
         let mut now = self.current()?;
-        (self.mark, self.asked) = (mark, Some(std::time::Instant::now()));
         // Each id asked for once: with a thousand notifications, asking for each one's over and over as they're compared adds up.
         now.sort_by_cached_key(|n| n.Id().unwrap_or(0));
         let mut out = Vec::new();
@@ -309,8 +445,61 @@ impl Listener {
             }
         }
         self.seen = ids;
-        ARRIVED.fetch_add(out.len() as u64, std::sync::atomic::Ordering::Relaxed);
         Ok(out)
+    }
+
+    /// What's new in the notification center, by the database alone: nothing's asked of Windows' notification service.
+    fn by_rows(&mut self) -> Result<Vec<Incoming>, String> {
+        let rows = self.db.toasts()?;
+        let mut out = Vec::new();
+        let mut ids = HashSet::new();
+        for (id, aumid) in rows {
+            ids.insert(id);
+            if !self.seen.contains(&id) {
+                out.push(self.describe_row(id, aumid));
+            }
+        }
+        self.seen = ids;
+        Ok(out)
+    }
+
+    /// A toast as the database has it: its app by the AUMID alone (the listener would give its package and its name).
+    fn describe_row(&mut self, id: u32, aumid: String) -> Incoming {
+        let package = self.packages.entry(aumid.clone()).or_insert_with(|| package_of(&aumid)).clone();
+        let (app, icon) = match self.apps.get(&aumid) {
+            Some(known) => known.clone(),
+            None => {
+                let known = identity(&aumid, None);
+                self.apps.insert(aumid.clone(), known.clone());
+                known
+            }
+        };
+        let mut t = Incoming {
+            id,
+            aumid,
+            app,
+            attribution: String::new(),
+            title: String::new(),
+            body: String::new(),
+            icon,
+            logo: None,
+            circle: false,
+            image: None,
+            launch: (String::new(), Activation::App),
+            actions: Vec::new(),
+            progress: None,
+            long: false,
+            sticky: false,
+            more: 0,
+            package,
+        };
+        if let Err(err) = self.db.payload(id).and_then(|(xml, data)| t.read_payload(&xml, &data)) {
+            crate::log(format!("couldn't read toast {id}'s layout ({err}): showing its app only"));
+        }
+        if t.title.is_empty() {
+            t.title = t.app.clone();
+        }
+        t
     }
 
     /// How many notifications the notification center held when it was last looked at: each ask of the listener costs Windows
@@ -564,6 +753,19 @@ fn aumid_value(aumid: &str, name: &str) -> Option<String> {
 }
 
 /// Display name and icon, the way Windows picks them for a toast header.
+/// What the Start menu calls the app `aumid` is: for one that neither registered a name nor came with one (a toast found in
+/// the database, with no listener to say whose it is).
+fn start_name(aumid: &str) -> Option<String> {
+    use windows::Win32::UI::Shell::{IShellItem, SIGDN_NORMALDISPLAY};
+    unsafe {
+        let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(format!(r"shell:AppsFolder\{aumid}")), None).ok()?;
+        let name = item.GetDisplayName(SIGDN_NORMALDISPLAY).ok()?;
+        let said = name.to_string().ok();
+        CoTaskMemFree(Some(name.0.cast()));
+        said
+    }
+}
+
 fn identity(aumid: &str, display: Option<windows::ApplicationModel::AppDisplayInfo>) -> (String, Option<PathBuf>) {
     let registered = aumid_value(aumid, "DisplayName").map(|n| {
         if !n.starts_with('@') {
@@ -579,6 +781,8 @@ fn identity(aumid: &str, display: Option<windows::ApplicationModel::AppDisplayIn
     let name = registered
         .filter(|n| !n.is_empty())
         .or_else(|| display.as_ref().and_then(|d| d.DisplayName().ok()).map(|s| s.to_string()))
+        .filter(|n| !n.is_empty())
+        .or_else(|| start_name(aumid))
         .filter(|n| !n.is_empty())
         .unwrap_or_else(|| aumid.to_string());
     let icon = aumid_value(aumid, "IconUri")
@@ -1199,16 +1403,37 @@ mod tests {
         assert_eq!(b.text(), "B\t1\n");
     }
 
+    #[test]
+    fn asks_that_fail_are_made_again_ever_later() {
+        let waits: Vec<u64> = (1..=8).map(|n| backoff(n).as_secs()).collect();
+        assert_eq!(waits, [2, 4, 8, 16, 32, 60, 60, 60]);
+        // Now, as the database counts it: after 2026, and before 2100.
+        assert!((134_000_000_000_000_000..160_000_000_000_000_000).contains(&filetime_now()));
+    }
+
     /// The kept connection rests on WAL mode letting each statement see what was committed since the last: a database like
     /// the notification platform's, written by another connection between two marks.
     #[test]
     fn a_kept_connection_sees_new_notifications() {
         let path = std::env::temp_dir().join(format!("pms-wpndb-test-{}.db", std::process::id()));
         let w = rusqlite::Connection::open(&path).unwrap();
-        w.execute_batch("pragma journal_mode = wal; create table Metadata (Key text, Value integer); create table Notification (Id integer, [Order] integer, Payload blob); create table NotificationData (NotificationId integer, Key text, Value text); insert into Metadata values ('CurrentNotificationId', 1); insert into Notification values (1, 1, x'3c612f3e');").unwrap();
-        let mut db = Db { path: Some(path.clone()), conn: None };
+        w.execute_batch(
+            "pragma journal_mode = wal; \
+             create table NotificationHandler (RecordId integer primary key, PrimaryId text); \
+             create table Notification (Id integer, [Order] integer, HandlerId integer, Type text, Payload blob, ExpiryTime integer); \
+             create table NotificationData (NotificationId integer, Key text, Value text); \
+             insert into NotificationHandler values (7, 'Some.App_abc!App'); \
+             insert into Notification values (1, 1, 7, 'toast', x'3c612f3e', 0);",
+        )
+        .unwrap();
+        let mut db = Db { path: Some(path.clone()), conn: None, error: None };
         assert_eq!(db.mark(), Some((1, 1, 1)));
-        w.execute_batch("update Metadata set Value = 2; insert into Notification values (2, 2, x'3c622f3e'); insert into NotificationData values (2, 'p', '0.5');").unwrap();
+        w.execute_batch("insert into Notification values (2, 2, 7, 'toast', x'3c622f3e', 0); insert into NotificationData values (2, 'p', '0.5');").unwrap();
+        assert_eq!(db.mark(), Some((2, 2, 2)));
+        // A tile coming, and a toast that's past its time: neither's a toast to show, and the tile doesn't move the mark.
+        w.execute_batch("insert into Notification values (3, 3, 7, 'tile', x'3c742f3e', 0); insert into Notification values (4, 4, 7, 'toast', x'3c632f3e', 5);").unwrap();
+        assert_eq!(db.toasts().unwrap(), [(1, "Some.App_abc!App".to_string()), (2, "Some.App_abc!App".to_string())]);
+        w.execute("delete from Notification where Id in (3, 4)", []).unwrap();
         assert_eq!(db.mark(), Some((2, 2, 2)));
         assert_eq!(db.payload(2).unwrap(), ("<b/>".to_string(), HashMap::from([("p".to_string(), "0.5".to_string())])));
         // One that's gone keeps the connection; and between asks it doesn't hold up a whole checkpoint (0: not busy).

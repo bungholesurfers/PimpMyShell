@@ -185,6 +185,10 @@ duration_ms = 7000    # each toast in front (one that comes forward again with m
 # style     = "pimped"  # gold cards with a sheen sweeping across (default: "standard")
 # confirm_clicks = "window"  # before a notification opens something, ask in a window with room for every detail
                              # (default: "card", in the notification itself; "off": don't ask)
+# source = "database"  # find arriving notifications in Windows' notification database alone, and ask nothing of Windows'
+                       # notification service (default: "windows", which asks its listener when the database changes).
+                       # For PCs where that service takes being asked badly. If an update changes the database's
+                       # layout, Windows is asked again, whatever this says
 ignore      = []      # apps that keep native banners (name or AUMID substring), e.g. ["Teams"]
 
 # [start_glow]: a glow behind the Start button - none at rest, `hover` (its opacity) while the pointer
