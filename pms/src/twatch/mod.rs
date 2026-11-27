@@ -53,7 +53,7 @@ const TOLD_AGAIN: Duration = Duration::from_secs(30 * 60);
 /// The highest qualities there are to choose from, lowest first, and the one that's chosen unless you say. Twitch has 160p only
 /// for a stream it transcodes: one that has nothing as low as you've chosen plays the lowest it has (player::Pace).
 pub const QUALITIES: [&str; 6] = ["160p", "360p", "480p", "720p", "720p60", "1080p60"];
-pub const USUAL_QUALITY: &str = "480p";
+pub const USUAL_QUALITY: &str = "160p";
 /// The most frames a second a set can be told to show (`frame_rate`): 0 is every one the stream has.
 pub const FRAME_RATES: [&str; 3] = ["0", "30", "15"];
 /// What a set looks at when it has nothing moving.
@@ -2160,7 +2160,7 @@ mod tests {
     fn the_highest_quality_steps_and_stops_at_the_ends() {
         let mut c = config(SET);
         step_quality(&mut c, 1);
-        assert_eq!(c.twatch.as_ref().unwrap().top_quality, "720p");
+        assert_eq!(c.twatch.as_ref().unwrap().top_quality, "360p");
         step_quality(&mut c, 9);
         assert_eq!(c.twatch.as_ref().unwrap().top_quality, "1080p60");
         step_quality(&mut c, -9);
@@ -2168,7 +2168,7 @@ mod tests {
         step_quality(&mut c, 1);
         assert_eq!(c.twatch.as_ref().unwrap().top_quality, "360p");
         c.twatch.as_mut().unwrap().top_quality = "8k".into();
-        step_quality(&mut c, -1);
+        step_quality(&mut c, 1);
         assert_eq!(c.twatch.as_ref().unwrap().top_quality, "360p", "one that's none of them steps from the usual");
     }
 
@@ -2177,7 +2177,7 @@ mod tests {
         let top = |q: &str| steps_from(q.to_string(), |q, by| quality_after(q, by), String::clone);
         assert_eq!(top("480p"), "480p\t360p,160p\t720p,720p60,1080p60");
         assert_eq!(top("1080p60"), "1080p60\t720p60,720p,480p,360p,160p\t", "nothing more at the top");
-        assert_eq!(top("8k"), "8k\t360p,160p\t720p,720p60,1080p60", "from the usual, as the keys go");
+        assert_eq!(top("8k"), "8k\t160p\t360p,480p,720p,720p60,1080p60", "from the usual, as the keys go");
         let volume = |v: u32| steps_from(v, |v, by| volume_after(*v, by), |v| format!("{v}%"));
         assert_eq!(volume(100), "100%\t90%,80%,70%,60%,50%,40%,30%,20%,10%,0%\t");
         assert_eq!(volume(45), "45%\t40%,30%,20%,10%,0%\t50%,60%,70%,80%,90%,100%", "onto the tens first");
@@ -2289,8 +2289,8 @@ mod tests {
     }
 
     #[test]
-    fn it_plays_480p_unless_you_say_otherwise() {
-        assert!(setup(&config(SET), false, false, false, false).best == Quality::parse("480p").unwrap());
+    fn it_plays_160p_unless_you_say_otherwise() {
+        assert!(setup(&config(SET), false, false, false, false).best == Quality::parse("160p").unwrap());
     }
 
     #[test]

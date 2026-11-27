@@ -26,6 +26,8 @@ fn agent(proxy: Option<ureq::Proxy>) -> ureq::Agent {
         .https_only(!cfg!(feature = "plain-http"))
         .tls_config(tls)
         .proxy(proxy)
+        // Said in the settings, on the Network page: one place has it.
+        .user_agent(pms_screen::PLAYER_AGENT)
         .max_redirects(3)
         .http_status_as_error(false)
         .timeout_connect(Some(Duration::from_secs(15)))

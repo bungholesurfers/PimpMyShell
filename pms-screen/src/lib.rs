@@ -23,6 +23,10 @@ use windows_core::{HSTRING, PCWSTR};
 
 /// The biggest frame, either way: a taskbar at 350% is about 170 pixels tall.
 pub const MAX_SIDE: u32 = 256;
+/// What the Twatch TV player (pms-twatch) says it is to the servers it fetches playlists and video from, its User-Agent: here,
+/// where both it and the settings' Network page, which says so, can read it. It's what the library it fetches with said by
+/// itself when the page first said so (ureq's name and version), kept as it was: what it should say is the owner's to decide.
+pub const PLAYER_AGENT: &str = "ureq/3.5.2";
 const SLOTS: usize = 3;
 const SLOT_BYTES: usize = (MAX_SIDE * MAX_SIDE * 4) as usize;
 const PIXELS_AT: usize = 4096;

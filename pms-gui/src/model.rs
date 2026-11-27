@@ -1447,7 +1447,7 @@ mod tests {
         assert_eq!(m.kept(Section::Twatch), ["Your favorites"]);
         m.reset(Section::Twatch);
         let t = m.config.twatch.clone().unwrap();
-        assert_eq!((t.favorites, t.top_quality.as_str()), (vec!["crab".to_string()], "480p"));
+        assert_eq!((t.favorites, t.top_quality.as_str()), (vec!["crab".to_string()], pms::twatch::USUAL_QUALITY));
         std::fs::remove_file(&m.path).unwrap();
     }
 

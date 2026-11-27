@@ -626,12 +626,19 @@ fn fixed_width(text: &str, size: f64) -> View {
 /// Under a use of the network: every program that does it, and what each does of it.
 fn done_by(what: pms::net::Use) -> View {
     let mut lines: Vec<View> = vec![TextBlock::new().text(s::NET_DONE_BY.t()).font_size(11.0).opacity(0.6).into()];
-    for (program, does) in copy::programs(what) {
+    for (program, does, agent) in copy::programs(what) {
         lines.push(
             Grid::new()
                 .columns([GridLength::Pixel(124.0), GridLength::STAR])
                 .column_spacing(8.0)
                 .children((Border::new().grid_column(0).content(fixed_width(program, 12.0)), TextBlock::new().grid_column(1).text(does.t()).font_size(12.0).opacity(0.8).text_wrapping(TextWrapping::Wrap))),
+        );
+        // What it says it is to the servers it asks, under what it does.
+        lines.push(
+            Grid::new()
+                .columns([GridLength::Pixel(124.0), GridLength::STAR])
+                .column_spacing(8.0)
+                .children((TextBlock::new().grid_column(1).text(copy::agent(*agent)).font_size(11.0).opacity(0.6).text_wrapping(TextWrapping::Wrap).is_text_selection_enabled(true),)),
         );
     }
     children(StackPanel::new().spacing(2.0).margin(Thickness::new(18.0, 0.0, 18.0, 8.0)), lines)

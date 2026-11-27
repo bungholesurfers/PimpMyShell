@@ -178,7 +178,7 @@ with), channel up and down, and your favorites, live ones lit. Clicking the pict
   hours, and tells you: getting it is your call, in Settings. Prefer no extra program? Turn on pictures, and the set shows a still
   every minute instead.
 - Off the mains, a set shows a new picture every minute instead of video, and goes back to video when you plug in.
-- It plays up to 480p by default, and up to 1080p60, or no more than 160p, if you ask. A stream that has nothing as low as you've
+- It plays 160p by default, where a stream has it (the lowest it has, where it hasn't), and up to 1080p60 if you ask. A stream that has nothing as low as you've
   asked (Twitch doesn't make the lower ones for every channel) plays the lowest it has. While your PC stays busy, or the stream keeps stalling, it steps down, a very small light
   shows on the set, and the remote says why. The network can lower it too, by itself.
 - A muted set's sound isn't played at all, not even silently: it's left out of what the player's given, which takes a third

@@ -1428,7 +1428,7 @@ pub struct Twatch {
     pub thumbnails: Option<bool>,
     /// Say so when a favorite goes live.
     pub notify_live: bool,
-    /// The most it plays: "1080p60", "720p60", "720p", "480p" (default), "360p" or "160p". It goes lower by itself when it has to;
+    /// The most it plays: "1080p60", "720p60", "720p", "480p", "360p" or "160p" (default). It goes lower by itself when it has to;
     /// a stream with nothing that low plays the lowest it has.
     pub top_quality: String,
     /// At most how many frames a second each set shows: 0 (default) for every one the stream has, or 30 or 15. Each frame shown
@@ -1824,7 +1824,7 @@ mod tests {
         config.twatch = Some(Twatch { more_sets_on: false, ..Twatch::default() });
         assert_eq!(to_toml(&config).unwrap(), format!("{HEADER}\n[twatch]\nmore_sets_on = false\n"), "sets that come by themselves switched off, and their number kept as it is");
         // A file holding every value, as 0.1.5's first builds wrote, is the same as one holding the change alone.
-        let full = format!("{HEADER}\n[twatch]\ncheck_seconds = 600\ncheck_extra_seconds = 300\nhigher_favorite = \"switch\"\nmetered_pictures = true\nmore_sets = 3\nnotify_live = true\npictures = \"low_memory\"\ntop_quality = \"480p\"\nvolume = 40\n");
+        let full = format!("{HEADER}\n[twatch]\ncheck_seconds = 600\ncheck_extra_seconds = 300\nhigher_favorite = \"switch\"\nmetered_pictures = true\nmore_sets = 3\nnotify_live = true\npictures = \"low_memory\"\ntop_quality = \"160p\"\nvolume = 40\n");
         assert_eq!(to_toml(&parse(&full).unwrap()).unwrap(), format!("{HEADER}\n[twatch]\nvolume = 40\n"));
     }
 
@@ -1906,7 +1906,7 @@ prxy = 1
         assert_eq!(c.mic_position(), "tray");
         let start = parse(&format!("{HEADER}[hotmic]\nposition = \"start\"\n")).unwrap();
         assert_eq!((start.mic_position(), start.issues.len()), ("start", 0));
-        assert_eq!(c.twatch.as_ref().map(|t| (t.top_quality.as_str(), t.volume)), Some(("480p", 40)));
+        assert_eq!(c.twatch.as_ref().map(|t| (t.top_quality.as_str(), t.volume)), Some(("160p", 40)));
         assert_eq!(c.toasts.as_ref().map(|t| (t.position.as_str(), t.style.as_str())), Some(("tray", "pimped")));
         // Each is found in the file, and said plainly.
         let p = crate::problem::Problem::read(&text, c.issues.iter().find(|e| issue_setting(e) == "tv_intro_from").unwrap());

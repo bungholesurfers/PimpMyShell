@@ -113,6 +113,22 @@ pub fn exe() -> Option<PathBuf> {
     find(&dir())
 }
 
+/// What the Streamlink that's here says it is to Twitch, its User-Agent: a browser's, which is Streamlink's own doing (nothing
+/// here tells it to), read from where it keeps them. None if it isn't here, or keeps them otherwise by now.
+pub fn agent() -> Option<String> {
+    let bin = exe()?;
+    let text = std::fs::read_to_string(bin.parent()?.parent()?.join("pkgs").join("streamlink").join("session").join("http_useragents.py")).ok()?;
+    agent_in(&text)
+}
+
+/// The one Streamlink uses unless it's told otherwise, in its list of them: `DEFAULT = FIREFOX`, and `FIREFOX = "Mozilla/5.0 ..."`.
+fn agent_in(text: &str) -> Option<String> {
+    let value = |name: &str| text.lines().filter_map(|l| l.split_once('=')).find(|(n, _)| n.trim() == name).map(|(_, v)| v.trim());
+    let quoted = |v: &str| v.strip_prefix('"').and_then(|v| v.strip_suffix('"')).map(str::to_string);
+    let default = value("DEFAULT")?;
+    quoted(default).or_else(|| quoted(value(default)?)).filter(|a| !a.is_empty() && a.len() < 300 && a.chars().all(|c| c.is_ascii_graphic() || c == ' '))
+}
+
 /// Which version the folder a build keeps everything in is, by its name.
 fn version_of(folder: &str) -> Option<&str> {
     folder.strip_prefix("streamlink-")?.split("-py").next().filter(|v| !v.is_empty())
@@ -303,6 +319,15 @@ fn run(python: &Path, home: &Path, config: &Path, handle: &str, sandbox: Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_streamlink_says_it_is_is_read_from_its_own_list() {
+        let list = "# ruff: file-ignore[line-too-long]\n\nCHROME = \"Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/154.0.0.0 Safari/537.36\"\nFIREFOX = \"Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:157.0) Gecko/20100101 Firefox/157.0\"\nFIREFOX_VERSION = (157, 0)\nFIREFOX_MAC = FIREFOX\n\nDEFAULT = FIREFOX\n";
+        assert_eq!(agent_in(list).as_deref(), Some("Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:157.0) Gecko/20100101 Firefox/157.0"));
+        assert_eq!(agent_in("DEFAULT = \"Streamlink/9\"\n").as_deref(), Some("Streamlink/9"), "said outright");
+        assert_eq!(agent_in("DEFAULT = OPERA\n"), None, "a name with nothing to it");
+        assert_eq!(agent_in("FIREFOX = \"x\"\n"), None, "kept some other way by now");
+    }
 
     fn release(tag: &str, prerelease: bool, name: &str, uploader: &str, digest: &str, url: &str) -> String {
         let asset = serde_json::json!({ "name": name, "size": 84611513, "digest": digest, "uploader": { "login": uploader }, "browser_download_url": url });

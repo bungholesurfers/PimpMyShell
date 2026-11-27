@@ -247,14 +247,45 @@ pub fn demo_about(d: &pms::demos::Demo) -> String {
 
 /// Every program that does each use of the network, by its file name, and what it does of it: for the Network page, so that
 /// what goes online is never only "PimpMyShell". A new use, or a new program doing one, goes here as well as in net::USES.
-pub fn programs(what: pms::net::Use) -> &'static [(&'static str, Id)] {
+pub fn programs(what: pms::net::Use) -> &'static [(&'static str, Id, Agent)] {
     use pms::net::Use;
     match what {
-        Use::Live => &[("pms-fetch.exe", s::NET_LIVE_FETCH)],
-        Use::Streams | Use::Video => &[("python.exe", s::NET_STREAMS_STREAMLINK), ("pms-fetch.exe", s::NET_STREAMS_FETCH), ("pms-twatch.exe", s::NET_STREAMS_TWATCH), ("pms-fetch.exe", s::NET_RELAY)],
-        Use::Updates => &[("pms-fetch.exe", s::NET_UPDATES_FETCH)],
-        Use::Downloads => &[("pms-fetch.exe", s::NET_DOWNLOADS_FETCH)],
-        Use::Iss => &[("pms-fetch.exe", s::NET_ISS_FETCH)],
+        Use::Live => &[("pms-fetch.exe", s::NET_LIVE_FETCH, Agent::Ours)],
+        Use::Streams | Use::Video => &[
+            ("python.exe", s::NET_STREAMS_STREAMLINK, Agent::Streamlink),
+            ("pms-fetch.exe", s::NET_STREAMS_FETCH, Agent::Ours),
+            ("pms-twatch.exe", s::NET_STREAMS_TWATCH, Agent::Player),
+            ("pms-fetch.exe", s::NET_RELAY, Agent::None),
+        ],
+        Use::Updates => &[("pms-fetch.exe", s::NET_UPDATES_FETCH, Agent::Ours)],
+        Use::Downloads => &[("pms-fetch.exe", s::NET_DOWNLOADS_FETCH, Agent::Ours)],
+        Use::Iss => &[("pms-fetch.exe", s::NET_ISS_FETCH, Agent::Ours)],
+    }
+}
+
+/// What a program says it is to the servers it asks, its User-Agent: whose it is to say.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Agent {
+    /// PimpMyShell's own requests (pms-fetch): its name and version.
+    Ours,
+    /// Streamlink's own: a browser's, which it says without being told to.
+    Streamlink,
+    /// The Twatch TV player: its own fetching, and Windows' player where that plays instead.
+    Player,
+    /// It asks nothing over HTTP itself.
+    None,
+}
+
+/// The line under what a program does, on the Network page: the User-Agent it sends, word for word where that's ours to know.
+pub fn agent(agent: Agent) -> String {
+    match agent {
+        Agent::Ours => s::NET_AGENT.with(&[("agent", &pms::fetch::agent())]),
+        Agent::Streamlink => match pms::streamlink::agent() {
+            Some(agent) => s::NET_AGENT_STREAMLINK.with(&[("agent", &agent)]),
+            None => s::NET_AGENT_STREAMLINK_UNREAD.t().to_string(),
+        },
+        Agent::Player => s::NET_AGENT_PLAYER.with(&[("agent", &pms::net::PLAYER_AGENT)]),
+        Agent::None => s::NET_AGENT_NONE.t().to_string(),
     }
 }
 

@@ -338,6 +338,9 @@ pub fn try_out(what: Use) -> Result<String, String> {
     Ok(said.with(&[("name", &name), ("ms", &ms())]))
 }
 
+/// What the Twatch TV player says it is to the servers it fetches from (its User-Agent), for the settings to say.
+pub const PLAYER_AGENT: &str = pms_screen::PLAYER_AGENT;
+
 /// Everything PimpMyShell and the programs it runs use the network for, for the settings to say: what it is, what it's part of
 /// (the uses of one part go together), and all of where it goes, and when. Their words are in lang/ (`[net]`).
 pub const USES: [(Use, t::Id, t::Id, t::Id); 5] = [

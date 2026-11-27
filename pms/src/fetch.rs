@@ -53,6 +53,11 @@ pub struct Got {
 /// would be the same every time. pms-fetch's own `UNUSABLE`.
 pub const UNUSABLE: &str = "unusable: ";
 
+/// What every request of PimpMyShell's own says it is, its User-Agent (pms-fetch sends it): the settings' Network page says so.
+pub fn agent() -> String {
+    format!("PimpMyShell/{}", crate::version::CURRENT)
+}
+
 /// Every use that's fetched by way of it: any of them can be the one whose proxy a socket's connected to.
 const USES: [Use; 5] = [Use::Live, Use::Video, Use::Downloads, Use::Updates, Use::Iss];
 
@@ -239,7 +244,7 @@ fn start(sandboxed: bool, proxied: bool) -> Result<Running, String> {
     }
     .spawn()?;
     let (Some(mut to), Some(from)) = (child.stdin.take(), child.stdout.take()) else { return Err("the fetcher: no pipes".into()) };
-    let mut said = format!("agent PimpMyShell/{}\n", crate::version::CURRENT);
+    let mut said = format!("agent {}\n", agent());
     if brokered {
         said.push_str("brokered\n");
     }

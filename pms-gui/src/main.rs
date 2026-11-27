@@ -1575,11 +1575,13 @@ fn network(ui: &mut egui::Ui, m: &mut model::Model) {
         });
         ui.small(words);
         ui.indent(("done-by", at), |ui| {
-            for (program, does) in copy::programs(*what) {
+            for (program, does, agent) in copy::programs(*what) {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(*program).monospace().size(12.0));
                     ui.small(does.t());
                 });
+                // What it says it is to the servers it asks.
+                ui.indent((program, does.t()), |ui| ui.small(copy::agent(*agent)));
             }
             // The SOCKS login it goes as now, in full, or why it has none.
             let n = m.config.network.clone().unwrap_or_default();
