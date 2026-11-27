@@ -20,6 +20,8 @@ pub struct Variant {
     pub height: u32,
     /// Its formats, as an RFC 6381 list: what MSE is told it'll be given.
     pub codecs: String,
+    /// As the master playlist says (`FRAME-RATE`); 30 where it doesn't.
+    pub frames_a_second: f32,
     pub url: String,
 }
 
@@ -34,7 +36,8 @@ pub fn variants(master: &str, base: &str) -> Vec<Variant> {
         let height = attribute(tags, "RESOLUTION").and_then(|r| r.split_once('x')).and_then(|(_, h)| h.parse().ok());
         if let (Some(bandwidth), Some(height)) = (bandwidth, height) {
             let codecs = attribute(tags, "CODECS").unwrap_or("avc1.4D401F,mp4a.40.2").to_string();
-            out.push(Variant { bandwidth, height, codecs, url: resolve(base, url) });
+            let frames_a_second = attribute(tags, "FRAME-RATE").and_then(|f| f.parse().ok()).filter(|f: &f32| *f > 0.0).unwrap_or(30.0);
+            out.push(Variant { bandwidth, height, codecs, frames_a_second, url: resolve(base, url) });
         }
     }
     out.sort_by_key(|v| v.bandwidth);
@@ -200,6 +203,7 @@ mod tests {
         assert_eq!(v[1].url, "https://usher.example/api/channel/hls/480p.m3u8", "relative to the master's folder, not its query");
         assert_eq!(v[0].url, "https://host.example/v1/playlist/bbb.m3u8");
         assert_eq!(v[0].codecs, "avc1.4D400C,mp4a.40.2");
+        assert_eq!(v.iter().map(|v| v.frames_a_second).collect::<Vec<_>>(), [30.0, 30.0, 60.0]);
     }
 
     const TS: &str = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:6\n#EXT-X-MEDIA-SEQUENCE:16610\n\

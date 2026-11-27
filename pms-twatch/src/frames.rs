@@ -28,7 +28,7 @@ use crate::{R, say, w};
 /// How many times finer than the screen a frame is drawn, each way, before it's averaged down: a power of two.
 pub(crate) const FINE: u32 = 4;
 /// The mip levels that takes: one for each halving, and the one it starts from. The last is the size wanted.
-const LEVELS: u32 = FINE.trailing_zeros() + 1;
+pub(crate) const LEVELS: u32 = FINE.trailing_zeros() + 1;
 const _: () = assert!(FINE.is_power_of_two() && FINE > 1);
 
 /// Where frames go at the size that's wanted. Windows' player draws each frame FINE times bigger each way onto `drawn`; then,
@@ -80,11 +80,11 @@ pub(crate) struct Frames {
 /// The picture straight to the taskbar: a swap chain on a DirectComposition surface, which Explorer shows (the daemon hands
 /// it the surface's handle, said on stdout as `surface <handle>`). Each frame goes from the GPU's average onto it and is
 /// presented, with nothing read back: once Explorer's showing it (`direct 1`), the screen's memory only gets a count.
-struct Shown {
+pub(crate) struct Shown {
     /// The surface's handle: kept for as long as the swap chain, so that it's there to be taken.
-    handle: HANDLE,
-    chain: IDXGISwapChain1,
-    back: Option<ID3D11Texture2D>,
+    pub(crate) handle: HANDLE,
+    pub(crate) chain: IDXGISwapChain1,
+    pub(crate) back: Option<ID3D11Texture2D>,
     width: u32,
     height: u32,
 }
@@ -103,7 +103,7 @@ pub(crate) static DIRECT: AtomicBool = AtomicBool::new(false);
 const COMPOSITIONOBJECT_ALL_ACCESS: u32 = 0x0003;
 
 /// A swap chain of `width` by `height` on a new DirectComposition surface, on `device`'s GPU.
-fn shown(device: &ID3D11Device, width: u32, height: u32) -> R<Shown> {
+pub(crate) fn shown(device: &ID3D11Device, width: u32, height: u32) -> R<Shown> {
     let handle = unsafe { DCompositionCreateSurfaceHandle(COMPOSITIONOBJECT_ALL_ACCESS, None) }.map_err(|e| format!("its surface: {e}"))?;
     let made = (|| -> R<(IDXGISwapChain1, ID3D11Texture2D)> {
         // From the factory of the device's own adapter, so that the two are on the same GPU.
@@ -165,7 +165,7 @@ pub(crate) static FPS: AtomicU32 = AtomicU32::new(0);
 // The device is made for use from any thread, and the context is only ever used with the mutex around this held.
 unsafe impl Send for Frames {}
 
-fn texture(device: &ID3D11Device, width: u32, height: u32, readable: bool, mips: u32) -> R<ID3D11Texture2D> {
+pub(crate) fn texture(device: &ID3D11Device, width: u32, height: u32, readable: bool, mips: u32) -> R<ID3D11Texture2D> {
     let misc = if mips > 1 { D3D11_RESOURCE_MISC_GENERATE_MIPS.0 as u32 } else { 0 };
     let desc = D3D11_TEXTURE2D_DESC {
         Width: width,
@@ -227,7 +227,7 @@ fn average(fine: &[u8], pitch: usize, width: usize, height: usize, out: &mut [u8
 }
 
 /// Copies `rows` rows of `width` pixels, `pitch` bytes apart, into `out`, opaque.
-fn copy_rows(from: &[u8], pitch: usize, width: usize, rows: usize, out: &mut [u8]) {
+pub(crate) fn copy_rows(from: &[u8], pitch: usize, width: usize, rows: usize, out: &mut [u8]) {
     for y in 0..rows {
         let row = &mut out[y * width * 4..][..width * 4];
         row.copy_from_slice(&from[y * pitch..][..width * 4]);

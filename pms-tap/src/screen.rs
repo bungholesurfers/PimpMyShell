@@ -25,7 +25,7 @@ use windows::Win32::System::WinRT::Composition::ICompositorInterop;
 use windows::Win32::System::WinRT::IBufferByteAccess;
 use windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
 use windows_core::Interface;
-use windows_numerics::Vector2;
+use windows_numerics::{Matrix3x2, Vector2};
 
 use crate::commands::R;
 
@@ -60,10 +60,20 @@ thread_local! {
     static SURFACES: RefCell<HashMap<String, Surface>> = RefCell::new(HashMap::new());
 }
 
-/// What a screen shows straight from the GPU: its brush, and whether it's a player's video (`SURFACES_FROM`).
+/// What a screen shows straight from the GPU: its brush, whether it's a player's video (`SURFACES_FROM`), and the part of
+/// the surface that's this screen's, where several screens' video is on the one surface (pms-twatch's wall).
 struct Surface {
     brush: CompositionSurfaceBrush,
     video: bool,
+    part: Option<pms_screen::Part>,
+}
+
+/// What makes a brush that fills `dips` with a whole surface fill it with `part` of the surface instead: the surface
+/// stretched until the part is the size of the whole, and moved until the part's corner is at the corner.
+fn onto_part(part: pms_screen::Part, dips: (f64, f64)) -> Matrix3x2 {
+    let (wide, tall) = (part.across as f32 / part.width as f32, part.down as f32 / part.height as f32);
+    let (left, top) = (part.left as f32 / part.across as f32, part.top as f32 / part.down as f32);
+    Matrix3x2 { M11: wide, M12: 0.0, M21: 0.0, M22: tall, M31: -left * wide * dips.0 as f32, M32: -top * tall * dips.1 as f32 }
 }
 
 fn w(e: windows_core::Error) -> String {
@@ -112,7 +122,7 @@ pub(crate) fn picture(source: &str, pixels: (u32, u32), dips: (f64, f64)) -> R<C
 
 /// The screen called `source` offers live video straight from its player (`offer_surface`, number `n`): the surface `handle`
 /// in process `from` (0, none now). Shown, or let go, and said which. On the UI thread.
-fn take_surface(source: &str, screen: &Screen, n: u64, from: u32, handle: u64) {
+fn take_surface(source: &str, screen: &Screen, n: u64, from: u32, handle: u64, part: Option<pms_screen::Part>) {
     if handle == 0 {
         let_go(source);
         return;
@@ -123,7 +133,7 @@ fn take_surface(source: &str, screen: &Screen, n: u64, from: u32, handle: u64) {
         let compositor = crate::meters::compositor(&host)?;
         let brush = compositor.CreateSurfaceBrushWithSurface(&surface).map_err(w)?;
         brush.SetStretch(CompositionStretch::Fill).map_err(w)?;
-        SURFACES.with_borrow_mut(|s| s.insert(source.to_string(), Surface { brush, video }));
+        SURFACES.with_borrow_mut(|s| s.insert(source.to_string(), Surface { brush, video, part }));
         hang(source).map(|()| video)
     });
     screen.surface_taken(n, shown.is_ok());
@@ -223,7 +233,7 @@ unsafe fn image_name(process: *mut core::ffi::c_void) -> Option<String> {
 
 /// Hangs `source`'s live video, if it has some, under its picture: on the sprite already there, or one from the pool.
 fn hang(source: &str) -> R<()> {
-    let Some((brush, video)) = SURFACES.with_borrow(|s| s.get(source).map(|s| (s.brush.clone(), s.video))) else { return Ok(()) };
+    let Some((brush, video, part)) = SURFACES.with_borrow(|s| s.get(source).map(|s| (s.brush.clone(), s.video, s.part))) else { return Ok(()) };
     TARGETS.with_borrow_mut(|t| {
         let Some(t) = t.get_mut(source) else { return Ok(()) };
         let sprite = match &t.video {
@@ -236,6 +246,9 @@ fn hang(source: &str) -> R<()> {
             }
         };
         sprite.SetSize(Vector2 { X: t.dips.0 as f32, Y: t.dips.1 as f32 }).map_err(w)?;
+        if let Some(part) = part {
+            brush.SetTransformMatrix(onto_part(part, t.dips)).map_err(w)?;
+        }
         sprite.SetBrush(&brush).map_err(w)?;
         // Black under a player's video, while it's there: a player that's gone leaves its surface empty, and what's over it is
         // see-through, until the set says otherwise a moment later. Better a black screen than a hole in the taskbar meanwhile.
@@ -392,11 +405,11 @@ fn pump(f: &Arc<Feed>) {
         let mut offered = 0;
         while running() {
             screen.want(f.size[0].load(Ordering::Relaxed), f.size[1].load(Ordering::Relaxed));
-            let (n, from, handle) = screen.surface();
+            let (n, from, handle, part) = screen.surface();
             if n != offered {
                 offered = n;
                 let (source, screen) = (f.source.clone(), screen.clone());
-                crate::meters::on_ui(move || take_surface(&source, &screen, n, from, handle));
+                crate::meters::on_ui(move || take_surface(&source, &screen, n, from, handle, part));
             }
             let fresh = screen.wait(250) | std::mem::replace(&mut first, false);
             let small = screen.status().collapsed;
@@ -484,4 +497,22 @@ fn copy(screen: &Screen, t: &mut Target) -> R<()> {
         t.bitmap.Invalidate().map_err(w)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_part_of_a_surface_is_stretched_and_moved_to_fill_the_screen() {
+        // The second of five across and the second row of two, on a screen of 85 by 48 DIPs.
+        let part = pms_screen::Part { left: 87, top: 50, width: 85, height: 48, across: 435, down: 100 };
+        let m = onto_part(part, (85.0, 48.0));
+        // Where a point of the surface lands: as a share of the surface, on a brush that fills the screen with all of it.
+        let lands = |x: f32, y: f32| (x / 435.0 * 85.0 * m.M11 + m.M31, y / 100.0 * 48.0 * m.M22 + m.M32);
+        let (left, top) = lands(87.0, 50.0);
+        let (right, bottom) = lands(87.0 + 85.0, 50.0 + 48.0);
+        assert!(left.abs() < 1e-3 && top.abs() < 1e-3, "its corner at the screen's: {left} {top}");
+        assert!((right - 85.0).abs() < 1e-3 && (bottom - 48.0).abs() < 1e-3, "and its far corner at the far one: {right} {bottom}");
+    }
 }

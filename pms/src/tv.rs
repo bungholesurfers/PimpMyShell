@@ -2116,7 +2116,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
             out.show("test", &screen, W as u32, H as u32, &red);
         }
-        let (n, from, handle) = explorer.surface();
+        let (n, from, handle, _) = explorer.surface();
         assert!(n != 0 && from == std::process::id() && handle != 0, "offered");
         assert!(explorer.latest(0, W as u32, H as u32, &mut got).is_some() && got == red, "and the usual way, until it's shown");
         explorer.surface_taken(n, true);

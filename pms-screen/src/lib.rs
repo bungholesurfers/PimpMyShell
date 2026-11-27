@@ -59,6 +59,8 @@ struct Header {
     surface_offer: AtomicU64,
     surface_from: AtomicU32,
     surface: AtomicU64,
+    /// The part of the surface that's this screen's (`Part`); all zeros, the whole of it.
+    surface_part: [AtomicU32; 6],
     /// The reader's answer: the last offer it's showing, and the last it couldn't.
     surface_shown: AtomicU64,
     surface_refused: AtomicU64,
@@ -69,6 +71,25 @@ struct Header {
 
 // The header has to fit in the room before the pixels.
 const _: () = assert!(size_of::<Header>() <= PIXELS_AT);
+
+/// A screen's part of a surface that several screens' video is on (`offer_surface_part`), in the surface's pixels: where it
+/// is, how big, and how big the whole surface is.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct Part {
+    pub left: u32,
+    pub top: u32,
+    pub width: u32,
+    pub height: u32,
+    pub across: u32,
+    pub down: u32,
+}
+
+impl Part {
+    /// Whether it's a part of anything: it has a size, and it's inside the surface.
+    pub fn is_one(&self) -> bool {
+        self.width > 0 && self.height > 0 && self.left + self.width <= self.across && self.top + self.height <= self.down
+    }
+}
 
 /// The buttons on a screen's remote.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -409,21 +430,33 @@ impl Screen {
     /// Offers the reader a surface to show live video on, straight from the GPU: a DirectComposition surface's `handle` in
     /// process `from` (0, none: the offer's withdrawn). Returns the offer's number, for `answer`.
     pub fn offer_surface(&self, from: u32, handle: u64) -> u64 {
+        self.offer_surface_part(from, handle, None)
+    }
+
+    /// The same, where only `part` of the surface is this screen's: several screens' video on the one surface.
+    pub fn offer_surface_part(&self, from: u32, handle: u64, part: Option<Part>) -> u64 {
         let h = self.header();
         h.surface_from.store(from, Ordering::Relaxed);
         h.surface.store(handle, Ordering::Relaxed);
+        let part = part.unwrap_or_default();
+        for (slot, value) in h.surface_part.iter().zip([part.left, part.top, part.width, part.height, part.across, part.down]) {
+            slot.store(value, Ordering::Relaxed);
+        }
         h.surface_offer.fetch_add(1, Ordering::AcqRel) + 1
     }
 
-    /// The surface on offer, for the reader: (the offer's number, the process, the handle). A number of 0 is no offer yet.
-    pub fn surface(&self) -> (u64, u32, u64) {
+    /// The surface on offer, for the reader: (the offer's number, the process, the handle, the part of it that's this
+    /// screen's, if it isn't all of it). A number of 0 is no offer yet.
+    pub fn surface(&self) -> (u64, u32, u64, Option<Part>) {
         let h = self.header();
         loop {
             let n = h.surface_offer.load(Ordering::Acquire);
             let (from, handle) = (h.surface_from.load(Ordering::Relaxed), h.surface.load(Ordering::Relaxed));
+            let [left, top, width, height, across, down] = std::array::from_fn(|i| h.surface_part[i].load(Ordering::Relaxed));
             // Offered again meanwhile: what was read may be half one and half the other.
             if h.surface_offer.load(Ordering::Acquire) == n {
-                return (n, from, handle);
+                let part = Part { left, top, width, height, across, down };
+                return (n, from, handle, part.is_one().then_some(part));
             }
         }
     }
@@ -680,9 +713,9 @@ mod tests {
         let name = unique("surface");
         let writer = Screen::create(&name).unwrap();
         let reader = Screen::open(&name).unwrap();
-        assert_eq!(reader.surface(), (0, 0, 0), "nothing offered yet");
+        assert_eq!(reader.surface(), (0, 0, 0, None), "nothing offered yet");
         let first = writer.offer_surface(1234, 0x4a8);
-        assert_eq!(reader.surface(), (first, 1234, 0x4a8));
+        assert_eq!(reader.surface(), (first, 1234, 0x4a8, None));
         assert_eq!(writer.answer(first), None);
         reader.surface_taken(first, true);
         assert_eq!(writer.answer(first), Some(true));
@@ -693,7 +726,15 @@ mod tests {
         reader.surface_taken(second, false);
         assert_eq!(writer.answer(second), Some(false));
         let gone = writer.offer_surface(0, 0);
-        assert_eq!(reader.surface(), (gone, 0, 0));
+        assert_eq!(reader.surface(), (gone, 0, 0, None));
+        // A part of a surface that's several screens': said with it, and gone with the next whole one.
+        let part = Part { left: 87, top: 50, width: 85, height: 48, across: 435, down: 100 };
+        let shared = writer.offer_surface_part(1234, 0x4a8, Some(part));
+        assert_eq!(reader.surface(), (shared, 1234, 0x4a8, Some(part)));
+        let outside = writer.offer_surface_part(1234, 0x4a8, Some(Part { left: 400, ..part }));
+        assert_eq!(reader.surface(), (outside, 1234, 0x4a8, None), "a part that isn't on the surface is no part");
+        let whole = writer.offer_surface(1234, 0x4a8);
+        assert_eq!(reader.surface(), (whole, 1234, 0x4a8, None));
         // Frames that went the other way: counted, with nothing for `latest` to take.
         reader.want(2, 1);
         let before = reader.frames();

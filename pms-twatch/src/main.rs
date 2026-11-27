@@ -1,4 +1,8 @@
-//! Plays a live stream onto a screen, with Windows' own media stack: `pms-twatch --screen <mapping> <event> <cap> <floor>`, the
+//! Plays live streams onto screens. Every set's stream at once, in one process, is `pms-twatch --wall` (wall.rs, which has
+//! why, and its own lines); what follows is one stream in a process of its own, which is how a stream the engine can't play
+//! is played, by Windows' MediaPlayer.
+//!
+//! One stream onto a screen, with Windows' own media stack: `pms-twatch --screen <mapping> <event> <cap> <floor>`, the
 //! screen's two handles handed to it (pms-spawn), the last two as below, which it also starts at. A process of its own so that a stream it can't cope with is nobody else's problem, and so
 //! that the daemon stays small.
 //!
@@ -48,6 +52,7 @@ mod frames;
 mod hls;
 mod net;
 mod ts;
+mod wall;
 mod winrt;
 
 use std::io::{BufRead, Write};
@@ -74,6 +79,10 @@ fn run() -> R<()> {
     // Its screen comes by handle; what's secret (the stream's address, with Twitch's token in it, and the proxy, which can
     // carry a password) comes down stdin, first: `proxy <address>` if there's one, then `play <address>`.
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.as_slice() == ["--wall"] {
+        unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.map_err(w)?;
+        return wall::run();
+    }
     let [flag, mapping, frame, cap, floor] = args.as_slice() else { return Err("usage: pms-twatch --screen <mapping> <event> <cap> <floor>, then `play <url>` on stdin".into()) };
     if flag != "--screen" {
         return Err("usage: pms-twatch --screen <mapping> <event> <cap> <floor>".into());
@@ -86,13 +95,8 @@ fn run() -> R<()> {
             Some(("proxy", p)) => proxy = Some(p.trim().to_string()).filter(|p| !p.is_empty()),
             // Windows' MediaPlayer, not the engine: for comparing the two. Or the engine failing, one way or the other, for
             // trying what happens then.
-            Some(("player", p)) => match p.trim() {
-                "mediaplayer" => engine = false,
-                "no-engine" => engine::FAILS.store(1, std::sync::atomic::Ordering::Relaxed),
-                "no-picture" => engine::FAILS.store(2, std::sync::atomic::Ordering::Relaxed),
-                "stops" => engine::FAILS.store(3, std::sync::atomic::Ordering::Relaxed),
-                _ => {}
-            },
+            Some(("player", "mediaplayer")) => engine = false,
+            Some(("player", p)) => player_told(p.trim()),
             Some(("play", u)) => {
                 url = u.trim().to_string();
                 break;
@@ -118,6 +122,17 @@ fn run() -> R<()> {
     winrt::play(&url, proxy, cap, floor, frames)
 }
 
+
+/// `player <which>`, where it's a way for the engine to fail: for trying what happens then.
+fn player_told(which: &str) {
+    let fails = match which {
+        "no-engine" => 1,
+        "no-picture" => 2,
+        "stops" => 3,
+        _ => return,
+    };
+    engine::FAILS.store(fails, std::sync::atomic::Ordering::Relaxed);
+}
 
 fn main() {
     pms_screen::started();

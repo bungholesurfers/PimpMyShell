@@ -78,6 +78,9 @@ const NUMBER: i64 = 2500;
 const STILL_EVERY: Duration = Duration::from_secs(60);
 /// A stream that's sent no frames for this long has a problem.
 const NO_FRAMES: Duration = Duration::from_secs(20);
+/// And one that's sent none at all yet, for this long: longer than the player itself gives a stream to come (30 s for its
+/// first segment, and 10 s more for a picture), so that what the player makes of it, and does about it, is heard first.
+const NO_FIRST_FRAME: Duration = Duration::from_secs(45);
 /// How long to wait before trying again, after each failure in a row.
 const RETRIES: [Duration; 3] = [Duration::from_secs(10), Duration::from_secs(30), Duration::from_secs(60)];
 /// How often to see whether Streamlink has been fetched, while it's missing.
@@ -588,9 +591,10 @@ struct Set {
     rate: u32,
     /// Windows' MediaPlayer is playing it, Windows' Media Engine having failed to (how): its light and its remote say so.
     fallback: Option<Fallback>,
-    /// The channel the engine failed on partway through: its next player has Windows' MediaPlayer play it, for as long as
-    /// the set stays on it.
+    /// The channel the engine failed on, and how: its next player has Windows' MediaPlayer play it, for as long as the set
+    /// stays on it.
     no_engine: Option<String>,
+    gave_up: Fallback,
     number: i64,
     shown: u64,
     frame_at: Instant,
@@ -668,6 +672,7 @@ impl Set {
             rate: 0,
             fallback: None,
             no_engine: None,
+            gave_up: Fallback::Stopped,
             number: 0,
             shown: 0,
             frame_at: now,
@@ -709,15 +714,16 @@ impl Set {
         self.go_direct(false);
     }
 
-    /// The player says it has a surface (`handle`, 0 none): Explorer's offered it, through the set's screen.
-    fn offer_surface(&mut self, handle: u64) {
+    /// The player says it has a surface (`handle`, 0 none; `part` of it, where it's every stream's): Explorer's offered it,
+    /// through the set's screen.
+    fn offer_surface(&mut self, handle: u64, part: Option<pms_screen::Part>) {
         let Feed::Playing(player) = &self.feed else { return };
-        if handle == 0 {
+        let pid = player.pid();
+        if handle == 0 || pid == 0 {
             return self.withdraw_surface();
         }
-        let pid = player.pid();
         self.go_direct(false);
-        self.surface_offer = self.screen.offer_surface(pid, handle);
+        self.surface_offer = self.screen.offer_surface_part(pid, handle, part);
     }
 
     /// What Explorer made of the offer, as far as it's said: the video goes straight there while it's showing it, and the usual
@@ -1252,7 +1258,7 @@ impl Running {
                         let own_player = s.no_engine.is_some() && s.no_engine == s.showing;
                         match Player::start(&stream.master, stream.session.as_ref(), &pace, own_player, set, id, events) {
                             Ok(mut player) => {
-                                s.fallback = own_player.then_some(Fallback::Stopped);
+                                s.fallback = own_player.then_some(s.gave_up);
                                 player.tell(&format!("mute {}", u8::from(s.muted)));
                                 player.tell(&format!("volume {}", setup.volume));
                                 player.tell(&format!("fps {}", setup.fps));
@@ -1327,10 +1333,12 @@ impl Running {
                     Said::Buffering => {}
                     Said::Rate(rate) => s.rate = rate,
                     Said::Note(note) => crate::log(format!("{}: {note}", s.name)),
-                    Said::Fallback(Fallback::Stopped, why) => {
-                        // That player's ended: another, at once, and not counted as a stream in trouble.
-                        crate::log(format!("{}: Windows' Media Engine stopped partway ({why}), so Windows' MediaPlayer plays it from here", s.name));
-                        s.no_engine = s.showing.clone();
+                    // The stream's over where it was (a player that ended, or one of the streams of the one player for every
+                    // set): another player, of its own, at once, and not counted as a stream in trouble.
+                    Said::Fallback(how, why) if how == Fallback::Stopped || matches!(&s.feed, Feed::Playing(player) if player.walled()) => {
+                        let what = if how == Fallback::Stopped { "stopped partway" } else { "couldn't play it" };
+                        crate::log(format!("{}: Windows' Media Engine {what} ({why}), so Windows' MediaPlayer plays it from here", s.name));
+                        (s.no_engine, s.gave_up) = (s.showing.clone(), how);
                         s.dozing |= s.has_picture();
                         s.stop();
                     }
@@ -1338,7 +1346,7 @@ impl Running {
                         crate::log(format!("{}: Windows' Media Engine couldn't play it ({why}), so Windows' MediaPlayer does", s.name));
                         s.fallback = Some(how);
                     }
-                    Said::Surface(handle) => s.offer_surface(handle),
+                    Said::Surface(handle, part) => s.offer_surface(handle, part),
                     Said::Failed(why) => s.trouble(&format!("the player: {why}")),
                     Said::Ended => {
                         let who = s.showing.clone();
@@ -1517,6 +1525,7 @@ impl Running {
 
     /// Once a second: who to look at, who goes where, and how each stream is doing.
     fn think(&mut self, setup: &Setup, now: Instant) {
+        player::tidy(now);
         // The video's to go another way: what's playing starts again, that way.
         // Or the player's sandbox was switched on or off: likewise.
         let proxy = crate::net::proxy_for(crate::net::Use::Video);
@@ -1529,6 +1538,7 @@ impl Running {
             }
             self.video_proxy = proxy;
             self.video_sandboxed = sandboxed;
+            player::end_wall();
             for s in &mut self.sets {
                 if matches!(s.feed, Feed::Playing(_) | Feed::Asking) {
                     s.dozing |= s.has_picture();
@@ -1825,7 +1835,7 @@ impl Running {
             if let Some(size) = s.screen.wanted().or(usual) {
                 s.draw(dt, size, idle, seen);
             }
-            if matches!(s.feed, Feed::Playing(_)) && s.frame_at.elapsed() > NO_FRAMES {
+            if matches!(s.feed, Feed::Playing(_)) && s.frame_at.elapsed() > if s.shown == 0 { NO_FIRST_FRAME } else { NO_FRAMES } {
                 s.trouble("no frames for a while");
             }
         }
@@ -1933,6 +1943,9 @@ fn run(stop: &AtomicBool, setup: &Mutex<Option<Arc<Setup>>>, events: Sender<Even
         h.clear();
     }
     group.save();
+    // The sets' streams first, then the player that had them all.
+    drop(group);
+    player::end_wall();
 }
 
 /// The sets, and the thread that looks after them.

@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct3D10::ID3D10Multithread;
-use windows::Win32::Graphics::Direct3D11::ID3D11Device;
+use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11Texture2D};
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::StructuredStorage::PropVariantClear;
@@ -38,8 +38,10 @@ use crate::{R, net, say, w};
 const MOST: u64 = 64 << 20;
 /// How long the engine has to show a first frame once segments have come, before Windows' MediaPlayer is given the stream
 /// instead; and how long segments have to come at all, through a slow proxy, before it says the stream failed.
-const FIRST_FRAME: Duration = Duration::from_secs(20);
-const FIRST_SEGMENT: Duration = Duration::from_secs(60);
+/// Both well inside what the daemon gives a player to show its first frame (twatch/mod.rs's NO_FIRST_FRAME): it would start
+/// the same player again before either was said.
+pub(crate) const FIRST_FRAME: Duration = Duration::from_secs(10);
+pub(crate) const FIRST_SEGMENT: Duration = Duration::from_secs(30);
 /// How many of the newest segments it starts with: a few seconds in hand.
 const START_BACK: usize = 3;
 /// How far behind the newest segment it may fall (after a stall, say), in seconds, before it goes back to near it.
@@ -67,19 +69,19 @@ pub(crate) static FAILS: std::sync::atomic::AtomicU8 = std::sync::atomic::Atomic
 /// Whether the picture's wanted (`video`): without it, frames aren't taken, and cost nothing past decoding.
 static VIDEO: AtomicBool = AtomicBool::new(true);
 
-/// Whether it's muted (`mute`), as it starts: then the stream's sound isn't played at all (`sound`).
-static MUTED: AtomicBool = AtomicBool::new(true);
-
 /// One of Media Foundation's objects, which may be used from any thread.
-struct Free<T>(T);
+pub(crate) struct Free<T>(pub(crate) T);
 unsafe impl<T> Send for Free<T> {}
 unsafe impl<T> Sync for Free<T> {}
 
-/// What the engine has said, shared with its callback.
-#[derive(Default)]
-struct Said {
+/// What the engine has said, shared with its callback; and what's the stream's own to say and keep.
+pub(crate) struct Said {
+    /// Which of a wall's streams it is (wall.rs), if it's one: what it says starts with that.
+    slot: Option<u32>,
+    /// Whether it's muted (`mute`), as it starts: then the stream's sound isn't played at all (`sound`).
+    pub(crate) muted: AtomicBool,
     /// Its first frame is ready.
-    shown: AtomicBool,
+    pub(crate) shown: AtomicBool,
     /// It's playing; and the picture's size may have changed, to be said.
     playing: AtomicBool,
     resized: AtomicBool,
@@ -93,7 +95,29 @@ struct Said {
 }
 
 impl Said {
-    fn fail(&self, why: String) {
+    fn new(slot: Option<u32>) -> Said {
+        Said {
+            slot,
+            muted: AtomicBool::new(true),
+            shown: AtomicBool::new(false),
+            playing: AtomicBool::new(false),
+            resized: AtomicBool::new(false),
+            failed: Mutex::new(None),
+            loaded: AtomicBool::new(false),
+            ended: AtomicBool::new(false),
+            opened: AtomicBool::new(false),
+        }
+    }
+
+    /// A line for the daemon, as this stream's.
+    pub(crate) fn say(&self, line: &str) {
+        match self.slot {
+            Some(slot) => say(&format!("{slot} {line}")),
+            None => say(line),
+        }
+    }
+
+    pub(crate) fn fail(&self, why: String) {
         if let Ok(mut f) = self.failed.lock()
             && f.is_none()
         {
@@ -101,7 +125,7 @@ impl Said {
         }
     }
 
-    fn failed(&self) -> Option<String> {
+    pub(crate) fn failed(&self) -> Option<String> {
         self.failed.lock().ok().and_then(|f| f.clone())
     }
 
@@ -129,7 +153,7 @@ impl IMFMediaEngineNotify_Impl for Notify_Impl {
             said.loaded.store(true, Ordering::Release);
         } else if is(MF_MEDIA_ENGINE_EVENT_WAITING) {
             if said.playing.load(Ordering::Acquire) {
-                say("buffering");
+                said.say("buffering");
             }
         } else if is(MF_MEDIA_ENGINE_EVENT_ERROR) {
             said.fail(format!("Windows' media engine: error {param1} ({param2:#010x})"));
@@ -150,13 +174,13 @@ impl IMFMediaSourceExtensionNotify_Impl for MseNotify_Impl {
 }
 
 #[implement(IMFSourceBufferNotify)]
-struct BufferNotify;
+struct BufferNotify(Arc<Said>);
 
 impl IMFSourceBufferNotify_Impl for BufferNotify_Impl {
     fn OnUpdateStart(&self) {}
     fn OnAbort(&self) {}
     fn OnError(&self, hr: windows_core::HRESULT) {
-        say(&format!("note engine: a segment wasn't taken ({:#010x})", hr.0));
+        self.0.say(&format!("note engine: a segment wasn't taken ({:#010x})", hr.0));
     }
     fn OnUpdate(&self) {}
     fn OnUpdateEnd(&self) {}
@@ -234,9 +258,9 @@ impl Ts {
         fresh
     }
 
-    /// The sound's wanted, or no longer (`MUTED`): what's going in starts again, with it or without, at once.
+    /// The sound's wanted, or no longer (`Said::muted`): what's going in starts again, with it or without, at once.
     fn sounds(&mut self, engine: &IMFMediaEngine, said: &Said) -> R<()> {
-        let wanted = !MUTED.load(Ordering::Relaxed);
+        let wanted = !said.muted.load(Ordering::Relaxed);
         if !self.fed || wanted == self.sound {
             self.sound = wanted;
             return Ok(());
@@ -273,7 +297,7 @@ impl Ts {
             self.feed.end();
             self.next = Some(Arc::new(Feed::default()));
             self.kept.clear();
-            self.sound = !MUTED.load(Ordering::Relaxed);
+            self.sound = !said.muted.load(Ordering::Relaxed);
         } else {
             self.sounds(engine, said)?;
         }
@@ -306,16 +330,26 @@ impl Ts {
 }
 
 /// All a playing stream's threads share.
-struct Playing {
-    engine: Free<IMFMediaEngine>,
+pub(crate) struct Playing {
+    pub(crate) engine: Free<IMFMediaEngine>,
     source: Mutex<Free<Source>>,
     abr: Mutex<Abr>,
-    said: Arc<Said>,
-    stop: AtomicBool,
+    pub(crate) said: Arc<Said>,
+    pub(crate) stop: AtomicBool,
+    /// Each rendition's frames a second, lowest bandwidth first, as `abr` counts them.
+    rates: Vec<f32>,
     /// It's fragmented MP4, through MSE.
     mp4: bool,
     /// When a segment was first handed on: nothing to show is the engine's doing only after that.
-    first_segment: Mutex<Option<Instant>>,
+    pub(crate) first_segment: Mutex<Option<Instant>>,
+}
+
+impl Playing {
+    /// How many frames a second the rendition it's fetching has.
+    pub(crate) fn frames_a_second(&self) -> f32 {
+        let at = self.abr.lock().map_or(0, |a| a.at);
+        self.rates.get(at).copied().unwrap_or(30.0)
+    }
 }
 
 /// How it went: played until stdin closed, or couldn't (why), for Windows' MediaPlayer to play it instead.
@@ -337,7 +371,11 @@ pub(crate) fn play(url: &str, proxy: Option<&str>, cap: u32, floor: u32, frames:
         Ok(a) => a.unwrap_or_else(net::direct),
         Err(e) => return Ended::Couldnt(e),
     };
-    let (playing, variants) = match start(&agent, url, cap, floor, &frames) {
+    let device = match frames.lock() {
+        Ok(f) => f.device(),
+        Err(_) => return Ended::Couldnt("the frames' lock".into()),
+    };
+    let (playing, variants) = match start(&agent, url, cap, floor, &device, None) {
         Ok(p) => p,
         Err(e) => return Ended::Couldnt(e),
     };
@@ -368,7 +406,7 @@ pub(crate) fn play(url: &str, proxy: Option<&str>, cap: u32, floor: u32, frames:
         }
         if first.is_none() && began.elapsed() > FIRST_SEGMENT {
             stop(&playing);
-            say(&format!("failed no segment came in {} s", FIRST_SEGMENT.as_secs()));
+            playing.said.say(&format!("failed no segment came in {} s", FIRST_SEGMENT.as_secs()));
             return Ended::Played;
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -382,7 +420,8 @@ pub(crate) fn play(url: &str, proxy: Option<&str>, cap: u32, floor: u32, frames:
 }
 
 /// Everything up to the first segment: the renditions, which one's best, the engine on our device, and where segments go.
-fn start(agent: &net::Agent, url: &str, cap: u32, floor: u32, frames: &Arc<Mutex<Frames>>) -> R<(Arc<Playing>, Vec<Variant>)> {
+/// The engine decodes on `device`; `slot` is which of a wall's streams it is, if it's one.
+pub(crate) fn start(agent: &net::Agent, url: &str, cap: u32, floor: u32, device: &ID3D11Device, slot: Option<u32>) -> R<(Arc<Playing>, Vec<Variant>)> {
     let (master, _) = net::get(agent, url, MOST).map_err(|e| format!("its playlist: {e}"))?;
     let variants = hls::variants(&String::from_utf8_lossy(&master), url);
     if variants.is_empty() {
@@ -395,11 +434,11 @@ fn start(agent: &net::Agent, url: &str, cap: u32, floor: u32, frames: &Arc<Mutex
     let mp4 = media.segments.iter().any(|s| s.map.is_some());
 
     unsafe { MFStartup(MF_VERSION, MFSTARTUP_FULL) }.map_err(w)?;
-    let device: ID3D11Device = frames.lock().map_err(|_| "the frames' lock")?.device();
-    let said = Arc::new(Said::default());
-    let (engine, source) = unsafe { engine(&device, &said, mp4, &first.codecs) }?;
-    let playing = Arc::new(Playing { engine: Free(engine), source: Mutex::new(Free(source)), abr: Mutex::new(abr), said, stop: AtomicBool::new(false), mp4, first_segment: Mutex::new(None) });
-    say(&format!("note engine: Windows' media engine on our own device, {}", if mp4 { "fragmented MP4 through MSE" } else { "MPEG-TS through a stream of ours" }));
+    let said = Arc::new(Said::new(slot));
+    let (engine, source) = unsafe { engine(device, &said, mp4, &first.codecs) }?;
+    let rates = variants.iter().map(|v| v.frames_a_second).collect();
+    let playing = Arc::new(Playing { engine: Free(engine), source: Mutex::new(Free(source)), abr: Mutex::new(abr), said, stop: AtomicBool::new(false), rates, mp4, first_segment: Mutex::new(None) });
+    playing.said.say(&format!("note engine: Windows' media engine on our own device, {}", if mp4 { "fragmented MP4 through MSE" } else { "MPEG-TS through a stream of ours" }));
     Ok((playing, variants))
 }
 
@@ -451,7 +490,7 @@ unsafe fn engine(device: &ID3D11Device, said: &Arc<Said>, mp4: bool, codecs: &st
                 if !mse.IsTypeSupported(&BSTR::from(mime.as_str())).as_bool() {
                     return Err(format!("MSE won't take {mime}"));
                 }
-                let told: IMFSourceBufferNotify = BufferNotify.into();
+                let told: IMFSourceBufferNotify = BufferNotify(said.clone()).into();
                 let buffer = mse.AddSourceBuffer(&BSTR::from(mime.as_str()), &told).map_err(w)?;
                 // Each segment after the one before, whatever its times say: an ad's are its own.
                 buffer.cast::<IMFSourceBufferAppendMode>().map_err(w)?.SetAppendMode(MF_MSE_APPEND_MODE_SEQUENCE).map_err(w)?;
@@ -503,7 +542,7 @@ fn sound(engine: &IMFMediaEngine, on: bool) -> R<()> {
 }
 
 /// Stops it: the threads let go, the engine shut down.
-fn stop(playing: &Arc<Playing>) {
+pub(crate) fn stop(playing: &Arc<Playing>) {
     playing.stop.store(true, Ordering::Release);
     if let Ok(source) = playing.source.lock()
         && let Source::Bytes(ts) = &source.0
@@ -535,7 +574,7 @@ struct Queued {
 /// Fetches the segments the playlist follower (`follow`) queues, one after another, and hands each on, until it's stopped
 /// or the stream ends. A playlist and its segments are fetched side by side: through a proxy, a round trip can be most of a
 /// second, and a segment shouldn't wait for the playlist's.
-fn fetch(playing: &Arc<Playing>, agent: &net::Agent, variants: &[Variant]) {
+pub(crate) fn fetch(playing: &Arc<Playing>, agent: &net::Agent, variants: &[Variant]) {
     let queue = Arc::new(Queue::default());
     let following = {
         let (playing, agent, variants, queue) = (playing.clone(), agent.clone(), variants.to_vec(), queue.clone());
@@ -567,21 +606,21 @@ fn fetch(playing: &Arc<Playing>, agent: &net::Agent, variants: &[Variant]) {
             }
         };
         let Some((at, segment)) = next else {
-            say("ended");
+            playing.said.say("ended");
             return;
         };
         // Once more if it doesn't come: a connection that went away, as they do through a proxy.
         let fetched = net::get(agent, &segment.url, MOST).or_else(|_| net::get(agent, &segment.url, MOST));
         let Ok((data, took)) = fetched else {
-            say(&format!("note engine: a segment couldn't be had: {}", fetched.err().unwrap_or_default()));
+            playing.said.say(&format!("note engine: a segment couldn't be had: {}", fetched.err().unwrap_or_default()));
             continue;
         };
         if segment.ad != in_ad {
             in_ad = segment.ad;
-            say(if in_ad { "note engine: an ad break Twitch put in the stream starts" } else { "note engine: the ad break's over" });
+            playing.said.say(if in_ad { "note engine: an ad break Twitch put in the stream starts" } else { "note engine: the ad break's over" });
         }
         if let Err(e) = hand_on(playing, agent, &segment, &data, &mut inits) {
-            say(&format!("note engine: {e}"));
+            playing.said.say(&format!("note engine: {e}"));
         }
         if let Ok(mut first) = playing.first_segment.lock() {
             first.get_or_insert_with(Instant::now);
@@ -612,7 +651,7 @@ fn follow(playing: &Playing, agent: &net::Agent, variants: &[Variant], queue: &Q
         let at = playing.abr.lock().map_or(0, |a| a.at);
         let variant = &variants[at];
         if said_rate != variant.bandwidth {
-            say(&format!("rate {}", variant.bandwidth));
+            playing.said.say(&format!("rate {}", variant.bandwidth));
             said_rate = variant.bandwidth;
         }
         let media = net::get(agent, &variant.url, MOST).ok().and_then(|(b, took)| {
@@ -737,73 +776,113 @@ fn keep_up(playing: &Playing) {
                 ts.feed.end();
                 let fresh = ts.again();
                 if ts.play(engine, &playing.said, fresh).is_ok() {
-                    say("note engine: fallen behind: back to the live edge");
+                    playing.said.say("note engine: fallen behind: back to the live edge");
                 }
             }
         }
     }
 }
 
+/// What looking after a stream between its frames goes by.
+pub(crate) struct Upkeep {
+    /// When its last new frame came.
+    pub(crate) last_frame: Instant,
+    started_again: Option<Instant>,
+    told_to_fail: Instant,
+}
+
+impl Upkeep {
+    pub(crate) fn new() -> Upkeep {
+        Upkeep { last_frame: Instant::now(), started_again: None, told_to_fail: Instant::now() }
+    }
+}
+
+/// Whether the engine has a new frame. The HRESULT itself: S_OK a new frame, S_FALSE none (the wrapper says Ok to both).
+/// Asked even while the picture isn't wanted, less often: a frame nobody asks for is one the engine never moves on from, and
+/// behind it the stream piles up in its source's memory (seen: 19 MB a minute).
+pub(crate) fn tick(playing: &Playing, upkeep: &mut Upkeep) -> bool {
+    let engine = &playing.engine.0;
+    let mut pts = 0i64;
+    let new = unsafe { (Interface::vtable(engine).OnVideoStreamTick)(Interface::as_raw(engine), &mut pts) }.0 == 0;
+    if new {
+        upkeep.last_frame = Instant::now();
+    }
+    new
+}
+
+/// Looks after a stream that's playing, between its frames: a stream that follows a break goes on once the one before has
+/// played out, an MP4 stream's sound is left out again after a new source, and a new size is said. And the engine giving up
+/// partway through (before its first frame, whoever started it is still looking): an MPEG-TS stream starts again from its
+/// last segments, once; if that doesn't do, or it's MSE, why it's over for the engine, for Windows' MediaPlayer to go on
+/// with it.
+pub(crate) fn look_after(playing: &Playing, upkeep: &mut Upkeep) -> R<()> {
+    let engine = &playing.engine.0;
+    let shown = playing.said.shown.load(Ordering::Acquire);
+    if FAILS.load(Ordering::Relaxed) == 3 && (!shown || upkeep.told_to_fail.elapsed() > Duration::from_secs(15)) {
+        if shown {
+            playing.said.fail("told to (player stops)".into());
+        }
+        upkeep.told_to_fail = Instant::now();
+    }
+    if shown && let Some(why) = playing.said.take_failed() {
+        let again = upkeep.started_again.is_none_or(|at| at.elapsed() > AGAIN_AFTER)
+            && playing.source.lock().is_ok_and(|mut source| match &mut source.0 {
+                Source::Bytes(ts) => ts.start_again(engine, &playing.said).is_ok(),
+                Source::Mse { .. } => false,
+            });
+        if !again {
+            return Err(why);
+        }
+        playing.said.say(&format!("note engine: {why}: its stream starts again"));
+        (upkeep.started_again, upkeep.last_frame) = (Some(Instant::now()), Instant::now());
+    }
+    // What it was reading has played out: on to what's come since, if it's a stream of its own.
+    if (playing.said.ended.swap(false, Ordering::AcqRel) || upkeep.last_frame.elapsed() > PLAYED_OUT)
+        && let Ok(mut source) = playing.source.lock()
+        && let Source::Bytes(ts) = &mut source.0
+        && ts.played_out(upkeep.last_frame.elapsed())
+    {
+        upkeep.last_frame = Instant::now();
+        if let Err(e) = ts.on(engine, &playing.said) {
+            playing.said.say(&format!("note engine: {e}"));
+        }
+    }
+    // A source it's just been given (the first, or a new one after a break in the stream) plays all its tracks.
+    if playing.mp4
+        && shown
+        && playing.said.loaded.swap(false, Ordering::AcqRel)
+        && playing.said.muted.load(Ordering::Relaxed)
+        && let Err(e) = sound(engine, false)
+    {
+        playing.said.say(&format!("note engine: its sound couldn't be left out: {e}"));
+    }
+    if playing.said.resized.swap(false, Ordering::AcqRel) {
+        let (mut width, mut height) = (0u32, 0u32);
+        if unsafe { engine.GetNativeVideoSize(Some(&mut width), Some(&mut height)) }.is_ok() && width > 0 {
+            playing.said.say(&format!("playing {width} {height}"));
+        }
+    }
+    Ok(())
+}
+
+/// The engine's frame onto `to`, filling `width` by `height` from (`left`, `top`).
+pub(crate) fn transfer(playing: &Playing, to: &ID3D11Texture2D, left: u32, top: u32, width: u32, height: u32) -> R<()> {
+    let onto = RECT { left: left as i32, top: top as i32, right: (left + width) as i32, bottom: (top + height) as i32 };
+    unsafe { playing.engine.0.TransferVideoFrame(to, None, &onto, None) }.map_err(w)
+}
+
 /// Takes each new frame onto the target, as often as frames can come, until it's stopped; and says when the picture's size
 /// changes.
 fn draw(playing: &Playing, frames: &Mutex<Frames>) {
-    let engine = &playing.engine.0;
-    let (mut complained, mut last_frame) = (false, Instant::now());
-    let (mut started_again, mut told_to_fail) = (None::<Instant>, Instant::now());
+    let (mut complained, mut upkeep) = (false, Upkeep::new());
     while !playing.stop.load(Ordering::Acquire) {
-        let shown = playing.said.shown.load(Ordering::Acquire);
-        if FAILS.load(Ordering::Relaxed) == 3 && (!shown || told_to_fail.elapsed() > Duration::from_secs(15)) {
-            if shown {
-                playing.said.fail("told to (player stops)".into());
-            }
-            told_to_fail = Instant::now();
+        if let Err(why) = look_after(playing, &mut upkeep) {
+            // The daemon starts a player that has Windows' MediaPlayer play it: what this one's been told (the volume, the
+            // limits) is the daemon's to say again.
+            playing.said.say(&format!("fallback stopped {why}"));
+            std::process::exit(0);
         }
-        // The engine's given up partway through (before its first frame, `play` is still looking). An MPEG-TS stream starts
-        // again from its last segments, once; if that doesn't do, or it's MSE, the daemon's told, and starts a player that
-        // has Windows' MediaPlayer play it: what it's been told (the volume, the limits) is the daemon's to say again.
-        if shown && let Some(why) = playing.said.take_failed() {
-            let again = started_again.is_none_or(|at| at.elapsed() > AGAIN_AFTER)
-                && playing.source.lock().is_ok_and(|mut source| match &mut source.0 {
-                    Source::Bytes(ts) => ts.start_again(engine, &playing.said).is_ok(),
-                    Source::Mse { .. } => false,
-                });
-            if !again {
-                say(&format!("fallback stopped {why}"));
-                std::process::exit(0);
-            }
-            say(&format!("note engine: {why}: its stream starts again"));
-            (started_again, last_frame) = (Some(Instant::now()), Instant::now());
-        }
-        let fps = FPS.load(Ordering::Relaxed);
-        let look = Duration::from_secs_f32(1.0 / (2.0 * if fps == 0 { 60.0 } else { fps.min(60) as f32 }));
-        // The HRESULT itself: S_OK a new frame, S_FALSE none (the wrapper says Ok to both). Asked even while the picture
-        // isn't wanted, less often: a frame nobody asks for is one the engine never moves on from, and behind it the
-        // stream piles up in its source's memory (seen: 19 MB a minute).
-        let mut pts = 0i64;
-        let new = unsafe { (Interface::vtable(engine).OnVideoStreamTick)(Interface::as_raw(engine), &mut pts) }.0 == 0;
-        if new {
-            last_frame = Instant::now();
-        }
-        // What it was reading has played out: on to what's come since, if it's a stream of its own.
-        if (playing.said.ended.swap(false, Ordering::AcqRel) || last_frame.elapsed() > PLAYED_OUT)
-            && let Ok(mut source) = playing.source.lock()
-            && let Source::Bytes(ts) = &mut source.0
-            && ts.played_out(last_frame.elapsed())
-        {
-            last_frame = Instant::now();
-            if let Err(e) = ts.on(engine, &playing.said) {
-                say(&format!("note engine: {e}"));
-            }
-        }
-        // A source it's just been given (the first, or a new one after a break in the stream) plays all its tracks.
-        if playing.mp4
-            && playing.said.shown.load(Ordering::Acquire)
-            && playing.said.loaded.swap(false, Ordering::AcqRel)
-            && MUTED.load(Ordering::Relaxed)
-            && let Err(e) = sound(engine, false)
-        {
-            say(&format!("note engine: its sound couldn't be left out: {e}"));
-        }
+        let new = tick(playing, &mut upkeep);
         if !VIDEO.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(50));
             continue;
@@ -811,60 +890,76 @@ fn draw(playing: &Playing, frames: &Mutex<Frames>) {
         if new && let Ok(mut f) = frames.lock() {
             let drawn = f.take(|t| {
                 let (width, height) = t.fine();
-                unsafe { engine.TransferVideoFrame(&t.drawn, None, &RECT { left: 0, top: 0, right: width as i32, bottom: height as i32 }, None) }.map_err(w)
+                transfer(playing, &t.drawn, 0, 0, width, height)
             });
             if let Err(e) = drawn
                 && !complained
             {
-                say(&format!("note frame: {e}"));
+                playing.said.say(&format!("note frame: {e}"));
                 complained = true;
             }
         }
-        if playing.said.resized.swap(false, Ordering::AcqRel) {
-            let (mut width, mut height) = (0u32, 0u32);
-            if unsafe { engine.GetNativeVideoSize(Some(&mut width), Some(&mut height)) }.is_ok() && width > 0 {
-                say(&format!("playing {width} {height}"));
+        let fps = FPS.load(Ordering::Relaxed);
+        std::thread::sleep(Duration::from_secs_f32(1.0 / (2.0 * if fps == 0 { 60.0 } else { fps.min(60) as f32 })));
+    }
+}
+
+/// What a stream's told about itself, `word` with its `value`: its limits (`cap` and `floor`, as they stand, kept by whoever
+/// listens), whether it's muted, how loud. False if `word` is none of those.
+pub(crate) fn told(playing: &Playing, word: &str, value: u32, cap: &mut u32, floor: &mut u32) -> R<bool> {
+    let engine = &playing.engine.0;
+    match word {
+        "cap" | "floor" => {
+            if word == "cap" {
+                *cap = value;
+            } else {
+                *floor = value;
+            }
+            // The fetching takes it up at its next segment.
+            let (cap, floor) = (*cap, *floor);
+            let _ = playing.abr.lock().map(|mut a| a.limits(cap, floor, Instant::now()));
+        }
+        "mute" => {
+            playing.said.muted.store(value != 0, Ordering::Relaxed);
+            unsafe { engine.SetMuted(value != 0) }.map_err(w)?;
+            match playing.source.lock().as_deref_mut() {
+                Ok(Free(Source::Bytes(ts))) => ts.sounds(engine, &playing.said)?,
+                // Before its first frame the engine doesn't know the stream's tracks yet: `look_after` leaves a muted
+                // one's sound out once it does.
+                _ if playing.said.shown.load(Ordering::Acquire) => sound(engine, value == 0)?,
+                _ => {}
             }
         }
-        std::thread::sleep(look);
+        "volume" => unsafe { engine.SetVolume(f64::from(value.min(100)) / 100.0) }.map_err(w)?,
+        _ => return Ok(false),
     }
+    Ok(true)
+}
+
+/// Whether the picture's wanted at all (`video`), for whoever draws.
+pub(crate) fn picture_wanted() -> bool {
+    VIDEO.load(Ordering::Relaxed)
+}
+
+/// What every stream's told at once, `word` with its `value`: whether the picture's wanted, and at most how many frames a
+/// second. False if `word` is neither.
+pub(crate) fn told_all(word: &str, value: u32) -> bool {
+    match word {
+        "video" => VIDEO.store(value != 0, Ordering::Relaxed),
+        "fps" => FPS.store(value, Ordering::Relaxed),
+        _ => return false,
+    }
+    true
 }
 
 /// What comes in on stdin, until it closes.
 fn listen(playing: &Playing, mut cap: u32, mut floor: u32) {
-    let engine = &playing.engine.0;
     let mut told_no_controls = false;
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { break };
         let (word, words) = line.split_once(' ').unwrap_or((line.as_str(), ""));
         let value: u32 = words.trim().parse().unwrap_or(0);
         let done: R<()> = match word {
-            "cap" | "floor" => {
-                if word == "cap" {
-                    cap = value;
-                } else {
-                    floor = value;
-                }
-                // The fetching takes it up at its next segment.
-                let _ = playing.abr.lock().map(|mut a| a.limits(cap, floor, Instant::now()));
-                Ok(())
-            }
-            "mute" => {
-                MUTED.store(value != 0, Ordering::Relaxed);
-                unsafe { engine.SetMuted(value != 0) }.map_err(w).and_then(|()| match playing.source.lock().as_deref_mut() {
-                    Ok(Free(Source::Bytes(ts))) => ts.sounds(engine, &playing.said),
-                    _ => sound(engine, value == 0),
-                })
-            }
-            "volume" => unsafe { engine.SetVolume(f64::from(value.min(100)) / 100.0) }.map_err(w),
-            "video" => {
-                VIDEO.store(value != 0, Ordering::Relaxed);
-                Ok(())
-            }
-            "fps" => {
-                FPS.store(value, Ordering::Relaxed);
-                Ok(())
-            }
             "direct" => {
                 DIRECT.store(value != 0, Ordering::Relaxed);
                 Ok(())
@@ -874,10 +969,11 @@ fn listen(playing: &Playing, mut cap: u32, mut floor: u32) {
                 told_no_controls = true;
                 Err("Windows' media controls come only with Windows' MediaPlayer".into())
             }
-            _ => Ok(()),
+            _ if told_all(word, value) => Ok(()),
+            _ => told(playing, word, value, &mut cap, &mut floor).map(|_| ()),
         };
         if let Err(e) = done {
-            say(&format!("note {word}: {e}"));
+            playing.said.say(&format!("note {word}: {e}"));
         }
     }
 }

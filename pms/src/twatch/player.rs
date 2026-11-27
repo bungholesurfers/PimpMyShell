@@ -184,8 +184,8 @@ pub enum Said {
     /// for the log.
     Fallback(Fallback, String),
     /// A DirectComposition surface it presents each frame to, straight from the GPU: its handle, in the player (0: none any
-    /// more), for Explorer to show.
-    Surface(u64),
+    /// more), for Explorer to show; and the part of it that's this stream's, where it's the wall's, with every stream on it.
+    Surface(u64, Option<pms_screen::Part>),
 }
 
 /// How Windows' Media Engine failed a stream that Windows' MediaPlayer plays instead.
@@ -218,28 +218,174 @@ fn read(line: &str) -> Option<Said> {
             };
             Said::Fallback(how, why.to_string())
         }
-        "surface" => Said::Surface(rest.trim().parse().ok()?),
+        "surface" => {
+            let mut numbers = rest.split_whitespace().map(|n| n.parse::<u64>().ok());
+            let handle = numbers.next()??;
+            let part: Vec<u32> = numbers.map(|n| n.and_then(|n| u32::try_from(n).ok())).collect::<Option<_>>()?;
+            match part.as_slice() {
+                [] => Said::Surface(handle, None),
+                [left, top, width, height, across, down] => {
+                    let part = pms_screen::Part { left: *left, top: *top, width: *width, height: *height, across: *across, down: *down };
+                    Said::Surface(handle, Some(part).filter(pms_screen::Part::is_one))
+                }
+                _ => return None,
+            }
+        }
         _ => return None,
     })
 }
 
-/// A running player, drawing on a screen of its own.
+/// A line of the wall's: which slot's stream said it, and what.
+fn read_walled(line: &str) -> Option<(usize, Said)> {
+    let (slot, rest) = line.split_once(' ')?;
+    Some((slot.parse().ok().filter(|s| *s < SLOTS)?, read(rest)?))
+}
+
+/// A stream that's playing, drawing on a screen of its own: one of the streams the one player process for every set plays
+/// (pms-twatch's wall, which has why there's one for them all), or, where that can't be or Windows' MediaPlayer has to play
+/// it, a player process of its own.
 pub struct Player {
-    child: pms_spawn::Child,
-    stdin: File,
+    kind: Kind,
     pub screen: Option<Screen>,
 }
 
+enum Kind {
+    /// A process of its own, and what it's told on.
+    Own(pms_spawn::Child, File),
+    /// The wall's: which of its slots, and which wall it was (they're numbered: one that's ended takes its streams with it).
+    Walled(usize, u64),
+}
+
+/// The one player process for every set's stream.
+struct Wall {
+    number: u64,
+    child: pms_spawn::Child,
+    stdin: File,
+    /// Whose each slot's stream is: the set, its stream's number, and where what it says goes.
+    slots: Vec<Option<(usize, u64, Sender<Event>)>>,
+    /// How it was started: sandboxed, and through the relay. A stream that needs it otherwise needs another.
+    sandboxed: bool,
+    relayed: bool,
+    /// Since when it's had nothing to play.
+    idle: Option<Instant>,
+}
+
+/// How many streams the wall has room for (pms-twatch's SLOTS).
+const SLOTS: usize = 10;
+/// How long the wall stays with nothing to play: a set that's between two streams finds it still there.
+const WALL_IDLES: Duration = Duration::from_secs(30);
+
+static WALL: std::sync::Mutex<Option<Wall>> = std::sync::Mutex::new(None);
+static WALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// `PMS_TWATCH_PLAYER`, for trying things out: `apart` (each stream in a process of its own, as before there was the wall),
+/// `mediaplayer` (Windows' MediaPlayer plays it, as before there was the engine), or `no-engine`, `no-picture` and `stops`
+/// (the engine fails that way, and MediaPlayer takes over, as it would for real).
+fn tryout() -> Option<String> {
+    std::env::var("PMS_TWATCH_PLAYER").ok().filter(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+}
+
+/// Ends the wall, if there's one: its streams are over (each set hears so, and starts again as it sees fit). For when the
+/// way the video goes changes, or the sandbox, and when the sets are done.
+pub fn end_wall() {
+    if let Ok(mut wall) = WALL.lock() {
+        end(&mut wall);
+    }
+}
+
+fn end(wall: &mut Option<Wall>) {
+    let Some(mut w) = wall.take() else { return };
+    w.child.kill();
+    for (set, id, events) in w.slots.drain(..).flatten() {
+        let _ = events.send(Event::Player { set, id, said: Said::Ended });
+    }
+    if w.child.wait_timeout(Duration::from_secs(2)).is_none() {
+        crate::log(format!("twatch: the players' process {} hasn't ended 2 s after it was killed; not waiting for it", w.child.id()));
+    }
+}
+
+/// Once a second or so: a wall that's had nothing to play for a while goes.
+pub fn tidy(now: Instant) {
+    if let Ok(mut wall) = WALL.lock()
+        && wall.as_ref().is_some_and(|w| w.idle.is_some_and(|since| now.duration_since(since) > WALL_IDLES))
+    {
+        end(&mut wall);
+    }
+}
+
+/// A handle of ours, in `child` too: its number there.
+fn hand_to(child: &pms_spawn::Child, handle: usize) -> Result<usize, String> {
+    use windows::Win32::Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE};
+    use windows::Win32::System::Threading::GetCurrentProcess;
+    let mut theirs = HANDLE::default();
+    unsafe { DuplicateHandle(GetCurrentProcess(), HANDLE(handle as *mut _), HANDLE(child.handle() as *mut _), &mut theirs, 0, false, DUPLICATE_SAME_ACCESS) }.map_err(|e| format!("handing the players a screen: {e}"))?;
+    Ok(theirs.0 as usize)
+}
+
 impl Player {
-    /// Starts one, on the screen called `name`, within `pace`. What it says goes to `events`, tagged with `set` and `id`.
+    /// Starts `url` playing, within `pace`, on a screen of its own. What it says goes to `events`, tagged with `set` and `id`.
     ///
-    /// It's a helper (pms-spawn): in a job that ends with the daemon, as its only process, with no console. Its screen has no
-    /// name, and is handed to it. The stream's address, which carries Twitch's token for it, and the proxy, which can carry a
-    /// password, go down its stdin before anything else, never on its command line or in its environment, where any program
+    /// The player's a helper (pms-spawn): in a job that ends with the daemon, as its only process, with no console. The
+    /// screen has no name, and is handed to it. The stream's address, which carries Twitch's token for it, and the proxy,
+    /// which can carry a password, go down its stdin, never on its command line or in its environment, where any program
     /// could read them. Through the proxy, it goes as `session` (net::route_as): the somebody the stream was found as.
     ///
-    /// `own_player`: Windows' MediaPlayer plays it, the engine having failed on this channel partway through.
+    /// `own_player`: Windows' MediaPlayer plays it, in a process of its own, the engine having failed on this channel.
     pub fn start(url: &str, session: Option<&crate::net::Session>, pace: &Pace, own_player: bool, set: usize, id: u64, events: Sender<Event>) -> Result<Player, String> {
+        let how = tryout();
+        if own_player || matches!(how.as_deref(), Some("apart" | "mediaplayer")) {
+            return Player::start_own(url, session, pace, own_player, set, id, events);
+        }
+        match Player::start_walled(url, session, pace, set, id, events.clone()) {
+            Ok(player) => Ok(player),
+            Err(e) => {
+                crate::log(format!("twatch: the one player for every set couldn't take another stream ({e}): this one gets a player of its own"));
+                Player::start_own(url, session, pace, false, set, id, events)
+            }
+        }
+    }
+
+    /// As one of the wall's streams: the wall's started if it isn't there, or isn't as this stream needs it.
+    fn start_walled(url: &str, session: Option<&crate::net::Session>, pace: &Pace, set: usize, id: u64, events: Sender<Event>) -> Result<Player, String> {
+        let sandbox = crate::sandbox::for_online(crate::sandbox::Helper::Twatch, crate::net::Use::Video, session, &[])?;
+        let (sandboxed, relayed) = (sandbox.is_some(), sandbox.as_ref().and_then(|(_, relayed)| relayed.clone()));
+        let mut wall = WALL.lock().map_err(|_| "the players' lock")?;
+        // One that's ended by itself, or was started another way (the sandbox switched, the proxy come or gone), is done with.
+        if wall.as_mut().is_some_and(|w| w.child.try_wait().is_some() || (w.sandboxed, w.relayed) != (sandboxed, relayed.is_some())) {
+            end(&mut wall);
+        }
+        if wall.is_none() {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name("pms-twatch.exe");
+            let command = pms_spawn::Command::new(exe).arg("--wall").stdin(pms_spawn::Stdio::Piped).stdout(pms_spawn::Stdio::Piped).power(crate::efficiency::flags(crate::efficiency::Part::Twatch));
+            let mut child = match sandbox {
+                Some((container, _)) => command.container(container),
+                None => command,
+            }
+            .spawn()?;
+            let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else { return Err("pms-twatch: no pipes".into()) };
+            if let Some(how) = tryout() {
+                let _ = writeln!(stdin, "player {how}");
+            }
+            let number = WALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            std::thread::spawn(move || hear(number, stdout));
+            crate::log(format!("Twatch TV: one player (pid {}) for every set's stream", child.id()));
+            *wall = Some(Wall { number, child, stdin, slots: (0..SLOTS).map(|_| None).collect(), sandboxed, relayed: relayed.is_some(), idle: None });
+        }
+        let w = wall.as_mut().ok_or("no player")?;
+        let slot = w.slots.iter().position(Option::is_none).ok_or("it has no room")?;
+        let screen = Screen::unnamed()?;
+        let (mapping, frame) = screen.handles();
+        let (mapping, frame) = (hand_to(&w.child, mapping)?, hand_to(&w.child, frame)?);
+        // Through the proxy, if that's where the video goes; sandboxed, by way of the relay in its container.
+        let proxy = relayed.or_else(|| crate::net::route_as(crate::net::Use::Video, session)).map_or(String::new(), |p| format!("{slot} proxy {p}\n"));
+        w.stdin.write_all(format!("{proxy}{slot} play {mapping} {frame} {} {} {url}\n", pace.limit(), pace.floor()).as_bytes()).and_then(|()| w.stdin.flush()).map_err(|e| format!("pms-twatch: {e}"))?;
+        w.slots[slot] = Some((set, id, events));
+        w.idle = None;
+        Ok(Player { kind: Kind::Walled(slot, w.number), screen: Some(screen) })
+    }
+
+    /// In a process of its own, as every stream was before the wall: for Windows' MediaPlayer, and for trying things.
+    fn start_own(url: &str, session: Option<&crate::net::Session>, pace: &Pace, own_player: bool, set: usize, id: u64, events: Sender<Event>) -> Result<Player, String> {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name("pms-twatch.exe");
         let screen = Screen::unnamed()?;
         let (mapping, frame) = screen.handles();
@@ -262,10 +408,7 @@ impl Player {
         let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else { return Err("pms-twatch: no pipes".into()) };
         // Through the proxy, if that's where the video goes: then it fetches everything itself, not Windows.
         let proxy = relayed.or_else(|| crate::net::route_as(crate::net::Use::Video, session)).map_or(String::new(), |p| format!("proxy {p}\n"));
-        // For trying things out: `mediaplayer` (Windows' MediaPlayer plays it, as before there was the engine), or `no-engine`
-        // and `no-picture` (the engine fails that way, and MediaPlayer takes over, as it would for real).
-        let how = std::env::var("PMS_TWATCH_PLAYER").ok().filter(|p| p.chars().all(|c| c.is_ascii_alphabetic() || c == '-')).map_or(String::new(), |p| format!("player {p}\n"));
-        let how = if own_player { "player mediaplayer\n".to_string() } else { how };
+        let how = if own_player { "player mediaplayer\n".to_string() } else { tryout().filter(|how| how != "apart").map_or(String::new(), |how| format!("player {how}\n")) };
         stdin.write_all(format!("{proxy}{how}play {url}\n").as_bytes()).map_err(|e| format!("pms-twatch: {e}"))?;
         std::thread::spawn(move || {
             for line in std::io::BufReader::new(stdout).lines().map_while(Result::ok) {
@@ -275,12 +418,30 @@ impl Player {
             }
             let _ = events.send(Event::Player { set, id, said: Said::Ended });
         });
-        Ok(Player { child, stdin, screen: Some(screen) })
+        Ok(Player { kind: Kind::Own(child, stdin), screen: Some(screen) })
     }
 
     pub fn tell(&mut self, line: &str) {
-        let _ = writeln!(self.stdin, "{line}");
-        let _ = self.stdin.flush();
+        match &mut self.kind {
+            Kind::Own(_, stdin) => {
+                let _ = writeln!(stdin, "{line}");
+                let _ = stdin.flush();
+            }
+            Kind::Walled(slot, number) => {
+                if let Ok(mut wall) = WALL.lock()
+                    && let Some(w) = wall.as_mut().filter(|w| w.number == *number)
+                {
+                    let _ = writeln!(w.stdin, "{slot} {line}");
+                    let _ = w.stdin.flush();
+                }
+            }
+        }
+    }
+
+    /// Whether it's one of the wall's streams: one the engine can't play is over then, and Windows' MediaPlayer needs a
+    /// player of its own to play it in.
+    pub fn walled(&self) -> bool {
+        matches!(self.kind, Kind::Walled(..))
     }
 
     /// Its screen.
@@ -288,24 +449,75 @@ impl Player {
         self.screen.as_ref()
     }
 
-    /// In efficiency mode or out of it from now on (pms_spawn's `power`): whether Windows took it.
+    /// In efficiency mode or out of it from now on (pms_spawn's `power`): whether Windows took it. The wall's one process
+    /// for every stream: they're all told the same.
     pub fn power(&self, flags: u32) -> bool {
-        self.child.set_power(flags)
+        match &self.kind {
+            Kind::Own(child, _) => child.set_power(flags),
+            Kind::Walled(_, number) => WALL.lock().is_ok_and(|wall| wall.as_ref().filter(|w| w.number == *number).is_some_and(|w| w.child.set_power(flags))),
+        }
     }
 
-    /// Its process.
+    /// Its process: 0 if that's a wall that's gone.
     pub fn pid(&self) -> u32 {
-        self.child.id()
+        match &self.kind {
+            Kind::Own(child, _) => child.id(),
+            Kind::Walled(_, number) => WALL.lock().ok().and_then(|wall| wall.as_ref().filter(|w| w.number == *number).map(|w| w.child.id())).unwrap_or(0),
+        }
+    }
+}
+
+/// What wall `number` says, until it ends: each stream's lines to whoever has its slot; then, if it ended by itself, the end
+/// of every stream it had.
+fn hear(number: u64, stdout: File) {
+    for line in std::io::BufReader::new(stdout).lines().map_while(Result::ok) {
+        match read_walled(&line) {
+            Some((slot, said)) => {
+                let whose = WALL.lock().ok().and_then(|wall| wall.as_ref().filter(|w| w.number == number).and_then(|w| w.slots.get(slot).cloned().flatten()));
+                if let Some((set, id, events)) = whose {
+                    let _ = events.send(Event::Player { set, id, said });
+                }
+            }
+            // What's about them all.
+            None => {
+                if let Some(note) = line.strip_prefix("note ") {
+                    crate::log(format!("Twatch TV: the players: {note}"));
+                }
+            }
+        }
+    }
+    if let Ok(mut wall) = WALL.lock()
+        && wall.as_ref().is_some_and(|w| w.number == number)
+    {
+        crate::log("Twatch TV: the one player for every set ended by itself: its streams start again");
+        end(&mut wall);
     }
 }
 
 impl Drop for Player {
     fn drop(&mut self) {
-        self.child.kill();
-        // A player stuck in a driver doesn't end when it's killed, and waiting for it here would hold up its Twatch group's
-        // thread, and through Group::stop the daemon's loop. It's been killed, and it's in its job: it goes when it can.
-        if self.child.wait_timeout(std::time::Duration::from_secs(2)).is_none() {
-            crate::log(format!("twatch: player {} hasn't ended 2 s after it was killed; not waiting for it", self.child.id()));
+        match &mut self.kind {
+            Kind::Own(child, _) => {
+                child.kill();
+                // A player stuck in a driver doesn't end when it's killed, and waiting for it here would hold up its Twatch
+                // group's thread, and through Group::stop the daemon's loop. It's been killed, and it's in its job: it goes
+                // when it can.
+                if child.wait_timeout(std::time::Duration::from_secs(2)).is_none() {
+                    crate::log(format!("twatch: player {} hasn't ended 2 s after it was killed; not waiting for it", child.id()));
+                }
+            }
+            Kind::Walled(slot, number) => {
+                if let Ok(mut wall) = WALL.lock()
+                    && let Some(w) = wall.as_mut().filter(|w| w.number == *number)
+                {
+                    let _ = writeln!(w.stdin, "{slot} stop");
+                    let _ = w.stdin.flush();
+                    w.slots[*slot] = None;
+                    if w.slots.iter().all(Option::is_none) {
+                        w.idle = Some(Instant::now());
+                    }
+                }
+            }
         }
     }
 }
@@ -469,7 +681,15 @@ mod tests {
         assert_eq!(read("playing 1280 720"), Some(Said::Playing));
         assert_eq!(read("rate 3400000"), Some(Said::Rate(3_400_000)));
         assert_eq!(read("failed it broke badly"), Some(Said::Failed("it broke badly".into())));
-        assert_eq!(read("surface 1192"), Some(Said::Surface(1192)));
+        assert_eq!(read("surface 1192"), Some(Said::Surface(1192, None)));
+        let part = pms_screen::Part { left: 87, top: 0, width: 85, height: 48, across: 435, down: 100 };
+        assert_eq!(read("surface 2532 87 0 85 48 435 100"), Some(Said::Surface(2532, Some(part))));
+        assert_eq!(read("surface 2532 87 0 85"), None, "half a part is no surface");
+        // The wall's lines say whose they are first.
+        assert_eq!(read_walled("3 rate 1327200"), Some((3, Said::Rate(1_327_200))));
+        assert_eq!(read_walled("1 surface 2532 87 0 85 48 435 100"), Some((1, Said::Surface(2532, Some(part)))));
+        assert_eq!(read_walled("note frames: not straight to the taskbar"), None, "one that's about them all");
+        assert_eq!(read_walled("10 playing 852 480"), None, "there's no such slot");
         assert_eq!(read("fallback picture no picture 20 s after its first segment"), Some(Said::Fallback(Fallback::Picture, "no picture 20 s after its first segment".into())));
         assert_eq!(read("fallback start MSE didn't open"), Some(Said::Fallback(Fallback::Start, "MSE didn't open".into())));
         assert_eq!(read("fallback stopped error 3"), Some(Said::Fallback(Fallback::Stopped, "error 3".into())));

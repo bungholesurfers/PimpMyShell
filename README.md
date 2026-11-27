@@ -202,8 +202,9 @@ by itself. Asked to, from that notification, from Settings or with `pms restart-
 or Explorer dialog open in the taskbar's process. It asks Explorer to leave, the way Exit Explorer does, and your taskbar is back
 in a few seconds.
 
-The player is `pms-twatch.exe`, its own process. It fetches the stream's playlists and video itself and has Windows' Media
-Engine decode them on its own graphics device. The video never touches a window: frames are scaled down on the GPU and
+The player is `pms-twatch.exe`, one process for all your sets. It fetches each stream's playlists and video itself and has
+Windows' Media Engine decode them on its own graphics device, and puts every set's picture up at the same moment, which is
+far less work for Windows than each at its own. A stream the Media Engine can't play gets a player of its own. The video never touches a window: frames are scaled down on the GPU and
 shown by Explorer straight from there, or handed over in shared memory, like the console's.
 
 The console is `pms-pimpbox.exe`, its own process, so a crash can't touch your taskbar. What plays Doom's games on it is POOM:
