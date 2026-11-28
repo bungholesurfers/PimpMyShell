@@ -608,9 +608,12 @@ pub(crate) enum Clip {
 /// Explorer for good, Close() or not (2026-11-16, ~12 KB each card with an icon).
 pub(crate) fn picture(path: &str, width: f64, height: f64, clip: Clip, px: f64) -> R<Border> {
     // A file that isn't there leaves its column out (the picture itself comes later).
-    let meta = std::fs::metadata(path).map_err(|e| format!("{path}: {e}"))?;
+    // What went wrong goes to the log: without the file's name where that's somebody's (a Twatch favorite's picture is named
+    // after them, and the logs leave the favorites out).
+    let said = if std::path::Path::new(path).parent().is_some_and(|folder| folder == crate::faces_dir()) { "a favorite's picture" } else { path };
+    let meta = std::fs::metadata(path).map_err(|e| format!("{said}: {e}"))?;
     if !meta.is_file() {
-        return Err(format!("{path}: not a file"));
+        return Err(format!("{said}: not a file"));
     }
     let b = Border::new().map_err(w)?;
     b.SetWidth(width).map_err(w)?;

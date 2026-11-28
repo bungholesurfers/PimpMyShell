@@ -32,10 +32,14 @@ pub enum Kind {
     Head,
     /// The bytes, up to the most asked for.
     Get,
+    /// Only how it starts: the first bytes, as many as asked for, of however much there is. The rest isn't read.
+    Start,
     /// The same, of a POST: what's after the address's `#` is its body, as plain text (TLCP's requests, iss/tlcp.rs).
     Post,
     /// A JPEG, as 8-bit RGB.
     Jpeg,
+    /// A picture that's a PNG or a JPEG, as 8-bit RGB: what's transparent in it over a dark gray.
+    Picture,
     /// The bytes, up to the most asked for, saying how far it's got as it goes.
     Download,
     /// A zip's one demo (a .lmp), unzipped there, up to the most asked for.
@@ -88,8 +92,9 @@ const REDIRECT_MOST: usize = 4096;
 /// mustn't be able to have the daemon set aside all the memory it likes.
 fn most_back(kind: Kind, most: usize) -> usize {
     match kind {
-        Kind::Jpeg => PICTURE_MOST,
-        _ => most,
+        Kind::Jpeg | Kind::Picture => PICTURE_MOST,
+        // A start is cut at the most asked for there, so it's no more than that here either.
+        Kind::Head | Kind::Get | Kind::Start | Kind::Post | Kind::Download | Kind::Lmp => most,
     }
     .max(REDIRECT_MOST)
 }
@@ -145,8 +150,10 @@ fn fetch_showing(what: Use, session: Option<&crate::net::Session>, kind: Kind, u
         let kind = match kind {
             Kind::Head => "head",
             Kind::Get => "get",
+            Kind::Start => "start",
             Kind::Post => "post",
             Kind::Jpeg => "jpeg",
+            Kind::Picture => "picture",
             Kind::Download => "download",
             Kind::Lmp => "lmp",
         };
@@ -376,5 +383,8 @@ mod tests {
         assert!(waiting.lock().unwrap().is_empty());
         assert_eq!(most_back(Kind::Get, 10), REDIRECT_MOST);
         assert_eq!(most_back(Kind::Download, 50 << 20), 50 << 20);
+        // A page's start brings no more than was asked of it; a picture of either kind, as many pixels as the helper decodes.
+        assert_eq!(most_back(Kind::Start, 8192), 8192);
+        assert_eq!(most_back(Kind::Picture, 1 << 20), PICTURE_MOST);
     }
 }

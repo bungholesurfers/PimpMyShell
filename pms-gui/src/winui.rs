@@ -113,6 +113,9 @@ const PAGES: [(Page, &str, &str, (s::Id, s::Id)); 15] = [
 /// How often the window looks in on its model: saves once edits settle, PimpMyShell's state, an update's progress.
 const TICK: Duration = Duration::from_millis(300);
 
+/// How far across the little round key is, that shows or hides the pages under one in the list.
+const KEY_CIRCLE: f64 = 22.0;
+
 /// The logo, for the General page's header.
 const LOGO: &[u8] = include_bytes!("../../assets/icon/pms-128.png");
 
@@ -242,6 +245,8 @@ impl Component for Settings {
                 self.m.autosave();
             }
         }
+        // What the console's kept compiled is looked at as its page comes up, and for as long as it shows: not as it's drawn.
+        self.m.watch_shaders(self.page == Page::Pimpbox);
         // Whatever changed, what's drawn next is said in the language the settings have now.
         self.m.speak();
     }
@@ -288,15 +293,18 @@ impl Component for Settings {
                     .width(8.0)
                     .height(4.0);
                 // The circle is the key's face: a button of no look of its own around it takes the click, so that it doesn't
-                // select the page too, its padding taken back so that it's no bigger than the circle.
+                // select the page too. A button keeps a border of 1 around what's in it, and cuts off what goes over that; and
+                // inside the border, padding of 11, 5, 11 and 6 (WinUI's ButtonPadding), which the circle's margin takes back,
+                // each side's own. So the button is the circle and its border, 24 across: at 22, the circle's own size, and
+                // with 5 taken back under it for the 6 there is, the circle lost 2 at its right and 3 at its bottom.
                 let circle = Border::new()
-                    .width(22.0)
-                    .height(22.0)
-                    .corner_radius(CornerRadius::uniform(11.0))
+                    .width(KEY_CIRCLE)
+                    .height(KEY_CIRCLE)
+                    .corner_radius(CornerRadius::uniform(KEY_CIRCLE / 2.0))
                     .background(Brush::Solid(Color::argb(0x40, 0x80, 0x80, 0x80)))
-                    .margin(Thickness::new(-11.0, -5.0, -11.0, -5.0))
+                    .margin(Thickness::new(-11.0, -5.0, -11.0, -6.0))
                     .content(Border::new().horizontal_alignment(HorizontalAlignment::Center).vertical_alignment(VerticalAlignment::Center).content(chevron));
-                let key = Button::new().style(ButtonStyle::Subtle).width(22.0).height(22.0).on_click(act(cx, |s| s.tv_open = !s.tv_open)).content(circle);
+                let key = Button::new().style(ButtonStyle::Subtle).width(KEY_CIRCLE + 2.0).height(KEY_CIRCLE + 2.0).on_click(act(cx, |s| s.tv_open = !s.tv_open)).content(circle);
                 Grid::new().columns([GridLength::STAR, GridLength::Auto]).width(152.0).horizontal_alignment(HorizontalAlignment::Left).children((title, Border::new().grid_column(1).vertical_alignment(VerticalAlignment::Center).content(key)))
             } else {
                 title
@@ -494,7 +502,11 @@ fn download_card(title: &str, help: &str, from: &str, controls: impl Into<View>)
 
 /// A card: an optional icon, its text, and its controls on the right.
 fn settings_card(glyph: Option<&str>, title: &str, help: &str, key: Option<&str>, controls: impl Into<View>) -> View {
-    let lines = card_lines(title, help, key);
+    lined_card(glyph, card_lines(title, help, key), controls)
+}
+
+/// The same card, with its lines as they're given: for one that says more than what it is and what it does.
+fn lined_card(glyph: Option<&str>, lines: Vec<View>, controls: impl Into<View>) -> View {
     let Some(glyph) = glyph else {
         return card(Grid::new().columns([GridLength::STAR, GridLength::Auto]).column_spacing(16.0).children((
             children(text_panel().grid_column(0), lines),
@@ -506,6 +518,20 @@ fn settings_card(glyph: Option<&str>, title: &str, help: &str, key: Option<&str>
         children(text_panel().grid_column(1), lines),
         Border::new().grid_column(2).vertical_alignment(VerticalAlignment::Center).content(controls),
     )))
+}
+
+/// What the console keeps compiled: what that is, what's kept now (`kept`, the model's last look at it) and where, as the
+/// General page says where your files are; and the ways to see it and to clear it. With no folder yet, there's nothing to
+/// show in File Explorer.
+fn shaders_card(cx: &Cx, kept: &pms::wads::Kept) -> View {
+    let mut lines = card_lines(copy::CLEAR_SHADERS.0.t(), copy::CLEAR_SHADERS.1.t(), None);
+    lines.push(TextBlock::new().text(copy::shaders_kept(kept)).text_wrapping(TextWrapping::Wrap).font_size(12.0).opacity(0.7).into());
+    lines.push(TextBlock::new().text(pms::shown(&pms::wads::shaders())).font_size(11.0).opacity(0.55).text_wrapping(TextWrapping::Wrap).is_text_selection_enabled(true).into());
+    let buttons = StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).children((
+        Button::new().is_enabled(kept.folder).on_click(act(cx, |s| s.m.show_shaders())).content(s::PIMPBOX_SHOW_IN_FILE_EXPLORER.t()),
+        Button::new().on_click(act(cx, |s| s.confirm_shaders = true)).content(s::PIMPBOX_CLEAR.t()),
+    ));
+    lined_card(Some("\u{E74D}"), lines, buttons)
 }
 
 /// The Reset button of a setting that isn't the default.
@@ -1986,7 +2012,7 @@ impl Settings {
             row("console_autostart", auto != shipped, Some(act(cx, move |s| s.m.config.console_autostart = shipped)), toggle(cx, auto, |s, v| s.m.config.console_autostart = v)),
             row("console_video", video != usual_video, Some(act(cx, move |s| s.m.config.console_video = usual_video.clone())), choice(cx, &video, copy::CONSOLE_VIDEO, |s, v| s.m.config.console_video = v)),
             row("console_demos", !demos_on, Some(act(cx, |s| s.m.config.console_demos = true)), toggle(cx, demos_on, |s, v| s.m.config.console_demos = v)),
-            settings_card(Some("\u{E74D}"), copy::CLEAR_SHADERS.0.t(), copy::CLEAR_SHADERS.1.t(), None, Button::new().on_click(act(cx, |s| s.confirm_shaders = true)).content(s::PIMPBOX_CLEAR.t())),
+            shaders_card(cx, &self.m.shaders),
         ];
         let note = |text: &str| TextBlock::new().text(text.to_string()).text_wrapping(TextWrapping::Wrap).font_size(12.0).opacity(0.7);
         let demos = if demos_on {
@@ -2090,13 +2116,24 @@ impl Settings {
             )));
         } else {
             // A list whose rows can be dragged into another order, each with its arrows as well: for the keyboard, and for a step.
+            // Each favorite's own picture is left of its name, with the same room kept on a row that has none, so that the names
+            // stay in line; with the pictures switched off, there's no room for one on any row.
+            let pictured = self.m.config.twatch.as_ref().is_none_or(|t| t.faces);
+            let room = f64::from(crate::faces::SIZE);
             let mut rows = Vec::new();
             for (i, handle) in list.iter().enumerate() {
                 let swap = move |s: &mut Settings, other: usize| s.m.swap_favorites(i, other);
-                let line = Grid::new().columns([GridLength::Pixel(28.0), GridLength::Pixel(230.0), GridLength::Auto]).children((
+                let place = Border::new().grid_column(1).width(room).height(room).corner_radius(CornerRadius::uniform(room / 2.0)).horizontal_alignment(HorizontalAlignment::Left).vertical_alignment(VerticalAlignment::Center);
+                // The file is one the daemon made itself (faces.rs): its bytes, the same ones each time, so the picture isn't made again.
+                let face: View = match crate::faces::face(handle).filter(|_| pictured) {
+                    Some(face) => place.content(Image::new().source_data(EncodedImage::new(face.png)).width(room).height(room)),
+                    None => place.background(Brush::Solid(parse_color("#18FFFFFF"))).opacity(if pictured { 1.0 } else { 0.0 }).into(),
+                };
+                let line = Grid::new().columns([GridLength::Pixel(28.0), GridLength::Pixel(if pictured { room + 10.0 } else { 0.0 }), GridLength::Pixel(230.0), GridLength::Auto]).children((
                     TextBlock::new().grid_column(0).text(format!("{}", i + 1)).opacity(0.6).vertical_alignment(VerticalAlignment::Center),
-                    TextBlock::new().grid_column(1).text(handle.clone()).vertical_alignment(VerticalAlignment::Center),
-                    StackPanel::new().grid_column(2).orientation(Orientation::Horizontal).spacing(8.0).children((
+                    face,
+                    TextBlock::new().grid_column(2).text(handle.clone()).vertical_alignment(VerticalAlignment::Center),
+                    StackPanel::new().grid_column(3).orientation(Orientation::Horizontal).spacing(8.0).children((
                         Button::new().is_enabled(i > 0).on_click(act(cx, move |s| swap(s, i.wrapping_sub(1)))).content("\u{25B2}").tooltip(s::FAVORITES_HIGHER.t()),
                         Button::new().is_enabled(i + 1 < list.len()).on_click(act(cx, move |s| swap(s, i + 1))).content("\u{25BC}").tooltip(s::FAVORITES_LOWER.t()),
                         Button::new()
@@ -2151,6 +2188,7 @@ impl Settings {
         let d = self.m.baseline.twatch.clone().unwrap_or_default();
         let (top, more, more_on) = (d.top_quality.clone(), d.more_sets, d.more_sets_on);
         let (notify, reset_top) = (d.notify_live, top.clone());
+        let faces = d.faces;
         let (volume, fps) = (d.volume, d.frame_rate);
         let (higher, check, check_extra) = (d.higher_favorite.clone(), d.check_seconds, d.check_extra_seconds);
         let reset_higher = higher.clone();
@@ -2160,6 +2198,7 @@ impl Settings {
             row("twatch.check_seconds", t.check_seconds != check, Some(act(cx, move |s| s.m.twatch().check_seconds = check)), choice(cx, &t.check_seconds.to_string(), &copy::TWATCH_CHECKS, |s, v| s.m.twatch().check_seconds = v.parse().unwrap_or(pms::twatch::live::USUAL_CHECK))),
             row("twatch.check_extra_seconds", t.check_extra_seconds != check_extra, Some(act(cx, move |s| s.m.twatch().check_extra_seconds = check_extra)), choice(cx, &t.check_extra_seconds.to_string(), &copy::TWATCH_CHECK_EXTRAS, |s, v| s.m.twatch().check_extra_seconds = v.parse().unwrap_or(pms::twatch::live::USUAL_CHECK_EXTRA))),
             row("twatch.notify_live", t.notify_live != notify, Some(act(cx, move |s| s.m.twatch().notify_live = notify)), toggle(cx, t.notify_live, |s, v| s.m.twatch().notify_live = v)),
+            row("twatch.faces", t.faces != faces, Some(act(cx, move |s| s.m.twatch().faces = faces)), toggle(cx, t.faces, |s, v| s.m.twatch().faces = v)),
             row("twatch.volume", t.volume != volume, Some(act(cx, move |s| s.m.twatch().volume = volume)), number(cx, f64::from(t.volume), 0.0, 100.0, "%", |s, v| s.m.twatch().volume = v as u32)),
             row("twatch.top_quality", t.top_quality != top, Some(act(cx, move |s| s.m.twatch().top_quality = reset_top.clone())), choice(cx, &t.top_quality, &copy::TWATCH_QUALITIES, |s, v| s.m.twatch().top_quality = v)),
             row("twatch.frame_rate", t.frame_rate != fps, Some(act(cx, move |s| s.m.twatch().frame_rate = fps)), choice(cx, &t.frame_rate.to_string(), &copy::TWATCH_FRAME_RATES, move |s, v| s.m.twatch().frame_rate = v.parse().unwrap_or(fps))),
@@ -2298,21 +2337,12 @@ impl Settings {
     /// Using protection: a switch for each helper's sandbox, what it keeps the helper from, and what went wrong, if anything did.
     fn sandbox(&self, cx: &Cx) -> View {
         use pms::sandbox::Helper;
-        let wanted = self.m.config.sandbox.clone().unwrap_or_default();
         let mut cards: Vec<View> = Vec::new();
         for helper in Helper::ALL {
             let id = format!("sandbox.{}", helper.key());
-            let on = wanted.on(helper);
-            let set = move |s: &mut Settings, v: bool| {
-                let b = s.m.sandboxes();
-                match helper {
-                    Helper::Twatch => b.twatch = v,
-                    Helper::Streamlink => b.streamlink = v,
-                    Helper::Poom => b.poom = v,
-                    Helper::Fetch => b.fetch = v,
-                }
-            };
-            cards.push(row(&id, on, Some(act(cx, move |s| set(s, false))), toggle(cx, on, set)));
+            // Changed is being other than it ships, which is on: Reset shows for one that's been let out, and puts it back in.
+            let (on, usual) = self.m.sandbox(helper);
+            cards.push(row(&id, on != usual, Some(act(cx, move |s| s.m.set_sandbox(helper, usual))), toggle(cx, on, move |s, v| s.m.set_sandbox(helper, v))));
             if let Some(why) = pms::sandbox::trouble(helper).filter(|_| on) {
                 cards.push(TextBlock::new().text(s::SANDBOX_TROUBLE.with(&[("why", &why)])).text_wrapping(TextWrapping::Wrap).font_size(12.0).foreground(Brush::Theme(ThemeBrush::SystemCritical)).margin(Thickness::new(18.0, 0.0, 18.0, 6.0)).into());
             }

@@ -7,6 +7,7 @@
 //! The pieces, each of which knows as little as it can about the others:
 //!
 //!   live.rs       who's live, how often to look, who goes on which set: decisions only
+//!   faces.rs      the favorites' own pictures, fetched now and then and kept for the cards, the remotes and the settings
 //!   look.rs       what a set draws itself
 //!   player.rs     the player process, and how high a stream may go
 //!   streamlink.rs (beside this) turning a channel into a stream
@@ -14,6 +15,7 @@
 //! This file runs them. One thread owns every set, and anything slow (a look, asking Streamlink, a picture) happens on a thread of
 //! its own and comes back as an `Event`, so that nothing that's drawing ever waits for the net.
 
+mod faces;
 pub mod live;
 mod look;
 mod player;
@@ -347,6 +349,8 @@ struct Setup {
     /// The sets, and whether each is one that's always there.
     sets: Vec<(String, bool)>,
     favorites: Vec<String>,
+    /// The favorites' own pictures are fetched, and shown (`[twatch] faces`).
+    faces: bool,
     pictures: Pictures,
     best: Quality,
     top: String,
@@ -468,7 +472,13 @@ fn setup(config: &Config, resting: bool, battery: bool, busy: bool, dark: bool) 
     let check_extra = Duration::from_secs(u64::from(mine.check_extra_seconds.min(3600)));
     let (pictures, more, more_on) = (Pictures::parse(&mine.pictures), more_sets_kept(config), more_sets_on(config));
     let best = Quality::parse(&mine.top_quality).unwrap_or(Quality::USUAL);
-    Setup { sets, favorites: live::tidy(&mine.favorites), pictures, best, top: mine.top_quality, notify: mine.notify_live, more, more_on, stay: mine.higher_favorite == "stay", check, check_extra, battery, metered: false, volume: mine.volume.min(100), fps: if mine.frame_rate == 0 { 0 } else { mine.frame_rate.clamp(5, 60) }, power: crate::efficiency::flags_in(config, crate::efficiency::Part::Twatch), media: MediaControls::parse(&mine.media_controls), busy, resting, dark, pressure: Pressure::default() }
+    Setup { sets, favorites: live::tidy(&mine.favorites), faces: mine.faces, pictures, best, top: mine.top_quality, notify: mine.notify_live, more, more_on, stay: mine.higher_favorite == "stay", check, check_extra, battery, metered: false, volume: mine.volume.min(100), fps: if mine.frame_rate == 0 { 0 } else { mine.frame_rate.clamp(5, 60) }, power: crate::efficiency::flags_in(config, crate::efficiency::Part::Twatch), media: MediaControls::parse(&mine.media_controls), busy, resting, dark, pressure: Pressure::default() }
+}
+
+/// Favorite `handle`'s own picture, for showing beside its name: its file, if the settings have the favorites' pictures on and
+/// there's one saved (faces.rs keeps them).
+pub fn face(config: &Config, handle: &str) -> Option<PathBuf> {
+    config.twatch.as_ref().is_none_or(|t| t.faces).then(|| pms_tap::face(handle)).flatten()
 }
 
 /// What the A beside the sets says in its remote: whether `n` sets come by themselves (`on`), and what selecting it does.
@@ -1281,7 +1291,8 @@ impl Running {
                             watch.failures = 0;
                         }
                         Err(e) => {
-                            crate::log(format!("Twatch TV: couldn't tell if {handle} is live: {e}"));
+                            // Never who: the logs leave the favorites out, and what went wrong has the address in it.
+                            crate::log(format!("Twatch TV: couldn't tell if a favorite is live: {}", e.replace(&handle[..], "(its name)")));
                             watch.failures += 1;
                         }
                     }
@@ -1649,11 +1660,11 @@ impl Running {
                 let wants = s.on && s.showing.is_some() && shows == Shows::Video;
                 let (needs_player, needs) = (wants && !has_player, wants && has_player && !has_streamlink);
                 if needs_player && !s.needs_player {
-                    crate::log(format!("{}: {} is live, but {} isn't there to play them", s.name, s.showing.as_deref().unwrap_or_default(), crate::parts::TWATCH));
+                    crate::log(format!("{}: a favorite's live, but {} isn't there to play them", s.name, crate::parts::TWATCH));
                     crate::parts::found_missing(crate::parts::TWATCH);
                 }
                 if needs && !s.needs_streamlink {
-                    crate::log(format!("{}: {} is live, but there's no Streamlink to play them", s.name, s.showing.as_deref().unwrap_or_default()));
+                    crate::log(format!("{}: a favorite's live, but there's no Streamlink to play them", s.name));
                     found_no_streamlink();
                 }
                 if needs != s.needs_streamlink || needs_player != s.needs_player {
@@ -1782,6 +1793,8 @@ impl Running {
     fn tell(&mut self, setup: &Setup) {
         use crate::lang::twatch as t;
         let list: String = self.watches.iter().map(|w| format!("fav\t{}\t{}\n", w.handle, u8::from(w.live))).collect();
+        // Whether the remote shows the favorites' own pictures, where there are any (`pms_tap::face`): a line that isn't there is no.
+        let list = if setup.faces { format!("faces\t1\n{list}") } else { list };
         let (favorites, live) = (setup.favorites.as_slice(), self.live());
         let checked = self.watches.iter().filter_map(|w| w.looked).max().map(|t| t.elapsed().as_secs());
         let rank = |handle: &str| favorites.iter().position(|f| f == handle);
@@ -2002,10 +2015,13 @@ pub struct Group {
     thread: Option<JoinHandle<()>>,
     stop: Arc<AtomicBool>,
     setup: Arc<Mutex<Option<Arc<Setup>>>>,
+    /// The favorites' own pictures, kept on a thread of their own.
+    faces: faces::Faces,
 }
 
 impl Group {
     pub fn stop(&mut self) {
+        self.faces.stop();
         self.stop.store(true, Ordering::Relaxed);
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
@@ -2022,6 +2038,8 @@ impl Group {
             self.stop();
             return;
         }
+        // Only while there's a set, and the settings say so: off, none is fetched (and none shown: `face`).
+        self.faces.keep(wanted.faces.then_some(wanted.favorites.as_slice()));
         // Its thread only ends by itself in a panic (the hook has said what and where): started again, a few times a run at most.
         static RESTARTS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         if self.thread.as_ref().is_some_and(|t| t.is_finished()) && RESTARTS.fetch_add(1, Ordering::Relaxed) < 5 {

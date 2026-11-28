@@ -1446,6 +1446,9 @@ pub struct Twatch {
     pub thumbnails: Option<bool>,
     /// Say so when a favorite goes live.
     pub notify_live: bool,
+    /// Fetch each favorite's own picture from Twitch, and show it beside their name: on the card that says they're live, in the
+    /// remotes and in the settings (default true). False: none is fetched, and none shown (twatch/faces.rs).
+    pub faces: bool,
     /// The most it plays: "1080p60", "720p60", "720p", "480p", "360p" or "160p" (default). It goes lower by itself when it has to;
     /// a stream with nothing that low plays the lowest it has.
     pub top_quality: String,
@@ -1469,7 +1472,7 @@ pub struct Twatch {
 
 impl Default for Twatch {
     fn default() -> Self {
-        Twatch { favorites: Vec::new(), more_sets: 3, more_sets_on: true, pictures: "low_memory".into(), thumbnails: None, notify_live: true, top_quality: crate::twatch::USUAL_QUALITY.into(), frame_rate: 0, higher_favorite: "switch".into(), check_seconds: crate::twatch::live::USUAL_CHECK, check_extra_seconds: crate::twatch::live::USUAL_CHECK_EXTRA, volume: 100, metered_pictures: true, media_controls: "never".into() }
+        Twatch { favorites: Vec::new(), more_sets: 3, more_sets_on: true, pictures: "low_memory".into(), thumbnails: None, notify_live: true, faces: true, top_quality: crate::twatch::USUAL_QUALITY.into(), frame_rate: 0, higher_favorite: "switch".into(), check_seconds: crate::twatch::live::USUAL_CHECK, check_extra_seconds: crate::twatch::live::USUAL_CHECK_EXTRA, volume: 100, metered_pictures: true, media_controls: "never".into() }
     }
 }
 
@@ -1863,6 +1866,9 @@ mod tests {
         assert_eq!(to_toml(&config).unwrap(), format!("{HEADER}\n[twatch]\nvolume = 40\n"));
         config.twatch = Some(Twatch { more_sets_on: false, ..Twatch::default() });
         assert_eq!(to_toml(&config).unwrap(), format!("{HEADER}\n[twatch]\nmore_sets_on = false\n"), "sets that come by themselves switched off, and their number kept as it is");
+        config.twatch = Some(Twatch { faces: false, ..Twatch::default() });
+        assert_eq!(to_toml(&config).unwrap(), format!("{HEADER}\n[twatch]\nfaces = false\n"), "the favorites' pictures switched off");
+        assert_eq!(parse(&format!("{HEADER}\n[twatch]\nfaces = true\n")).ok().and_then(|c| c.twatch).map(|t| t.faces), Some(true));
         // A file holding every value, as 0.1.5's first builds wrote, is the same as one holding the change alone.
         let full = format!("{HEADER}\n[twatch]\ncheck_seconds = 600\ncheck_extra_seconds = 300\nhigher_favorite = \"switch\"\nmetered_pictures = true\nmore_sets = 3\nnotify_live = true\npictures = \"low_memory\"\ntop_quality = \"160p\"\nvolume = 40\n");
         assert_eq!(to_toml(&parse(&full).unwrap()).unwrap(), format!("{HEADER}\n[twatch]\nvolume = 40\n"));

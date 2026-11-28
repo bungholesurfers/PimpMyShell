@@ -50,6 +50,11 @@ const INSIDE: f64 = WIDTH - 2.0 * (1.0 + 12.0);
 /// How many favorites it lists.
 /// How tall the picture of what a set's playing is, in the remote: 16 to 9.
 const PREVIEW_HEIGHT: f64 = INSIDE * 9.0 / 16.0;
+/// How big a favorite's own picture is: left of the name of who's on, as tall as that name's line, and left of a name in the
+/// list, as tall as that one's, so that a line is as tall with a picture as without. And the room between it and the name.
+const HEAD_FACE: f64 = 20.0;
+const ROW_FACE: f64 = 16.0;
+const FACE_GAP: f64 = 7.0;
 const ROWS: usize = 12;
 const REFRESH: Duration = Duration::from_millis(1500);
 /// How long a value a key asked for is shown, pulsing, before the set has said it's so: after that, what the set says.
@@ -80,6 +85,8 @@ struct Remote {
     head: StackPanel,
     controls: StackPanel,
     handle: TextBlock,
+    /// Where the picture of who's on goes, left of their name (`show_face`).
+    face: Border,
     state: TextBlock,
     light: Border,
     title: TextBlock,
@@ -114,7 +121,8 @@ struct Remote {
     /// The heading and its key for another favorite; or, with none yet, the big key for the first.
     heading_row: StackPanel,
     first: Border,
-    rows: Vec<(Border, Border, TextBlock)>,
+    /// The list's rows: the line, its light, where the favorite's picture goes, and the name.
+    rows: Vec<(Border, Border, Border, TextBlock)>,
     /// The A's: how many TwaTVs may come by themselves, the keys for fewer and more, and the switch for whether they do (what it's
     /// called, the track and its knob, and the word for on or off).
     sets: StackPanel,
@@ -201,6 +209,62 @@ fn light(size: f64) -> R<Border> {
     b.SetVerticalAlignment(VerticalAlignment::Center).map_err(w)?;
     b.SetMargin(thickness(0.0, 0.0, 7.0, 0.0)).map_err(w)?;
     Ok(b)
+}
+
+/// Where a favorite's own picture goes, `size` across and round: empty, and not there at all, until `show_face` says.
+fn face_place(size: f64) -> R<Border> {
+    let b = Border::new().map_err(w)?;
+    b.SetWidth(size).map_err(w)?;
+    b.SetHeight(size).map_err(w)?;
+    b.SetCornerRadius(corners(size / 2.0)).map_err(w)?;
+    b.SetVerticalAlignment(VerticalAlignment::Center).map_err(w)?;
+    b.SetMargin(thickness(0.0, 0.0, FACE_GAP, 0.0)).map_err(w)?;
+    b.SetVisibility(Visibility::Collapsed).map_err(w)?;
+    Ok(b)
+}
+
+/// A favorite's picture as it is on disk: whose it is, and its file's size and time (one that's been fetched again is another
+/// picture).
+type Face = (String, u64, Option<std::time::SystemTime>);
+
+thread_local! {
+    /// The picture in each place for one, the one beside who's on first and then the list's rows': a picture's made only when
+    /// what's wanted there isn't what's there, and never each time the remote's looked over.
+    static FACES: RefCell<Vec<Option<Face>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Favorite `handle`'s picture, if there's one saved (`crate::face_file` says where): which it is, and its file.
+fn face_of(handle: &str) -> Option<(Face, String)> {
+    let file = crate::face_file(handle)?;
+    let meta = std::fs::metadata(&file).ok().filter(|m| m.is_file())?;
+    Some(((handle.to_string(), meta.len(), meta.modified().ok()), file.to_string_lossy().into_owned()))
+}
+
+/// Has `place`, the remote's place number `slot` for a picture, `size` across, show `face`; or, with none, nothing, and then the
+/// place isn't there, unless `keep_room`: a list whose other rows have pictures keeps its names in line. The picture that was
+/// there is taken apart when it leaves, and one that's there already is left as it is.
+fn show_face(place: &Border, slot: usize, face: Option<(Face, String)>, keep_room: bool, size: f64, px: f64) -> R<()> {
+    let was = FACES.with_borrow(|f| f.get(slot).cloned().flatten());
+    let now = face.as_ref().map(|(which, _)| which.clone());
+    if now != was {
+        if was.is_some() {
+            crate::stage::unbuild(&ui(place)?);
+        }
+        if let Some((_, file)) = &face {
+            match crate::toast::picture(file, size, size, crate::toast::Clip::Circle, px) {
+                Ok(picture) => place.SetChild(&ui(&picture)?).map_err(w)?,
+                // Without what went wrong: that has the file's name in it, which is the favorite's.
+                Err(_) => crate::log("remote: a favorite's picture couldn't be shown"),
+            }
+        }
+        FACES.with_borrow_mut(|f| {
+            if f.len() <= slot {
+                f.resize(slot + 1, None);
+            }
+            f[slot] = now.clone();
+        });
+    }
+    place.SetVisibility(if now.is_some() || keep_room { Visibility::Visible } else { Visibility::Collapsed }).map_err(w)
 }
 
 fn across(items: &[UIElement]) -> R<StackPanel> {
@@ -632,6 +696,12 @@ fn build(root: &XamlRoot) -> R<Remote> {
     let handle = words("", 15.0, TEXT)?;
     handle.SetFontWeight(windows::UI::Text::FontWeight { Weight: 600 }).map_err(w)?;
     handle.SetMargin(thickness(0.0, 3.0, 0.0, 0.0)).map_err(w)?;
+    handle.SetVerticalAlignment(VerticalAlignment::Center).map_err(w)?;
+    // Their own picture, left of the name, when there's one. The room over the line is each one's own, so that with neither
+    // there the line takes none.
+    let face = face_place(HEAD_FACE)?;
+    face.SetMargin(thickness(0.0, 3.0, FACE_GAP, 0.0)).map_err(w)?;
+    let who = across(&[ui(&face)?, ui(&handle)?])?;
     let title = words("", 12.0, TEXT)?;
     title.SetTextWrapping(TextWrapping::Wrap).map_err(w)?;
     title.SetMaxLines(2).map_err(w)?;
@@ -755,11 +825,15 @@ fn build(root: &XamlRoot) -> R<Remote> {
     // One more row than there are favorites shown: the one that folds the offline away.
     for i in 0..=ROWS {
         let (dot, name) = (light(6.0)?, words("", 12.0, TEXT)?);
+        name.SetVerticalAlignment(VerticalAlignment::Center).map_err(w)?;
+        // A row with no picture, among rows that have one, shows the place for it, so that it doesn't look left out by mistake.
+        let face = face_place(ROW_FACE)?;
+        face.SetBackground(&brush(KEY)?).map_err(w)?;
         let line = Border::new().map_err(w)?;
         line.SetCornerRadius(corners(4.0)).map_err(w)?;
         line.SetPadding(thickness(6.0, 3.0, 6.0, 3.0)).map_err(w)?;
         line.SetBackground(&brush(CLEAR)?).map_err(w)?;
-        line.SetChild(&ui(&across(&[ui(&dot)?, ui(&name)?])?)?).map_err(w)?;
+        line.SetChild(&ui(&across(&[ui(&dot)?, ui(&face)?, ui(&name)?])?)?).map_err(w)?;
         ui(&line)?
             .Tapped(&TappedEventHandler::new(move |_, _| crate::guard(|| {
                 match ROWS_DO.with_borrow(|rows| rows.get(i).copied()) {
@@ -779,7 +853,7 @@ fn build(root: &XamlRoot) -> R<Remote> {
             })))
             .map_err(w)?;
         list.Children().map_err(w)?.Append(&ui(&line)?).map_err(w)?;
-        rows.push((line, dot, name));
+        rows.push((line, dot, face, name));
     }
 
     // The picture: as wide as the remote's inside, 16 to 9, black until there's something on it, and not there at all
@@ -791,7 +865,7 @@ fn build(root: &XamlRoot) -> R<Remote> {
     preview.SetCornerRadius(corners(4.0)).map_err(w)?;
     preview.SetMargin(thickness(0.0, 8.0, 0.0, 4.0)).map_err(w)?;
     preview.SetVisibility(Visibility::Collapsed).map_err(w)?;
-    let head = panel(&[ui(&top)?, ui(&handle)?, ui(&title)?, ui(&about)?, ui(&lowered)?, ui(&fallback)?, ui(&preview)?, ui(&via)?, ui(&warn)?])?;
+    let head = panel(&[ui(&top)?, ui(&who)?, ui(&title)?, ui(&about)?, ui(&lowered)?, ui(&fallback)?, ui(&preview)?, ui(&via)?, ui(&warn)?])?;
     let controls = panel(&[ui(&keys)?, ui(&plays)?, ui(&ways)?, ui(&way_hint)?, ui(&every)?, ui(&quality)?, ui(&loudness)?, ui(&first)?, ui(&heading_row)?, ui(&list)?, ui(&nuke_key)?])?;
     let (sets, [sets_name, sets_value, switch_name, switch_state], [fewer, more, track, knob]) = sets_part()?;
     let body = panel(&[logo()?, ui(&head)?, ui(&plan)?, ui(&sets)?, ui(&controls)?])?;
@@ -820,7 +894,7 @@ fn build(root: &XamlRoot) -> R<Remote> {
     pulse.InsertKeyFrame(1.0, 1.0).map_err(w)?;
     pulse.SetDuration(TimeSpan { Duration: PULSE_MS * 10_000 }).map_err(w)?;
     pulse.SetIterationBehavior(AnimationIterationBehavior::Forever).map_err(w)?;
-    Ok(Remote { values, pulse, popup, head, controls, handle, state, light: dot, title, about, lowered, fallback, preview, via, warn, warn_words, plan, power, follow, stay, only, way_hint, nuke, top: top_value, volume: loud_value, sound, heading, heading_row, first, rows, sets, sets_name, said, sets_value, fewer, more, switch_name, track, knob, switch_state, source: String::new(), placed: None })
+    Ok(Remote { values, pulse, popup, head, controls, handle, face, state, light: dot, title, about, lowered, fallback, preview, via, warn, warn_words, plan, power, follow, stay, only, way_hint, nuke, top: top_value, volume: loud_value, sound, heading, heading_row, first, rows, sets, sets_name, said, sets_value, fewer, more, switch_name, track, knob, switch_state, source: String::new(), placed: None })
 }
 
 thread_local! {
@@ -907,6 +981,8 @@ struct Info {
     sets_words: [String; 4],
     /// It's showing a channel live, as its light says.
     live: bool,
+    /// The favorites' own pictures are shown, where there are any.
+    faces: bool,
 }
 
 fn read(info: &str) -> Info {
@@ -926,6 +1002,7 @@ fn read(info: &str) -> Info {
             ["vol", volume, quieter, louder] => out.volume = Steps::read(volume, quieter, louder),
             ["seen", ago] => out.seen = ago.parse().ok(),
             ["live", live] => out.live = *live == "1",
+            ["faces", on] => out.faces = *on == "1",
             ["fav", handle, live] => out.favorites.push((handle.to_string(), *live != "0")),
             ["sets", more, on, fewest, most] => {
                 out.sets = more.parse().ok().zip(fewest.parse().ok()).zip(most.parse().ok()).map(|((more, fewest), most)| (more, *on != "0", fewest, most));
@@ -986,6 +1063,11 @@ fn show_status(r: &Remote) -> R<()> {
     r.light.SetBackground(&brush(if live { LIVE } else { NOT_LIVE })?).map_err(w)?;
     say(&r.state, &info.state)?;
     say(&r.handle, &info.handle)?;
+    // Their own picture, left of the name; and a name too long for what's left of the line ends in dots rather than being cut.
+    let px = r.placed.as_ref().and_then(|(root, ..)| root.RasterizationScale().ok()).unwrap_or(1.0);
+    let face = info.faces.then_some(info.handle.as_str()).and_then(face_of);
+    r.handle.SetMaxWidth(if face.is_some() { INSIDE - HEAD_FACE - FACE_GAP } else { INSIDE }).map_err(w)?;
+    show_face(&r.face, 0, face, false, HEAD_FACE, px)?;
     say(&r.title, &info.title)?;
     let about: Vec<&str> = [info.category.as_str(), info.quality.as_str()].into_iter().filter(|t| !t.is_empty()).collect();
     say(&r.about, &about.join("  ·  "))?;
@@ -1013,7 +1095,11 @@ fn show_status(r: &Remote) -> R<()> {
     r.first.SetVisibility(if none { Visibility::Visible } else { Visibility::Collapsed }).map_err(w)?;
     let shown = listed(&info.favorites, UNFOLDED.get(), ROWS);
     ROWS_DO.with_borrow_mut(|rows| *rows = shown.iter().map(|row| row.pick).collect());
-    for (i, (line, dot, name)) in r.rows.iter().enumerate() {
+    // Each favorite's own picture, left of its name. With one on any row, every favorite's row keeps the place for one.
+    let mut faces: Vec<Option<(Face, String)>> = shown.iter().map(|row| row.pick.filter(|_| info.faces).and_then(|_| face_of(&row.words))).collect();
+    let any = faces.iter().any(Option::is_some);
+    for (i, (line, dot, face, name)) in r.rows.iter().enumerate() {
+        show_face(face, i + 1, faces.get_mut(i).and_then(Option::take), any && shown.get(i).is_some_and(|row| row.pick.is_some()), ROW_FACE, px)?;
         match shown.get(i) {
             Some(row) => {
                 let on = row.pick.is_some() && row.words == info.handle;
@@ -1140,6 +1226,8 @@ pub(crate) fn off() {
     if let Some(r) = REMOTE.with_borrow_mut(Option::take) {
         crate::stage::unbuild_popup(&r.popup);
     }
+    // Its pictures went with it: the next one starts with none.
+    FACES.with_borrow_mut(Vec::clear);
 }
 
 #[cfg(test)]
@@ -1156,6 +1244,7 @@ mod tests {
         assert_eq!(info.handle, "crab");
         assert_eq!(info.state, "Live");
         assert_eq!(info.favorites, [("crab".to_string(), true), ("lobster".to_string(), false)]);
+        assert!(!info.faces && read("faces\t1\nfav\tcrab\t1\n").faces && !read("faces\t0\n").faces, "pictures only when the set says so");
         assert_eq!(read(""), Info::default());
         assert_eq!(read("low\tLowered: this PC is busy\nold\tWindows' own player is playing this\n").old, "Windows' own player is playing this");
         assert_eq!(read("now\tcut sho").handle, "", "half a line is no line");

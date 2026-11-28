@@ -10,6 +10,7 @@
 mod copy;
 mod model;
 mod dollars;
+mod faces;
 mod flag;
 mod winui;
 
@@ -245,13 +246,15 @@ struct Gui {
     confirm: Option<Section>,
     /// Resetting every setting is waiting to be confirmed.
     confirm_all: bool,
+    /// Clearing the console's compiled shaders is waiting to be confirmed.
+    confirm_shaders: bool,
     /// Why this window is showing instead of the WinUI 3 one, unless it was asked for.
     fallback: Option<pms::lang::settings::Id>,
 }
 
 impl Gui {
     fn open(path: PathBuf, runtime: bool, fallback: Option<pms::lang::settings::Id>, page: Page) -> Gui {
-        Gui { m: Model::open(path), page, meter: 0, winui: runtime, confirm: None, confirm_all: false, fallback }
+        Gui { m: Model::open(path), page, meter: 0, winui: runtime, confirm: None, confirm_all: false, confirm_shaders: false, fallback }
     }
 }
 
@@ -388,6 +391,8 @@ impl eframe::App for Gui {
                 ui.add_space(6.0);
             });
         }
+        // What the console's kept compiled is looked at as its page comes up, and for as long as it shows: not for every frame.
+        self.m.watch_shaders(self.page == Page::Pimpbox);
         egui::CentralPanel::default().frame(body).show(ui, |ui| {
             if let Some(why) = self.fallback {
                 let note = egui::Frame::new().fill(Color32::from_rgb(0x2B, 0x28, 0x1C)).stroke(egui::Stroke::new(1.0f32, AMBER)).corner_radius(6).inner_margin(10);
@@ -416,7 +421,7 @@ impl eframe::App for Gui {
                     self.confirm = ask.or(self.confirm);
                 }
                 Page::Tv => tv(ui, &mut self.m),
-                Page::Pimpbox => pimpbox(ui, &mut self.m),
+                Page::Pimpbox => pimpbox(ui, &mut self.m, &mut self.confirm_shaders),
                 Page::NumberOne => {
                     ui.label(copy::NUMBER_ONE.1.t());
                     number_one(ui, &mut self.m);
@@ -479,6 +484,24 @@ impl eframe::App for Gui {
                     }
                     if ui.button(s::VIEW_CANCEL.t()).clicked() {
                         self.confirm_all = false;
+                    }
+                });
+            });
+        }
+        // Asking before the console's switched off for its shaders to be cleared: that ends a game.
+        if self.confirm_shaders {
+            egui::Window::new(s::VIEW_SWITCH_THE_PIMPBOX_OFF.t()).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                // Wide enough for its title, which is the question, to be read whole.
+                ui.set_width(420.0);
+                ui.label(copy::CLEAR_SHADERS_ASK.t());
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button(s::VIEW_SWITCH_OFF_AND_CLEAR.t()).clicked() {
+                        self.m.clear_shaders();
+                        self.confirm_shaders = false;
+                    }
+                    if ui.button(s::VIEW_CANCEL.t()).clicked() {
+                        self.confirm_shaders = false;
                     }
                 });
             });
@@ -1342,6 +1365,32 @@ fn backdrop(ui: &mut egui::Ui, c: &mut Config) {
     }
 }
 
+/// A favorite's own picture, round, left of its name in the list; or, for one that has none, the room for it, so that the names
+/// stay in line. The file is one the daemon made (faces.rs), decoded as the window's own icon is; its texture is made once for
+/// each picture and kept, in egui's memory, by whose it is.
+fn face(ui: &mut egui::Ui, handle: &str) {
+    type Textures = std::collections::HashMap<String, ((u64, Option<std::time::SystemTime>), egui::TextureHandle)>;
+    let (size, id) = (egui::vec2(faces::SIZE, faces::SIZE), egui::Id::unique("the favorites' pictures"));
+    let textured = faces::face(handle).and_then(|face| {
+        let kept = ui.ctx().data_mut(|d| d.get_temp_mut_or_default::<Textures>(id).get(handle).filter(|(stamp, _)| *stamp == face.stamp).map(|(_, texture)| texture.clone()));
+        kept.or_else(|| {
+            let decoded = eframe::icon_data::from_png_bytes(&face.png).ok()?;
+            let image = egui::ColorImage::from_rgba_unmultiplied([decoded.width as usize, decoded.height as usize], &decoded.rgba);
+            let texture = ui.ctx().load_texture(format!("face {handle}"), image, egui::TextureOptions::LINEAR);
+            ui.ctx().data_mut(|d| d.get_temp_mut_or_default::<Textures>(id).insert(handle.to_string(), (face.stamp, texture.clone())));
+            Some(texture)
+        })
+    });
+    match textured {
+        Some(texture) => {
+            ui.add(egui::Image::from_texture(&texture).fit_to_exact_size(size).corner_radius(faces::SIZE / 2.0));
+        }
+        None => {
+            ui.allocate_exact_size(size, egui::Sense::hover());
+        }
+    }
+}
+
 fn twatch(ui: &mut egui::Ui, m: &mut model::Model) {
     ui.label(copy::TWATCH.1.t());
     missing_part(ui, pms::parts::TWATCH);
@@ -1403,6 +1452,7 @@ fn twatch(ui: &mut egui::Ui, m: &mut model::Model) {
     let t = m.twatch();
     let mut swap = None;
     let count = if as_text { 0 } else { t.favorites.len() };
+    let pictured = t.faces;
     for i in 0..count {
         ui.horizontal(|ui| {
             if ui.add_enabled(i > 0, egui::Button::new(s::CLASSIC_TWATCH_UP.t())).clicked() {
@@ -1412,6 +1462,9 @@ fn twatch(ui: &mut egui::Ui, m: &mut model::Model) {
                 swap = Some((i, i + 1));
             }
             ui.label(format!("{}.", i + 1));
+            if pictured {
+                face(ui, &t.favorites[i]);
+            }
             ui.label(t.favorites[i].as_str());
         });
     }
@@ -1464,6 +1517,7 @@ fn twatch(ui: &mut egui::Ui, m: &mut model::Model) {
         });
     });
     ui.checkbox(&mut t.notify_live, copy::setting("twatch.notify_live").0);
+    ui.checkbox(&mut t.faces, copy::setting("twatch.faces").0).on_hover_text(copy::setting("twatch.faces").1);
     ui.horizontal(|ui| {
         ui.label(s::TWATCH_TOP_QUALITY.t());
         egui::ComboBox::from_id_salt("twatch-quality").selected_text(t.top_quality.clone()).show_ui(ui, |ui| {
@@ -1701,18 +1755,16 @@ fn sandbox(ui: &mut egui::Ui, m: &mut model::Model) {
     ui.add_space(8.0);
     for helper in Helper::ALL {
         let id = format!("sandbox.{}", helper.key());
-        let b = m.sandboxes();
-        let on = match helper {
-            Helper::Twatch => &mut b.twatch,
-            Helper::Streamlink => &mut b.streamlink,
-            Helper::Poom => &mut b.poom,
-            Helper::Fetch => &mut b.fetch,
-        };
-        let mut value = *on;
-        row(ui, &id, &mut value, false, |ui, v| {
+        // Changed is being other than it ships, which is on: ↺ shows for one that's been let out, and puts it back in. Only a
+        // change is written down, so that looking at the page doesn't put a `[sandbox]` in the settings.
+        let (on, usual) = m.sandbox(helper);
+        let mut value = on;
+        row(ui, &id, &mut value, usual, |ui, v| {
             ui.checkbox(v, "");
         });
-        *on = value;
+        if value != on {
+            m.set_sandbox(helper, value);
+        }
         if value && let Some(why) = pms::sandbox::trouble(helper) {
             ui.colored_label(Color32::LIGHT_RED, s::SANDBOX_TROUBLE.with(&[("why", &why)]));
         }
@@ -1793,7 +1845,7 @@ fn missing_part(ui: &mut egui::Ui, file: &'static str) {
     }
 }
 
-fn pimpbox(ui: &mut egui::Ui, m: &mut model::Model) {
+fn pimpbox(ui: &mut egui::Ui, m: &mut model::Model, ask_clear: &mut bool) {
     use pms::wads::Wad;
     ui.label(copy::PIMPBOX.1.t());
     missing_part(ui, pms::parts::PIMPBOX);
@@ -1897,6 +1949,23 @@ fn pimpbox(ui: &mut egui::Ui, m: &mut model::Model) {
             }
         });
     }
+    // What the console keeps compiled: what's there now (the model's last look at it, not one for every frame) and where, as
+    // the General page says where your files are. With no folder yet, there's nothing to show in File Explorer.
+    ui.add_space(8.0);
+    ui.strong(copy::CLEAR_SHADERS.0.t());
+    ui.label(copy::CLEAR_SHADERS.1.t());
+    ui.label(copy::shaders_kept(&m.shaders));
+    ui.horizontal(|ui| {
+        // The buttons first: a long path gives way to them, not the other way around.
+        ui.set_max_width(620.0);
+        if ui.add_enabled(m.shaders.folder, egui::Button::new(s::PIMPBOX_SHOW_IN_FILE_EXPLORER.t()).small()).clicked() {
+            m.show_shaders();
+        }
+        if ui.small_button(s::PIMPBOX_CLEAR.t()).clicked() {
+            *ask_clear = true;
+        }
+        ui.add(egui::Label::new(RichText::new(pms::shown(&pms::wads::shaders())).monospace().small()).truncate());
+    });
     ui.add_space(8.0);
     ui.small(copy::PIMPBOX_HELP.t());
     ui.small(pms::lang::settings::TV_NOTICE.t());

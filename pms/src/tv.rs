@@ -6,7 +6,7 @@
 //!   2      the test card
 //!   3      the crab bouncing around, changing color, as a DVD player's logo does when left alone
 //!   4      static
-//!   5      the PimpCast (pimpcast.rs): IT GON RAIN!
+//!   5      THC, The Hustle Channel, on its PimpCast box (pimpcast.rs): IT GON RAIN!
 //!   37     Number One (iss/): the International Space Station's urine tank, from NASA's telemetry, the flag an astronaut's
 //!          planted on the moon filled to its level. It goes online for it only once the settings say so, and only while it's
 //!          watched; until then it says it's off, and Smart-o-Matic passes it by. A click goes round the station's other water.
@@ -853,9 +853,11 @@ impl Tv {
         }
     }
 
-    /// A click on the picture. Off, it turns it on. In Smart-o-Matic, it switches that off. After that, it's the console, if there's a game
-    /// running, or the set's on the console's channel with a game in it, on or off: its display pops out. Otherwise it's the
-    /// next channel, or, on the console's own with no game at all, the news that there's none.
+    /// A click on the picture. Off, it turns it on. Otherwise it's the console, if there's a game running, or the set's on the
+    /// console's channel with a game in it, on or off: its display pops out. Otherwise it's the next channel, or, on the
+    /// console's own with no game at all, the news that there's none. Smart-o-Matic is left as it is: it was switched off by a
+    /// click once, which nobody clicking for the next channel or for a game meant; its key's on the remote. One that's on
+    /// goes on from wherever the click left the set.
     pub fn click(&mut self, game_on: bool) -> Clicked {
         if !self.on {
             self.press(Button::TvPower);
@@ -865,10 +867,6 @@ impl Tv {
             self.intro.clear();
             self.in_intro = false;
             self.tune(self.intro_to);
-            return Clicked::Done;
-        }
-        if self.shuffle {
-            self.press(Button::Shuffle);
             return Clicked::Done;
         }
         // Number One's: round the station's water, or, switched off, to where it's switched on.
@@ -2641,13 +2639,22 @@ mod tests {
     }
 
     #[test]
-    fn a_click_stops_shuffling_and_the_next_one_plays() {
+    fn a_click_leaves_smart_o_matic_as_it_is_and_does_what_a_click_does() {
+        // With a game running: the click plays, at once, and Smart-o-Matic's still on.
         let mut tv = Tv::new(3, Kept { channel: 3, shuffle: true, on: true }, true);
-        assert_eq!(tv.click(true), Clicked::Done, "the first only stops the shuffling");
-        assert!(!tv.shuffle);
-        assert_eq!(channel(&tv), 3, "and stays on the channel");
-        assert_eq!(tv.click(true), Clicked::Play, "the next plays");
+        assert_eq!(tv.click(true), Clicked::Play);
+        assert!(tv.shuffle && tv.kept().shuffle, "Smart-o-Matic's still on, and is kept so");
         assert_eq!(channel(&tv), GAME);
+        // With none: the next channel, and it goes on from there by itself.
+        let mut tv = Tv::new(3, Kept { channel: 3, shuffle: true, on: true }, false);
+        assert_eq!(tv.click(false), Clicked::Done);
+        assert!(tv.shuffle);
+        assert_eq!(channel(&tv), 4);
+        // One that's off stays off.
+        let mut tv = on(3, false);
+        assert_eq!(tv.click(false), Clicked::Done);
+        assert!(!tv.shuffle);
+        assert_eq!(channel(&tv), 4);
     }
 
     #[test]
@@ -2751,8 +2758,9 @@ mod tests {
         assert_eq!(tv.click(true), Clicked::Done);
         assert_eq!((channel(&tv), tv.iss_tour()), (ISS, Some(crate::iss::Tank::Waste)), "round the station's water");
         let mut shuffling = Tv::new(3, Kept { channel: ISS, shuffle: true, on: true }, true);
+        shuffling.set_iss(true);
         assert_eq!(shuffling.click(true), Clicked::Done);
-        assert!(!shuffling.shuffle && shuffling.iss_tour().is_none(), "the first click only stops the shuffling, as anywhere");
+        assert!(shuffling.shuffle && shuffling.iss_tour() == Some(crate::iss::Tank::Waste), "in Smart-o-Matic too, which stays on");
         let mut starting = Tv::new(3, Kept::default(), false);
         starting.start_intro(5, GAME);
         assert!(!starting.on_iss(), "on the way through, it isn't watched");

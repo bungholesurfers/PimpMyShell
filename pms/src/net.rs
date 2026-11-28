@@ -15,7 +15,8 @@ use crate::lang::net as t;
 /// What a request is for, which says whether it goes through the proxy.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Use {
-    /// Twitch's preview pictures: who's live, and the stills.
+    /// Twitch's pictures: its previews, for who's live and for the stills, and the favorites' own, with the start of each one's
+    /// channel page for where that is (twatch/faces.rs).
     Live,
     /// Streamlink finding a stream.
     Streams,

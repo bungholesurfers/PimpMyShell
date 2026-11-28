@@ -222,6 +222,11 @@ pub struct Model {
     /// How long each had had a processor at that look, and when that was.
     procs_before: (Vec<(u32, u64)>, Instant),
     pub update: Arc<Mutex<Update>>,
+    /// What the console's kept compiled, as it was at the last look (`look_at_shaders`): when its page opens, after it's cleared,
+    /// and with each look at PimpMyShell while the page shows. Never as a window's drawn: that's every frame, for one of them.
+    pub shaders: pms::wads::Kept,
+    /// The page that shows them is on show.
+    watching_shaders: bool,
     /// The file as we last read or wrote it. Others write it too (you in an editor, the daemon with the answer to its
     /// question or a notice's *Keep Windows notifications*): `follow_disk` notices.
     disk: Option<String>,
@@ -288,6 +293,8 @@ impl Model {
             cards_in_use: None,
             procs_before: (Vec::new(), Instant::now()),
             update: Arc::default(),
+            shaders: pms::wads::kept_shaders_in(&pms::wads::shaders()),
+            watching_shaders: false,
             disk: on_disk(&path_read),
         };
         gui.proxy_text = shown_proxy(&gui.config);
@@ -309,6 +316,10 @@ impl Model {
         let log = pms_tap::logfile::Log::Daemon.path();
         self.last_log = std::fs::read_to_string(log).ok().and_then(|t| t.lines().last().map(str::to_string)).unwrap_or_default();
         self.polled = Instant::now();
+        // The console may have compiled its shader since: it's a look at a folder's list, and only while that's on show.
+        if self.watching_shaders {
+            self.look_at_shaders();
+        }
         if !self.watching_procs {
             self.follow_disk();
             return;
@@ -476,6 +487,32 @@ impl Model {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (s::MODEL_NO_SHADERS.t().to_string(), false),
             Err(e) => (s::MODEL_COULDNT_CLEAR.with(&[("what", &pms::shown(&kept)), ("why", &e)]), true),
         };
+        // What's said to be kept is what's left.
+        self.look_at_shaders();
+    }
+
+    /// Looks at what the console's kept compiled: a handful of small files, counted by their folder's list.
+    pub fn look_at_shaders(&mut self) {
+        self.shaders = pms::wads::kept_shaders_in(&pms::wads::shaders());
+    }
+
+    /// Says whether the page that shows what the console's kept compiled is on show: it's looked at as the page comes up, and
+    /// then with each look at PimpMyShell (`poll_daemon`) for as long as it stays.
+    pub fn watch_shaders(&mut self, showing: bool) {
+        if showing && !self.watching_shaders {
+            self.look_at_shaders();
+        }
+        self.watching_shaders = showing;
+    }
+
+    /// The folder the console keeps them in, in Explorer: once there is one. The console makes it when it first has something
+    /// to keep, and clearing takes it away again: until then there's nothing to show, and Explorer, asked for a folder that
+    /// isn't there, opens another.
+    pub fn show_shaders(&self) {
+        let kept = pms::wads::shaders();
+        if kept.is_dir() {
+            let _ = std::process::Command::new("explorer.exe").arg(kept).spawn();
+        }
     }
 
     /// Puts `name` in the console: the daemon notices.
@@ -507,6 +544,25 @@ impl Model {
     /// Its settings.
     pub fn sandboxes(&mut self) -> &mut pms::config::Sandboxes {
         self.config.sandbox.get_or_insert_with(Default::default)
+    }
+
+    /// Whether `helper` runs sandboxed, and whether it does as PimpMyShell ships (it does): its switch shows the first, and
+    /// its Reset, which is there only while the two differ, puts back the second. What the file spells out doesn't come
+    /// into it: a `[sandbox]` that says what's the default anyway is no change.
+    pub fn sandbox(&self, helper: pms::sandbox::Helper) -> (bool, bool) {
+        (self.config.sandboxed(helper), self.baseline.sandboxed(helper))
+    }
+
+    /// Puts `helper` in its sandbox, or lets it out.
+    pub fn set_sandbox(&mut self, helper: pms::sandbox::Helper, on: bool) {
+        use pms::sandbox::Helper;
+        let b = self.sandboxes();
+        match helper {
+            Helper::Twatch => b.twatch = on,
+            Helper::Streamlink => b.streamlink = on,
+            Helper::Poom => b.poom = on,
+            Helper::Fetch => b.fetch = on,
+        }
     }
 
     /// Which processes are in efficiency mode.
@@ -1514,6 +1570,29 @@ mod tests {
         assert!(!m.warning(Section::Taskbar).contains("won't change"));
         assert!(m.warning(Section::Taskbar).starts_with("Everything in"));
         std::fs::remove_file(&m.path).unwrap();
+    }
+
+    #[test]
+    fn a_sandbox_is_changed_only_when_its_off() {
+        use pms::sandbox::Helper;
+        // A file that spells out what's the default anyway, every helper sandboxed: nothing's changed, so nothing has a Reset.
+        let path = std::env::temp_dir().join(format!("pms-gui-test-sandbox-{}.toml", std::process::id()));
+        std::fs::write(&path, "config_version = 2\n\n[sandbox]\ntwatch = true\nstreamlink = true\npoom = true\nfetch = true\n").unwrap();
+        let mut m = Model::open(path.clone());
+        assert!(m.config.sandbox.is_some(), "the file's own words were read");
+        for helper in Helper::ALL {
+            assert_eq!(m.sandbox(helper), (true, true), "{}: on, as it ships", helper.key());
+        }
+        assert!(!config::to_toml(&m.current()).unwrap().contains("sandbox"), "and saved, the file wouldn't say it again");
+        // One let out is a change, and the only one; put back, it's as it ships, and the file has nothing to say of it.
+        m.set_sandbox(Helper::Poom, false);
+        assert_eq!(Helper::ALL.map(|helper| m.sandbox(helper)), [(true, true), (true, true), (true, true), (false, true)]);
+        assert!(config::to_toml(&m.current()).unwrap().contains("[sandbox]\npoom = false\n"));
+        let usual = m.sandbox(Helper::Poom).1;
+        m.set_sandbox(Helper::Poom, usual);
+        assert_eq!(m.sandbox(Helper::Poom), (true, true));
+        assert!(!config::to_toml(&m.current()).unwrap().contains("sandbox"));
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]

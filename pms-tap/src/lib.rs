@@ -63,6 +63,33 @@ pub fn data_dir() -> PathBuf {
     base.join("PimpMyShell")
 }
 
+/// The folder the pictures of Twatch TV's favorites are kept in, each a PNG the daemon made itself from plain pixels (pms's
+/// twatch/faces.rs), so that what Explorer and the settings open from it was never anybody else's file.
+pub fn faces_dir() -> PathBuf {
+    data_dir().join("faces")
+}
+
+/// What favorite `handle`'s files in `faces_dir()` are called, without what they end in: the handle, in small letters. None for
+/// one that can't be a Twitch channel's name (only letters, digits and underlines make a file's name here, and no more than 25
+/// of them), or that Windows keeps for a device, whatever comes after its dot (`con.png` is the console).
+pub fn face_name(handle: &str) -> Option<String> {
+    let name = handle.to_ascii_lowercase();
+    let kept = ["con", "prn", "aux", "nul"].contains(&name.as_str()) || name.len() == 4 && (name.starts_with("com") || name.starts_with("lpt")) && name.ends_with(|c: char| c.is_ascii_digit());
+    ((1..=25).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') && !kept).then_some(name)
+}
+
+/// Where favorite `handle`'s picture is kept, whether there's one there or not: `<handle>.png` in `faces_dir()`. None for a
+/// handle `face_name` has no name for.
+pub fn face_file(handle: &str) -> Option<PathBuf> {
+    Some(faces_dir().join(format!("{}.png", face_name(handle)?)))
+}
+
+/// Favorite `handle`'s picture, if there's one now: its file. The one place the daemon, the taskbar and the settings all look
+/// for it.
+pub fn face(handle: &str) -> Option<PathBuf> {
+    face_file(handle).filter(|file| file.is_file())
+}
+
 /// A line of tap.log, timed as daemon.log's are, so that the two can be read side by side.
 fn log(msg: impl AsRef<str>) {
     logfile::append(logfile::Log::Tap, &format!("{} [pid {}] {}", logfile::stamp(), std::process::id(), msg.as_ref()));
@@ -566,6 +593,24 @@ pub(crate) fn themed(c: windows::UI::Color) -> windows::UI::Color {
 #[cfg(test)]
 mod guard_tests {
     use super::*;
+
+    #[test]
+    fn a_favorites_picture_is_named_for_its_handle_and_nothing_else() {
+        assert_eq!(face_name("crab_99").as_deref(), Some("crab_99"));
+        assert_eq!(face_name("Crab").as_deref(), Some("crab"), "in small letters, however it was written");
+        for bad in ["", "a b", "a.b", "..", r"..\x", "a/b", "c:", "a*", "caf\u{e9}", "a\0", &"a".repeat(26)] {
+            assert_eq!(face_name(bad), None, "{bad:?}");
+        }
+        // Names Windows keeps for devices, whatever follows their dot.
+        for kept in ["con", "NUL", "aux", "prn", "com1", "lpt9", "COM0"] {
+            assert_eq!(face_name(kept), None, "{kept}");
+        }
+        assert!(face_name("console").is_some() && face_name("com10").is_some() && face_name("comx").is_some());
+        let file = face_file("Crab").unwrap();
+        assert!(file.ends_with(r"PimpMyShell\faces\crab.png"), "{}", file.display());
+        assert_eq!(file.parent(), Some(faces_dir().as_path()), "straight in the folder, never under or beside it");
+        assert_eq!((face_file(r"..\crab"), face(r"..\crab"), face("con")), (None, None, None));
+    }
 
     #[test]
     fn a_quiet_daemon_is_tidied_after_then_reset_after() {

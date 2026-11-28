@@ -46,6 +46,9 @@ pub struct Notice {
     /// The card of PTV's own that it comes on, if the settings have PTV's cards their own way (`[toasts] ptv_style =
     /// "space"`): the TAP's `style=`, "ptv-fill" (the sea rises) or "ptv-drain" (it falls). scene.rs there.
     pub scene: Option<&'static str>,
+    /// A picture of who it's about, for the card to show round where its logo would be, the logo small beside the name: a
+    /// favorite's own, on the card that says they're live (twatch/faces.rs).
+    pub face: Option<std::path::PathBuf>,
     /// What a click opens, in place of an explanation: there's nothing to explain.
     pub opens: Option<String>,
     /// A file to show in File Explorer, with a button of its own.
@@ -59,7 +62,8 @@ pub struct Notice {
 }
 
 /// Favorites that have just gone live, best first. There's nothing to do about it, so a click goes to the first one's channel.
-pub fn favorite_live(handles: &[String]) -> Notice {
+/// `face`: the first one's own picture, if there's one to show.
+pub fn favorite_live(handles: &[String], face: Option<std::path::PathBuf>) -> Notice {
     let title = match handles {
         [one] => t::LIVE_ONE.with(&[("one", one)]),
         [one, two] => t::LIVE_TWO.with(&[("one", one), ("two", two)]),
@@ -77,6 +81,7 @@ pub fn favorite_live(handles: &[String]) -> Notice {
         also: None,
         ptv: false,
         scene: None,
+        face,
         opens: handles.first().map(|h| format!("https://www.twitch.tv/{h}")),
         reveal: None,
         hint: t::LIVE_HINT.t().into(),
@@ -98,6 +103,7 @@ pub fn console_spared() -> Notice {
         also: None,
         ptv: false,
         scene: None,
+        face: None,
         opens: None,
         reveal: None,
         hint: t::SPARED_BODY.t().into(),
@@ -121,6 +127,7 @@ pub fn iss_went(level: f32, by: f32) -> Notice {
         also: None,
         ptv: true,
         scene: Some("ptv-fill"),
+        face: None,
         opens: None,
         reveal: None,
         hint: t::ISS_FLUSHED_HINT.t().into(),
@@ -142,6 +149,7 @@ pub fn iss_flushed(level: f32) -> Notice {
         also: None,
         ptv: true,
         scene: Some("ptv-drain"),
+        face: None,
         opens: None,
         reveal: None,
         hint: t::ISS_FLUSHED_HINT.t().into(),
@@ -240,6 +248,7 @@ pub fn leak(found: &crate::leaks::Leak) -> Notice {
         also: ours_to_end.then(|| (t::LEAK_ALWAYS.t(), target("always"))),
         ptv: false,
         scene: None,
+        face: None,
         opens: None,
         reveal: None,
         hint: t::LEAK_HINT.t().into(),
@@ -263,6 +272,7 @@ pub fn leak_ended(found: &crate::leaks::Leak) -> Notice {
         also: None,
         ptv: false,
         scene: None,
+        face: None,
         opens: None,
         reveal: None,
         hint: t::LEAK_ENDED_BODY.with(&words),
@@ -286,6 +296,7 @@ pub fn service_busy(busy: &crate::leaks::Busy) -> Notice {
         also: None,
         ptv: false,
         scene: None,
+        face: None,
         opens: None,
         reveal: None,
         hint: t::SERVICE_HINT.t().into(),
@@ -320,6 +331,7 @@ pub fn explorer_heavy(taps: usize, megabytes: u64) -> Notice {
         also: None,
         ptv: false,
         scene: None,
+        face: None,
         opens: None,
         reveal: None,
         hint: t::EXPLORER_HINT.t().into(),
@@ -354,6 +366,7 @@ pub fn watchlist(path: &Path, bad: &[(usize, String)]) -> Notice {
         also: None,
         ptv: false,
         scene: None,
+        face: None,
         opens: None,
         reveal: Some(path.display().to_string()),
         hint: t::FIX_AND_SAVE.with(&[("name", &name)]),
@@ -383,6 +396,7 @@ pub fn settings_issues(path: &Path, issues: &[String]) -> Notice {
         also: None,
         ptv: false,
         scene: None,
+        face: None,
         opens: None,
         reveal: Some(path.display().to_string()),
         hint: t::ISSUES_HINT.t().into(),
@@ -406,6 +420,7 @@ pub fn newer_settings(path: &Path) -> Notice {
         also: None,
         ptv: false,
         scene: None,
+        face: None,
         opens: None,
         reveal: Some(path.display().to_string()),
         hint: t::NEWER_HINT.t().into(),
@@ -430,6 +445,7 @@ pub fn network_settings(path: &Path, error: &str) -> Notice {
         also: None,
         ptv: false,
         scene: None,
+        face: None,
         opens: None,
         reveal: Some(path.display().to_string()),
         hint: t::NETWORK_HINT.with(&[("name", &name)]),
@@ -451,6 +467,7 @@ pub fn notification_access() -> Notice {
         also: None,
         ptv: false,
         scene: None,
+        face: None,
         opens: None,
         reveal: None,
         hint: t::ACCESS_HINT.t().into(),
@@ -477,6 +494,7 @@ pub fn newer_streamlink(version: &str, have: &str) -> Notice {
         also: None,
         ptv: false,
         scene: None,
+        face: None,
         opens: None,
         reveal: None,
         hint: t::NEWER_STREAMLINK_HINT.with(&[("version", &version)]),
@@ -499,6 +517,7 @@ pub fn no_streamlink() -> Notice {
         also: None,
         ptv: false,
         scene: None,
+        face: None,
         opens: None,
         reveal: None,
         hint: t::NO_STREAMLINK_HINT.t().into(),
@@ -523,6 +542,7 @@ pub fn missing_part(file: &'static str) -> Notice {
         also: None,
         ptv: false,
         scene: None,
+        face: None,
         opens: None,
         reveal: crate::parts::path("pmsd.exe").map(|p| p.display().to_string()),
         hint: t::MISSING_HINT.with(with),
@@ -546,6 +566,7 @@ pub fn stopped_unexpectedly(time: &str, cause: Option<&str>) -> Notice {
         also: None,
         ptv: false,
         scene: None,
+        face: None,
         opens: None,
         reveal: None,
         hint: t::CRASHED_HINT.t().into(),
@@ -573,6 +594,7 @@ pub fn problem(what: &str, error: &str) -> Notice {
         also: None,
         ptv: false,
         scene: None,
+        face: None,
         opens: None,
         reveal: None,
         hint: t::PROBLEM_HINT.t().into(),
@@ -640,6 +662,7 @@ pub fn taskbar_replaced(name: Option<&str>) -> Notice {
         also: None,
         ptv: false,
         scene: None,
+        face: None,
         opens: None,
         reveal: None,
         hint: t::REPLACED_HINT.with(&[("way_back", &way_back)]),
@@ -668,6 +691,7 @@ pub fn toasts_refused(error: &str, around: &[&str]) -> Notice {
         also: None,
         ptv: false,
         scene: None,
+        face: None,
         opens: None,
         reveal: None,
         hint: t::REFUSED_HINT.t().into(),
@@ -689,6 +713,7 @@ pub fn toasts_failed(error: &str) -> Notice {
         also: None,
         ptv: false,
         scene: None,
+        face: None,
         opens: None,
         reveal: None,
         hint: t::FAILED_HINT.t().into(),
@@ -715,6 +740,7 @@ pub fn config(path: &Path, error: &str, kept: bool) -> Notice {
         also: None,
         ptv: false,
         scene: None,
+        face: None,
         opens: None,
         reveal: Some(path.display().to_string()),
         hint: t::CONFIG_HINT.with(&[("now", &now), ("name", &name)]),
@@ -915,10 +941,14 @@ mod tests {
     #[test]
     fn favorites_going_live_are_said_in_few_words() {
         let names = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(favorite_live(&names(&["crab"])).title, "crab is live");
-        assert_eq!(favorite_live(&names(&["crab", "lobster"])).title, "crab and lobster are live");
-        assert_eq!(favorite_live(&names(&["crab", "lobster", "shrimp"])).title, "crab and 2 more are live");
-        assert_eq!(favorite_live(&names(&["crab", "lobster"])).opens.as_deref(), Some("https://www.twitch.tv/crab"));
+        assert_eq!(favorite_live(&names(&["crab"]), None).title, "crab is live");
+        assert_eq!(favorite_live(&names(&["crab", "lobster"]), None).title, "crab and lobster are live");
+        assert_eq!(favorite_live(&names(&["crab", "lobster", "shrimp"]), None).title, "crab and 2 more are live");
+        assert_eq!(favorite_live(&names(&["crab", "lobster"]), None).opens.as_deref(), Some("https://www.twitch.tv/crab"));
+        // The first one's picture goes with it, when there's one; no other notice has anybody's.
+        let face = std::path::PathBuf::from(r"C:\faces\crab.png");
+        assert_eq!(favorite_live(&names(&["crab", "lobster"]), Some(face.clone())).face, Some(face));
+        assert!(favorite_live(&names(&["crab"]), None).face.is_none() && console_spared().face.is_none());
     }
 
     #[test]
@@ -931,7 +961,7 @@ mod tests {
 
     #[test]
     fn a_favorite_going_live_is_up_for_the_usual_time_and_a_problem_for_the_long_one() {
-        assert!(favorite_live(&["one".into()]).brief);
+        assert!(favorite_live(&["one".into()], None).brief);
         assert!(!console_spared().brief && !notification_access().brief);
     }
 

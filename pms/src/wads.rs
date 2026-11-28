@@ -120,6 +120,49 @@ pub fn clear_shaders_in(kept: &Path) -> std::io::Result<usize> {
     Ok(gone)
 }
 
+/// What the console's kept compiled in a folder, for the settings to say: counted, and not touched.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct Kept {
+    /// The folder's there: there's something to show in File Explorer.
+    pub folder: bool,
+    /// How many shaders: one for each name its files go by, whichever of its stages are there.
+    pub shaders: usize,
+    /// What their files take up, in bytes: every one that clearing would take.
+    pub bytes: u64,
+    /// When the newest of those files was written, in seconds since 1970.
+    pub newest: Option<u64>,
+}
+
+impl Kept {
+    /// When the newest was written, as Windows says a time of day where you are, with its date if that isn't today.
+    pub fn newest_said(&self) -> Option<String> {
+        self.newest.map(crate::lastrun::local_time)
+    }
+}
+
+/// What `clear_shaders_in` would take from `kept`: the same files, by the same names, and nothing inside a folder. A folder
+/// that isn't there, or can't be read, has nothing in it. It's a handful of small files, and only what the folder's own
+/// list says of them is read (Windows lists each file's size and time with its name).
+pub fn kept_shaders_in(kept: &Path) -> Kept {
+    let Ok(entries) = std::fs::read_dir(kept) else { return Kept::default() };
+    let mut found = Kept { folder: true, ..Kept::default() };
+    let mut names = std::collections::BTreeSet::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Ok(about) = entry.metadata() else { continue };
+        if !about.is_file() || !is_kept_shader(&name) {
+            continue;
+        }
+        // A shader's stages go by its name, which ends at the first dot, and so does one that was being written.
+        names.insert(name.split('.').next().unwrap_or_default().to_string());
+        found.bytes += about.len();
+        let written = about.modified().ok().and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok()).map(|since| since.as_secs());
+        found.newest = found.newest.max(written);
+    }
+    found.shaders = names.len();
+    found
+}
+
 /// Where WADs are kept. While they're still where an earlier version kept them, and haven't moved (`move_old`), there.
 pub fn dir() -> PathBuf {
     if elsewhere().is_some() {
@@ -412,6 +455,34 @@ mod tests {
         for name in ["..\\x.wad", "a/b.wad", "D:x.wad", "x.txt", ".."] {
             assert!(remove(name).is_err(), "{name}");
         }
+    }
+
+    #[test]
+    fn what_is_kept_is_counted_as_it_would_be_cleared() {
+        let kept = std::env::temp_dir().join(format!("pms-shaders-kept-test-{}", std::process::id()));
+        // No folder: nothing kept, and nothing to show.
+        assert_eq!(kept_shaders_in(&kept), Kept::default());
+        std::fs::create_dir_all(kept.join("somebody's folder")).unwrap();
+        assert_eq!(kept_shaders_in(&kept), Kept { folder: true, ..Kept::default() }, "a folder with nothing of the console's in it");
+        // Two shaders: one whole, and one with a stage that was still being written. What isn't the console's doesn't count.
+        let sizes = [("boot-0123-4.vs", 300), ("boot-0123-4.ps", 2000), ("boot-4567-4.vs", 10), ("boot-4567-4.77-writing", 5), ("notes.txt", 100_000), ("holiday.vs", 100_000)];
+        for (name, size) in sizes {
+            std::fs::write(kept.join(name), vec![0u8; size]).unwrap();
+        }
+        std::fs::write(kept.join("somebody's folder").join("boot-9-4.vs"), "x").unwrap();
+        let before = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        let found = kept_shaders_in(&kept);
+        assert_eq!((found.folder, found.shaders, found.bytes), (true, 2, 2315));
+        assert!(found.newest.is_some_and(|at| at.abs_diff(before) < 3600), "written just now: {:?}", found.newest);
+        // And clearing takes just those: the folder's still there for what isn't the console's, with none of its own in it.
+        assert_eq!(clear_shaders_in(&kept).unwrap(), 4);
+        assert_eq!(kept_shaders_in(&kept), Kept { folder: true, ..Kept::default() });
+        // This test's own files, by name, and its folders once they're empty.
+        for file in [kept.join("notes.txt"), kept.join("holiday.vs"), kept.join("somebody's folder").join("boot-9-4.vs")] {
+            std::fs::remove_file(file).unwrap();
+        }
+        std::fs::remove_dir(kept.join("somebody's folder")).unwrap();
+        std::fs::remove_dir(&kept).unwrap();
     }
 
     /// A zip as releases come: deflated, in a folder named for its version, as Freedoom's and Streamlink's are.

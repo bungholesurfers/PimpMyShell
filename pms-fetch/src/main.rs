@@ -1,20 +1,21 @@
 //! Fetches for the daemon (fetch.rs there), so that what comes from the internet is opened here rather than in it: the HTTPS,
-//! Twitch's preview pictures, decoded, and speed demos, unzipped. The daemon gets back only plain pixels, and bytes it asked
-//! for no more of than it can use. Sandboxed when the settings say, in the strictest kind (LPAC), and then with windows and
+//! Twitch's preview pictures and its channels' own, decoded, and speed demos, unzipped. The daemon gets back only plain pixels,
+//! and bytes it asked for no more of than it can use. Sandboxed when the settings say, in the strictest kind (LPAC), and then with windows and
 //! drawing (win32k) switched off too, which nothing here needs: a JPEG or a zip that took it over would find little to reach.
 //!
 //! It's told on stdin, a line at a time; first `agent <the user agent>`, and `brokered` if its connections through the proxy
 //! are to come from the daemon (broker.rs: in its sandbox, it has no network of its own), then for each fetch:
 //!
-//!   <id> <head|get|post|jpeg|download|lmp> <seconds it may take> <redirects> <most bytes> <proxy, or -> <url>
+//!   <id> <head|get|start|post|jpeg|picture|download|lmp> <seconds it may take> <redirects> <most bytes> <proxy, or -> <url>
 //!
-//! (a `post`'s body is what's after the url's `#`, sent as plain text)
+//! (a `post`'s body is what's after the url's `#`, sent as plain text; a `start` is a `get` that reads no more than the first
+//! `most bytes` of what's there, however much there is, and lets the rest go; a `picture` is a `jpeg` that may be a PNG too)
 //!
 //! and answers each on stdout, as it's done, with a line and then that many bytes:
 //!
 //!   <id> <HTTP status> <bytes that follow> <width> <height>
 //!
-//! (for `jpeg`, the picture as 8-bit RGB, width by height; for `lmp`, a zip's one demo, unzipped; width and height are 0 for
+//! (for `jpeg` and `picture`, the picture as 8-bit RGB, width by height; for `lmp`, a zip's one demo, unzipped; width and height are 0 for
 //! anything but a picture), or `<id> failed <why>`. A
 //! `download` says how far it's got as it goes, `<id> progress <bytes>`, every quarter of a megabyte. A redirect it wasn't to
 //! follow (more than it was allowed) comes back as its status, with where it goes to as the bytes. When
@@ -31,8 +32,13 @@ use std::io::{BufRead, Write};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-/// The largest picture it'll decode, each way: Twitch's previews are 320 by 180.
+/// The largest picture it'll decode, each way: Twitch's previews are 320 by 180, and a channel's own picture 300 by 300 at most.
 const MOST_SIDE: u16 = 1920;
+/// What a PNG's transparent parts are over, once it's plain RGB: a dark gray, as the taskbar's own dark is.
+const UNDER: [u8; 3] = [0x20, 0x20, 0x20];
+/// The most a PNG's decoder may set aside for itself (the pixels it hands back aren't counted in it, and are bounded by MOST_SIDE):
+/// far more than a picture MOST_SIDE wide needs for its rows, and far less than a file made to ask for the lot could have it take.
+const PNG_MOST: usize = 4 << 20;
 
 /// What a fetch came to: its status, the bytes, and for a picture its size.
 struct Got {
@@ -113,7 +119,7 @@ fn asked<'a>(words: &mut impl Iterator<Item = &'a str>, how: &How, progress: &dy
     let connect = Some(Duration::from_secs(20).min(patience));
     let response = match kind {
         "head" => agent.head(url).config().max_redirects(redirects).timeout_connect(connect).timeout_global(Some(patience)).build().call(),
-        "get" | "jpeg" | "download" | "lmp" => agent.get(url).config().max_redirects(redirects).timeout_connect(connect).timeout_global(Some(patience)).build().call(),
+        "get" | "start" | "jpeg" | "picture" | "download" | "lmp" => agent.get(url).config().max_redirects(redirects).timeout_connect(connect).timeout_global(Some(patience)).build().call(),
         // What's after the `#` is the body: nothing of an address after its `#` is ever sent as one.
         "post" => {
             let (address, body) = url.split_once('#').unwrap_or((url, ""));
@@ -128,11 +134,15 @@ fn asked<'a>(words: &mut impl Iterator<Item = &'a str>, how: &How, progress: &dy
         let location = response.headers().get("location").and_then(|l| l.to_str().ok()).unwrap_or_default();
         return Ok(Got { status, body: location.as_bytes().iter().copied().take(4096).collect(), size: (0, 0) });
     }
-    if kind == "head" || status != 200 && (kind == "jpeg" || kind == "lmp") {
+    if kind == "head" || status != 200 && (kind == "jpeg" || kind == "picture" || kind == "lmp") {
         return Ok(Got { status, body: Vec::new(), size: (0, 0) });
     }
     if kind == "download" {
         return Ok(Got { status, body: downloaded(response.into_body().into_reader(), most, progress)?, size: (0, 0) });
+    }
+    // Only how it starts: the rest isn't read, and its connection is let go with it.
+    if kind == "start" {
+        return Ok(Got { status, body: started(response.into_body().into_reader(), most)?, size: (0, 0) });
     }
     let body = response.into_body().with_config().limit(most).read_to_vec().map_err(|e| e.to_string())?;
     if kind == "get" || kind == "post" {
@@ -141,7 +151,7 @@ fn asked<'a>(words: &mut impl Iterator<Item = &'a str>, how: &How, progress: &dy
     if kind == "lmp" {
         return Ok(Got { status, body: demo_in(&body, most)?, size: (0, 0) });
     }
-    let (rgb, size) = decoded(&body)?;
+    let (rgb, size) = if kind == "picture" { pictured(&body)? } else { decoded(&body)? };
     Ok(Got { status, body: rgb, size })
 }
 
@@ -211,6 +221,14 @@ fn downloaded(mut reader: impl std::io::Read, most: u64, progress: &dyn Fn(u64))
     }
 }
 
+/// How `reader`'s bytes start: the first `most` of them, or all there are if that's fewer. Nothing past them is read.
+fn started(reader: impl std::io::Read, most: u64) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    reader.take(most).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    Ok(bytes)
+}
+
 /// What a fault in what was fetched (rather than in fetching it) begins with, so that whoever asked knows it would be the same
 /// every time: fetch.rs's `UNUSABLE`.
 const UNUSABLE: &str = "unusable: ";
@@ -256,9 +274,144 @@ fn decoded(bytes: &[u8]) -> Result<(Vec<u8>, (u16, u16)), String> {
     Ok((rgb, (info.width, info.height)))
 }
 
+/// A picture that's a PNG or a JPEG, told apart by how it starts, as 8-bit RGB, and its size: no bigger than MOST_SIDE each way.
+fn pictured(bytes: &[u8]) -> Result<(Vec<u8>, (u16, u16)), String> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        unpacked(bytes)
+    } else if bytes.starts_with(b"\xff\xd8") {
+        decoded(bytes)
+    } else {
+        Err("a picture that's neither a PNG nor a JPEG".into())
+    }
+}
+
+/// A PNG, as 8-bit RGB, and its size: no bigger than MOST_SIDE each way. What's transparent in it is over UNDER; of one that
+/// moves, it's the first picture. Its decoder may set aside no more than PNG_MOST, whatever the file says is in it.
+fn unpacked(bytes: &[u8]) -> Result<(Vec<u8>, (u16, u16)), String> {
+    let mut decoder = png::Decoder::new_with_limits(std::io::Cursor::new(bytes), png::Limits { bytes: PNG_MOST });
+    // A palette, fewer or more than 8 bits, a color that stands for clear: all as 8 bits a sample, gray or RGB, with alpha or not.
+    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    // Nothing here wants its words or its color profile, and both can be made to unpack to a great deal.
+    decoder.set_ignore_text_chunk(true);
+    decoder.set_ignore_iccp_chunk(true);
+    let mut reader = decoder.read_info().map_err(|e| e.to_string())?;
+    let (width, height) = reader.info().size();
+    if width == 0 || height == 0 || width > u32::from(MOST_SIDE) || height > u32::from(MOST_SIDE) {
+        return Err(format!("a picture {width} by {height}"));
+    }
+    let (color, depth) = reader.output_color_type();
+    let samples = match color {
+        png::ColorType::Grayscale => 1,
+        png::ColorType::GrayscaleAlpha => 2,
+        png::ColorType::Rgb => 3,
+        png::ColorType::Rgba => 4,
+        png::ColorType::Indexed => return Err("a picture still in its palette".into()),
+    };
+    let pixels = width as usize * height as usize;
+    if depth != png::BitDepth::Eight || reader.output_buffer_size() != Some(pixels * samples) {
+        return Err("a picture that isn't the size it says".into());
+    }
+    let mut raw = vec![0; pixels * samples];
+    let frame = reader.next_frame(&mut raw).map_err(|e| e.to_string())?;
+    if (frame.width, frame.height) != (width, height) {
+        return Err("a picture whose first frame is only a part of it".into());
+    }
+    let over = |v: u8, a: u8, under: u8| ((u32::from(v) * u32::from(a) + u32::from(under) * (255 - u32::from(a)) + 127) / 255) as u8;
+    let mut rgb = Vec::with_capacity(pixels * 3);
+    for p in raw.chunks_exact(samples) {
+        rgb.extend_from_slice(&match *p {
+            [v] => [v; 3],
+            [v, a] => UNDER.map(|under| over(v, a, under)),
+            [r, g, b] => [r, g, b],
+            [r, g, b, a] => [over(r, a, UNDER[0]), over(g, a, UNDER[1]), over(b, a, UNDER[2])],
+            _ => UNDER,
+        });
+    }
+    Ok((rgb, (width as u16, height as u16)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A PNG of `width` by `height`, of `color` at `depth`, from `data`; with its palette and how clear each of its colors is, if
+    /// it has one.
+    fn png_of(width: u32, height: u32, color: png::ColorType, depth: png::BitDepth, data: &[u8], palette: Option<(&[u8], &[u8])>) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut encoder = png::Encoder::new(&mut out, width, height);
+        encoder.set_color(color);
+        encoder.set_depth(depth);
+        if let Some((palette, clear)) = palette {
+            encoder.set_palette(palette.to_vec());
+            encoder.set_trns(clear.to_vec());
+        }
+        encoder.write_header().and_then(|mut w| w.write_image_data(data)).unwrap();
+        out
+    }
+
+    #[test]
+    fn a_picture_is_told_by_how_it_starts_and_comes_back_as_plain_rgb() {
+        use png::{BitDepth::*, ColorType::*};
+        let rgb = [10u8, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120];
+        assert_eq!(pictured(&png_of(2, 2, Rgb, Eight, &rgb, None)).unwrap(), (rgb.to_vec(), (2, 2)));
+        // What's clear shows the dark under it, what's solid itself, and half of each is half way.
+        let rgba = [255u8, 0, 0, 255, 255, 255, 255, 0, 255, 255, 255, 128, 0, 0, 0, 255];
+        let flat = pictured(&png_of(2, 2, Rgba, Eight, &rgba, None)).unwrap().0;
+        assert_eq!(flat[..6], [255, 0, 0, UNDER[0], UNDER[1], UNDER[2]]);
+        assert!((140..=146).contains(&flat[6]), "half white over the dark: {}", flat[6]);
+        assert_eq!(flat[9..], [0, 0, 0]);
+        // Gray, gray with alpha, 16 bits, and a palette with a clear color: all 8-bit RGB.
+        assert_eq!(pictured(&png_of(2, 1, Grayscale, Eight, &[0, 200], None)).unwrap().0, [0, 0, 0, 200, 200, 200]);
+        assert_eq!(pictured(&png_of(1, 1, GrayscaleAlpha, Eight, &[200, 0], None)).unwrap().0, UNDER);
+        assert_eq!(pictured(&png_of(1, 1, Rgb, Sixteen, &[0xff, 0xff, 0x80, 0x00, 0, 0], None)).unwrap().0, [0xff, 0x80, 0]);
+        let palette = png_of(2, 1, Indexed, Eight, &[0, 1], Some((&[9, 8, 7, 1, 2, 3], &[255, 0])));
+        assert_eq!(pictured(&palette).unwrap().0, [9, 8, 7, UNDER[0], UNDER[1], UNDER[2]]);
+        // A JPEG still goes the JPEG's way, and what's neither is refused.
+        assert!(pictured(b"\xff\xd8\xff\xe0 not really").is_err());
+        assert!(pictured(b"GIF89a").is_err_and(|e| e.contains("neither")));
+        assert!(pictured(b"").is_err());
+    }
+
+    #[test]
+    fn a_png_made_to_be_trouble_is_refused() {
+        use png::{BitDepth::*, ColorType::*};
+        // Bigger than it may be, either way: refused by what its header says, before anything's set aside for its pixels.
+        let side = u32::from(MOST_SIDE) + 1;
+        assert!(pictured(&png_of(side, 1, Grayscale, Eight, &vec![0; side as usize], None)).is_err_and(|e| e.starts_with("a picture ")));
+        assert!(pictured(&png_of(1, side, Grayscale, Eight, &vec![0; side as usize], None)).is_err());
+        // A header that says four thousand million pixels each way, with next to nothing after it.
+        let mut huge = png_of(1, 1, Rgb, Eight, &[1, 2, 3], None);
+        huge[16..24].copy_from_slice(&[0x7f, 0xff, 0xff, 0xff, 0x7f, 0xff, 0xff, 0xff]);
+        assert!(pictured(&huge).is_err());
+        // Cut short, or with nothing where its pixels should be.
+        let whole = png_of(8, 8, Rgb, Eight, &[7; 192], None);
+        assert!(pictured(&whole[..whole.len() / 2]).is_err());
+        assert!(pictured(&whole[..8]).is_err());
+        // As big as it may be is fine.
+        let most = u32::from(MOST_SIDE);
+        assert_eq!(pictured(&png_of(most, 2, Grayscale, Eight, &vec![5; most as usize * 2], None)).unwrap().1, (MOST_SIDE, 2));
+    }
+
+    #[test]
+    fn a_start_is_no_more_than_was_asked_for() {
+        assert_eq!(started(&[7u8; 1000][..], 100).unwrap().len(), 100);
+        assert_eq!(started(&[7u8; 50][..], 100).unwrap().len(), 50, "all of what's shorter");
+        // What's past the start is never read: a reader that fails there is never asked.
+        struct Fails(usize);
+        impl std::io::Read for Fails {
+            fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+                if self.0 == 0 {
+                    return Err(std::io::Error::other("read past the start"));
+                }
+                let n = into.len().min(self.0);
+                self.0 -= n;
+                into[..n].fill(1);
+                Ok(n)
+            }
+        }
+        assert_eq!(started(Fails(64), 64).unwrap().len(), 64);
+        assert!(started(Fails(64), 65).is_err());
+    }
 
     #[test]
     fn what_isnt_a_jpeg_is_refused() {

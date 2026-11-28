@@ -168,6 +168,12 @@ Type: dirifempty; Name: "{localappdata}\PimpMyShell\vidya"
 ; Streamlink, fetched the same way, and the settings folder PimpMyShell gives it (its own, and each run's).
 Type: filesandordirs; Name: "{localappdata}\PimpMyShell\streamlink"
 Type: filesandordirs; Name: "{localappdata}\PimpMyShell\streamlink-home"
+; The pictures of Twatch TV's favorites, made from what Twitch has for each (twatch/faces.rs), and the notes of who has none: its
+; own files by name, and the folder only if that leaves it empty.
+Type: files; Name: "{localappdata}\PimpMyShell\faces\*.png"
+Type: files; Name: "{localappdata}\PimpMyShell\faces\*.none"
+Type: files; Name: "{localappdata}\PimpMyShell\faces\*.png.*.tmp"
+Type: dirifempty; Name: "{localappdata}\PimpMyShell\faces"
 ; What the sandboxes last said went wrong, and the made-up logins each use goes to the SOCKS proxy as (net.rs).
 Type: files; Name: "{localappdata}\PimpMyShell\sandbox.txt"
 Type: files; Name: "{localappdata}\PimpMyShell\socks-logins.txt"

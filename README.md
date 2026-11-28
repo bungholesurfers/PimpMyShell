@@ -85,7 +85,7 @@ it needs the real thing to be there.
 
 The last thing on the strip is a `screen`: a little TV, on by default, in the spirit of WindowMaker's dockapps. Point at it for
 its remote: channel up and down, Smart-o-Matic™, and power. Smart-o-Matic™ Channel Intelligence knows when you've seen enough:
-a TV left to itself gives each channel as long as it deserves (a glance at the test card, a good long look at the PimpCast), and
+a TV left to itself gives each channel as long as it deserves (a glance at the test card, a good long look at THC), and
 a random while more, so no two sets keep step. When the space station's tank goes up, it cuts to channel 37 for the news flash.
 There's nothing to set, which is the point. Add as many sets as you like in
 Settings > TV, and move them along the taskbar on Settings > Widgets.
@@ -98,14 +98,14 @@ changes where it starts and stops, or turns that off.
 | 2 | The test card |
 | 3 | The crab, bouncing around and changing color, as a DVD player's logo does when it's left alone |
 | 4 | Static |
-| 5 | The PimpCast, a local-weather channel of the sort cable boxes had: it's always going to rain |
+| 5 | THC, The Hustle Channel: local weather of the sort cable boxes had, off a PimpCast box that crashes now and then. It's always going to rain |
 | 37 | Number One: the International Space Station's urine tank, live, below |
 | 304 | The PIMPBOX: a game console plugged into your TVs. POOM (room) plays Doom's games on it |
 | 1295 | [Captain Midnight](https://en.wikipedia.org/wiki/Captain_Midnight_broadcast_signal_intrusion), who took over HBO's satellite feed in April 1986 over the price of scrambling |
 
 Give the console a game on Settings > PIMPBOX and it's on channel 304. (It was on 6 until 0.1.8; a TV left there, and Settings
 > TV's run through the channels, are moved for you.) It comes on with a boot animation of its own, and then
-the demos play in the taskbar. Click the picture to switch Smart-o-Matic off, then again to pop its display out into a window and play: W,
+the demos play in the taskbar. Click the picture to pop its display out into a window and play (Smart-o-Matic stays as it was: its key's on the remote): W,
 A, S and D or the arrows to move, the mouse to turn and shoot, E or space to open doors. The window has the keys and the mouse
 only while there's a game to play, and Ctrl+Alt+G lets go of them. It stays when a game ends (the console comes back on by
 itself, with a shorter animation, and plays it again) and when the console's switched off, and it has the TV's remote and the
@@ -168,6 +168,12 @@ with), channel up and down, and your favorites, live ones lit. Clicking the pict
   end. An A beside them says that's on, and selecting it switches it off; dim, it stays there to switch it back on. With no more to
   come, a purple plus beside the sets says there are favorites left over, and adds a set for good.
 - A notification says when a favorite goes live, unless you turn that off.
+- Your favorites' own pictures, the ones Twitch shows beside a channel's name, go beside theirs: on that notification, in the
+  remote and in Settings. For each favorite PimpMyShell reads the start of its channel's page on www.twitch.tv, which says where
+  the picture is, and fetches it small from Twitch's CDN: one favorite at a time, when it's new to your list and every 14 days
+  after, the same way the looks at who's live go (the proxy too, if those use it). What's kept, in `faces` in PimpMyShell's data
+  folder, is a picture PimpMyShell made itself from the pixels its sandboxed helper decoded, never a file from the internet.
+  `faces = false` under `[twatch]`, or the switch in Settings, and none is fetched or shown.
 - Pictures can stand in for video, only when RAM or VRAM is low (the usual), until you click a set, always, or never. Pictures need
   no Streamlink, and show on battery whatever you've chosen.
 - Live video needs [Streamlink](https://streamlink.github.io/), which Settings downloads on request from the project's
@@ -303,7 +309,8 @@ What it touches, all under your own user (no admin, no services, no drivers):
   Each is rotated at 1 MB with two
   older generations kept, `daemon.1.log` and `daemon.2.log`; about 3 MB each at most. They're here, not in the roaming
   profile, as they're about this PC and written all the time: where the roaming folder is redirected to a network share,
-  each line from inside Explorer would be a network write), `banners.txt`, `tree.txt` (a
+  each line from inside Explorer would be a network write), `faces` (the profile pictures of your Twatch TV favorites, one
+  small PNG each, named after the channel: they say who your favorites are, as your list does), `banners.txt`, `tree.txt` (a
   dump of the taskbar's visual tree), `update-checked.txt` (when updates were last checked), `taskbar-told.txt` (whose
   replaced taskbar we've explained, so that it's only once), `welcomed.txt` (the welcome has been offered), `pms-128.png`,
   `tray-pinned.txt`, `seashell-carried-over.txt` (SeaShell's settings have been brought over once, and never come back),

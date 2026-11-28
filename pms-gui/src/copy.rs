@@ -61,6 +61,7 @@ pub fn setting(id: &str) -> (&str, &str) {
         "twatch.volume" => (s::TWATCH_VOLUME.t(), s::TWATCH_VOLUME_HELP.t()),
         "twatch.metered_pictures" => (s::TWATCH_METERED_PICTURES.t(), s::TWATCH_METERED_PICTURES_HELP.t()),
         "twatch.notify_live" => (s::TWATCH_NOTIFY_LIVE.t(), s::TWATCH_NOTIFY_LIVE_HELP.t()),
+        "twatch.faces" => (s::TWATCH_FACES.t(), s::TWATCH_FACES_HELP.t()),
         "twatch.top_quality" => (s::TWATCH_TOP_QUALITY.t(), s::TWATCH_TOP_QUALITY_HELP.t()),
         "twatch.frame_rate" => (s::TWATCH_FRAME_RATE.t(), s::TWATCH_FRAME_RATE_HELP.t()),
         "twatch.more_sets" => (s::TWATCH_MORE_SETS.t(), s::TWATCH_MORE_SETS_HELP.t()),
@@ -235,6 +236,18 @@ pub fn demos_so_far(known: &[pms::demos::Demo], fired_at_least: u32) -> String {
         s::PIMPBOX_DEMOS_LOOKING.t().to_string()
     } else {
         s::PIMPBOX_DEMOS_SO_FAR.with(&[("plays", &plays), ("checked", &checked), ("waiting", &waiting), ("shown", &shown)])
+    }
+}
+
+/// What the console's kept compiled, in a line: how many shaders, what they take up (in whole KB, and never none for some),
+/// and when the newest was made, as Windows says a time where you are; or that there's nothing yet.
+pub fn shaders_kept(kept: &pms::wads::Kept) -> String {
+    let Some(when) = kept.newest_said().filter(|_| kept.shaders > 0) else { return s::CLEAR_SHADERS_NONE.t().to_string() };
+    let kb = kept.bytes.div_ceil(1024);
+    if kept.shaders == 1 {
+        s::CLEAR_SHADERS_KEPT_ONE.with(&[("kb", &kb), ("when", &when)])
+    } else {
+        s::CLEAR_SHADERS_KEPT.with(&[("shaders", &kept.shaders), ("kb", &kb), ("when", &when)])
     }
 }
 
@@ -446,6 +459,22 @@ mod tests {
         assert_eq!(labels.len(), SAMPLE_CARDS.len(), "no two say the same");
         let (title, desc) = TOASTS_TEST;
         assert!(!title.t().ends_with('.') && !desc.t().ends_with('.'));
+    }
+
+    #[test]
+    fn what_the_console_keeps_compiled_is_said_in_a_line() {
+        use pms::wads::Kept;
+        // Nothing, with no folder or an empty one; then how many, how big (a part of a KB is a KB) and since when.
+        let none = shaders_kept(&Kept::default());
+        assert_eq!(none, shaders_kept(&Kept { folder: true, ..Kept::default() }));
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        let one = shaders_kept(&Kept { folder: true, shaders: 1, bytes: 2049, newest: Some(now) });
+        let three = shaders_kept(&Kept { folder: true, shaders: 3, bytes: 300_000, newest: Some(now) });
+        assert!(one != none && one.contains('1') && one.contains("3 KB"), "{one}");
+        assert!(three.contains('3') && three.contains("293 KB") && three != one, "{three}");
+        for said in [&none, &one, &three] {
+            assert!(!said.contains('{') && !said.ends_with('.'), "{said}");
+        }
     }
 
     #[test]

@@ -487,6 +487,19 @@ fn card_style(cfg: &crate::config::Toasts, n: &Incoming) -> &'static str {
     }
 }
 
+/// The card for notice `n` of ours, under `logo` (PimpMyShell's, or PTV's for what PTV tells you). One with a picture of who it's
+/// about (a favorite that's gone live) shows that where the logo would be, round, as Windows' own cards show somebody's, and
+/// the logo small beside the name.
+fn notice_card(id: u32, n: &Notice, logo: Option<PathBuf>) -> Incoming {
+    let mut card = Incoming::own(id, &n.title, &n.body, logo);
+    (card.ptv, card.scene, card.app) = (n.ptv, n.scene, if n.ptv { "PTV".into() } else { card.app });
+    card.long = !n.brief;
+    if let Some(face) = &n.face {
+        (card.icon, card.logo, card.circle) = (card.logo.take(), Some(face.clone()), true);
+    }
+    card
+}
+
 /// When a card shown now for `ms` leaves: never, for 0.
 fn time_up(now: Instant, ms: u32) -> Option<Instant> {
     (ms > 0).then(|| now + Duration::from_millis(ms as u64))
@@ -830,7 +843,9 @@ impl Daemon {
             });
         }
         if !asked.went_live.is_empty() {
-            self.notices.raise(notices::favorite_live(&asked.went_live));
+            // With the first one's own picture, if the settings have those and it's been fetched.
+            let face = asked.went_live.first().and_then(|first| crate::twatch::face(&self.config, first));
+            self.notices.raise(notices::favorite_live(&asked.went_live, face));
         }
         if self.screens.take_spared() {
             self.notices.raise(notices::console_spared());
@@ -2014,13 +2029,11 @@ impl Daemon {
         if self.notices.any_due(now) && toasts::windows_accepts_toasts() {
             let logo = tray::logo_file().ok();
             for (id, n) in self.notices.due(now) {
-                log(format!("notice: {}", n.title));
+                // What it's about, and not what it says: a favorite going live is news with a name in it, which the logs leave out.
+                log(format!("notice: {}", n.key));
                 // What PTV tells you has PTV's logo on it.
                 let logo = if n.ptv { tray::ptv_logo_file().ok().or_else(|| logo.clone()) } else { logo.clone() };
-                let mut card = Incoming::own(id, &n.title, &n.body, logo);
-                (card.ptv, card.scene, card.app) = (n.ptv, n.scene, if n.ptv { "PTV".into() } else { card.app });
-                card.long = !n.brief;
-                f.queue.push_back(card);
+                f.queue.push_back(notice_card(id, &n, logo));
             }
         }
         // The sample cards that were asked for (the settings' Test buttons): now, whatever Windows holds back, as somebody's
@@ -2793,6 +2806,27 @@ mod tests {
         assert_eq!((card_style(&Toasts::default(), &news), card_style(&all_gold, &news), card_style(&all_plain, &news)), ("ptv-fill", "pimped", ""));
         let mail = Incoming::test(2, "mail");
         assert_eq!((card_style(&Toasts::default(), &mail), card_style(&all_gold, &mail)), ("", "pimped"));
+    }
+
+    /// The card that says a favorite's live shows the favorite's own picture, round, with our logo small beside the name; with
+    /// no picture, it's the card it always was.
+    #[test]
+    fn the_card_for_a_favorite_gone_live_carries_their_picture() {
+        let (logo, face) = (PathBuf::from(r"C:\data\logo.png"), PathBuf::from(r"C:\data\faces\crab.png"));
+        let live = |face: Option<PathBuf>| notice_card(7, &notices::favorite_live(&["crab".to_string(), "lobster".to_string()], face), Some(logo.clone()));
+        let card = live(Some(face.clone()));
+        assert_eq!((card.logo.as_ref(), card.circle, card.icon.as_ref()), (Some(&face), true, Some(&logo)));
+        assert_eq!((card.id, card.title.as_str(), card.app.as_str(), card.long), (7, "crab and lobster are live", "PimpMyShell", false));
+        let said = card.command(5000, "", 1, None, &[]);
+        assert!(said.contains(r"logo=C:\data\faces\crab.png") && said.contains("circle=1") && said.contains(r"icon=C:\data\logo.png"), "{said}");
+        // Without one: our logo, square, and no small one.
+        let plain = live(None);
+        assert_eq!((plain.logo.as_ref(), plain.circle, plain.icon.as_ref()), (Some(&logo), false, None));
+        let said = plain.command(5000, "", 1, None, &[]);
+        assert!(said.contains(r"logo=C:\data\logo.png") && said.contains("circle=0") && !said.contains("faces"), "{said}");
+        // Any other notice is as it was, too.
+        let other = notice_card(8, &notices::console_spared(), Some(logo.clone()));
+        assert_eq!((other.logo.as_ref(), other.circle, other.icon.as_ref(), other.long), (Some(&logo), false, None, true));
     }
 
     #[test]
