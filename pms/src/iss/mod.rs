@@ -3,13 +3,18 @@
 //! planted, and the flag's the tank (look.rs).
 //!
 //! - **Only when it's on.** It goes online (`Use::Iss`, by pms-fetch.exe, through the proxy when the network settings say) only
-//!   once the settings say so (`[iss] online`, off unless you switch it on); then in the background, whatever the TVs are
-//!   showing, so that a flush is told and played when it happens. A TV on the channel costs no more requests: it shows the last.
+//!   while the settings say so (`[iss] online`, on unless you switch it off) and there's a TV on the taskbar; then in the
+//!   background, whatever the TVs are showing, so that a flush is told and played when it happens. A TV on the channel costs
+//!   no more requests: it shows the last.
 //! - **How often follows the tank** (plan.rs): every 15 minutes while it fills; while it drains, a third of the time it'll take to
-//!   empty (a minute to 15); live (TLCP long polling, tlcp.rs) when it's nearly empty, until it has. Away from the PC or on
-//!   battery, twice as long between looks, and never live.
-//! - **A look** is one GET, a snapshot of all five items, in a session that ends by itself (made to be kept no time at all). A
+//!   empty (a minute to 15); every minute at the bottom; live (TLCP long polling, tlcp.rs) for the last percent, until it's
+//!   empty. Away from the PC or on battery, twice as long between looks, and never live.
+//! - **A look** is one POST, a snapshot of all five items, in a session that ends by itself (made to be kept no time at all). A
 //!   live session's ended when it's done with, as the server would otherwise keep it a while.
+//! - **It's somebody else's server**, and everybody's PimpMyShell watches the one tank. So: the first look of a run comes a
+//!   little after it starts, by chance; live is short, never asks more than once in `POLL_FLOOR`, and is given up for the
+//!   drain when its sessions keep being lost or it's gone on too long (`LIVE_MOST`); and a server that says no (an HTTP error,
+//!   a session refused) is left alone for longer than one that only couldn't be reached (`failed`, `backoff`).
 //! - **What moves:** the flag rippling for 2 s when a new value comes (the pee sloshing, and a drop falling in if it rose), and
 //!   the flush's whirlpool for 3 s; and, while somebody's at the PC, a little now and then (ambient.rs): the astronaut fidgets,
 //!   the ISS goes over, lower thirds pop on, the bug drips. Between those, nothing is sent: each new picture costs Explorer a
@@ -55,6 +60,17 @@ use look::{Card, Fill, OnAir, Scene, Tone};
 pub const CHANNEL: u32 = pms_screen::ISS_CHANNEL;
 /// How long the server's asked to hold a live poll for something to say (it has a limit of its own, 30 s).
 const LONG_POLL_MS: u32 = 30_000;
+/// The least from one live poll's start to the next's: whatever the server answers, and however soon.
+const POLL_FLOOR: Duration = Duration::from_secs(10);
+/// The longest it's live at a stretch: the last percent takes five or six minutes. Past this something's not as it seems
+/// (a tank that sits there, a reading that never comes), and it's a look a minute for `NO_LIVE` instead.
+const LIVE_MOST: Duration = Duration::from_secs(20 * 60);
+/// How long it isn't live again after a stretch that went on too long, or that lost its session `LIVE_LOST` times.
+const NO_LIVE: Duration = Duration::from_secs(30 * 60);
+const LIVE_LOST: u32 = 2;
+/// How long after it's switched on (PimpMyShell starting, mostly) the first look may come, in seconds: somewhere in here, by
+/// chance, so that everybody who starts their PC on the hour doesn't ask together.
+const FIRST_LOOK: (u64, u64) = (5, 60);
 /// The flushed look stays this long after the flush, in seconds.
 const FLUSH_SHOWN: i64 = 15 * 60;
 /// Under this, it's still just been flushed.
@@ -83,6 +99,26 @@ pub struct Reading {
     pub drinking: Option<f32>,
     /// Whether the ground has the station's signal.
     pub signal: Option<bool>,
+}
+
+impl Reading {
+    /// This, with what it says nothing of as `before` had it: a live reading has only the urine tank and its processor, and
+    /// not when they last changed (tlcp.rs's `TANKS`); and a look's answer can come before all of its items have. A level
+    /// that isn't what it was has changed now.
+    fn keeping(mut self, before: &Reading) -> Reading {
+        self.urine = self.urine.or(before.urine);
+        self.processor = self.processor.or(before.processor);
+        self.signal = self.signal.or(before.signal);
+        self.waste = self.waste.or(before.waste);
+        self.drinking = self.drinking.or(before.drinking);
+        if self.urine_at.is_none() {
+            self.urine_at = if self.urine == before.urine { before.urine_at } else { Some(unix()) };
+        }
+        if self.processor_at.is_none() {
+            self.processor_at = if self.processor == before.processor { before.processor_at } else { Some(unix()) };
+        }
+        self
+    }
 }
 
 fn reading(known: &tlcp::Known, now: i64) -> Reading {
@@ -278,10 +314,13 @@ fn took(feed: &mut Feed, r: Reading, now: i64, notify: bool) {
     feed.now.failures = 0;
 }
 
+/// A look, or a live poll, that got nothing: once for one that couldn't be reached, three times over for a server that
+/// answered and said no (`REFUSED`), which is then left alone for 8 minutes the first time and an hour the second.
 fn failed(why: &str) {
     if let Ok(mut feed) = FEED.lock() {
-        feed.now.failures += 1;
-        if feed.now.failures == 1 || feed.now.failures == 3 {
+        let before = feed.now.failures;
+        feed.now.failures = before.saturating_add(if why.starts_with(REFUSED) { 3 } else { 1 });
+        if before == 0 || (before < 3 && feed.now.failures >= 3) {
             crate::log(format!("Number One: no telemetry ({} in a row): {why}", feed.now.failures));
         }
     }
@@ -299,12 +338,18 @@ fn ask(url: &str, patience: Duration) -> Result<String, String> {
     if let Some(file) = source() {
         return std::fs::read_to_string(&file).map_err(|e| format!("PMS_ISS_SOURCE: {e}"));
     }
-    let got = crate::fetch::fetch(crate::net::Use::Iss, crate::fetch::Kind::Get, url, patience, 0, 256 << 10)?;
+    // A POST: the protocol's name in the address, and the rest as the body (pms-fetch sends what's after the `#`).
+    let posted = url.replacen('&', "#", 1);
+    let got = crate::fetch::fetch(crate::net::Use::Iss, crate::fetch::Kind::Post, &posted, patience, 0, 256 << 10)?;
     if got.status != 200 {
-        return Err(format!("HTTP {}", got.status));
+        return Err(format!("{REFUSED}HTTP {}", got.status));
     }
     Ok(String::from_utf8_lossy(&got.body).into_owned())
 }
+
+/// What a failure begins with when the server answered, and said no (an HTTP error, a session ended or refused): it's left
+/// alone for longer than when it only couldn't be reached (`failed`).
+const REFUSED: &str = "the server said no: ";
 
 /// What a session's answer says: its id, if it's a new one, and what it knows now. An error if the session's over or refused.
 fn read(answer: &str, subs: &[(u32, &'static [&'static str], &'static [&'static str])], known: &mut tlcp::Known) -> Result<(Option<String>, bool), String> {
@@ -316,8 +361,8 @@ fn read(answer: &str, subs: &[(u32, &'static [&'static str], &'static [&'static 
                 known.take(subs, sub, item, &fields);
                 any = true;
             }
-            tlcp::Line::End(why) => return Err(format!("the session ended: {why}")),
-            tlcp::Line::Refused(why) => return Err(format!("refused: {why}")),
+            tlcp::Line::End(why) => return Err(format!("{REFUSED}the session ended: {why}")),
+            tlcp::Line::Refused(why) => return Err(format!("{REFUSED}refused: {why}")),
             tlcp::Line::Loop | tlcp::Line::Other => {}
         }
     }
@@ -329,7 +374,7 @@ fn check() {
     let subs = tlcp::subscriptions(false);
     let mut known = tlcp::Known::default();
     match ask(&tlcp::snapshot(), Duration::from_secs(20)).and_then(|a| read(&a, &subs, &mut known)) {
-        Ok(_) if !known.is_empty() => answered(reading(&known, unix())),
+        Ok(_) if !known.is_empty() => answered(with_last(&known)),
         Ok(_) => failed("an answer with nothing in it"),
         Err(e) => failed(&e),
     }
@@ -348,10 +393,23 @@ struct Live {
     known: tlcp::Known,
 }
 
-/// Live: a session made, or the next long poll of the one there is. Each takes up to half a minute.
-fn live(session: &mut Option<Live>) {
+/// What `known` comes to as a reading, with what it has nothing of as the last reading had it: live doesn't ask for the other
+/// tanks or for when the level last changed, and a look's answer can be short of an item or two.
+fn with_last(known: &tlcp::Known) -> Reading {
+    let now = reading(known, unix());
+    let before = FEED.lock().ok().and_then(|f| f.now.reading.clone());
+    match before {
+        Some(before) => now.keeping(&before),
+        None => now,
+    }
+}
+
+/// Live: a session made, or the next long poll of the one there is. Each takes up to half a minute, and never less than
+/// `POLL_FLOOR`. False if it went wrong: no session to be had, or the one there was lost.
+fn live(session: &mut Option<Live>) -> bool {
     let subs = tlcp::subscriptions(true);
-    match session {
+    let began = Instant::now();
+    let went = match session {
         None => {
             let mut known = tlcp::Known::default();
             match ask(&tlcp::live(), Duration::from_secs(20)).and_then(|a| read(&a, &subs, &mut known)) {
@@ -360,34 +418,52 @@ fn live(session: &mut Option<Live>) {
                     if let Err(e) = ask(&tlcp::add_signal(&id), Duration::from_secs(20)).and_then(|a| read(&a, &subs, &mut known)) {
                         crate::log(format!("Number One: live, but without the signal: {e}"));
                     }
-                    answered(reading(&known, unix()));
+                    answered(with_last(&known));
                     *session = Some(Live { id, known });
+                    true
                 }
                 Ok((None, _)) => {
                     failed("no session");
-                    std::thread::sleep(Duration::from_secs(60));
+                    false
                 }
                 Err(e) => {
                     failed(&e);
-                    std::thread::sleep(Duration::from_secs(60));
+                    false
                 }
             }
         }
         // Each answer, changes or none, is a reading: the time that passes without a fall counts too.
         Some(s) => match ask(&tlcp::poll(&s.id, LONG_POLL_MS), Duration::from_secs(60)).and_then(|a| read(&a, &subs, &mut s.known)) {
-            Ok(_) => answered(reading(&s.known, unix())),
+            Ok(_) => {
+                answered(with_last(&s.known));
+                true
+            }
+            // Lost: it counts as a failure, so that a server that takes sessions and then drops them isn't made a new one
+            // every few seconds (as it was until 2026-11-28: nothing counted here, and the next session's snapshot cleared
+            // what had been).
             Err(e) => {
-                crate::log(format!("Number One: the live session's over ({e}): a new one"));
+                crate::log(format!("Number One: the live session's over ({e})"));
                 *session = None;
-                std::thread::sleep(Duration::from_secs(5));
+                failed(&e);
+                false
             }
         },
-    }
+    };
+    // Never sooner than this, whatever came and however fast: an answer that comes at once, every time, isn't asked for at
+    // the speed it comes.
+    std::thread::sleep(POLL_FLOOR.saturating_sub(began.elapsed()));
+    went
 }
 
 /// Looks at the station, as often as the tank wants (plan.rs), for as long as it's switched on.
 fn checker() {
     let mut session: Option<Live> = None;
+    // Live: since when, this stretch; how many times it's lost its session in it; and until when it isn't to be live again.
+    let (mut live_since, mut live_lost, mut no_live_until): (Option<Instant>, u32, Option<Instant>) = (None, 0, None);
+    // The first look of a run, a little while in: not everybody's at the moment their PCs start.
+    if source().is_none() && LAST_TRY.lock().is_ok_and(|l| l.is_none()) {
+        std::thread::sleep(Duration::from_secs(crate::update::random_secs(FIRST_LOOK)));
+    }
     loop {
         let w = WANTED.lock().map(|w| *w).unwrap_or(QUIET);
         let trying = source().is_some();
@@ -413,10 +489,25 @@ fn checker() {
         });
         let Ok(step) = step else { return };
         let failures = FEED.lock().map(|f| f.now.failures).unwrap_or(0);
+        if step.mode != plan::Mode::Live {
+            (live_since, live_lost) = (None, 0);
+        }
+        let live_allowed = no_live_until.is_none_or(|until| Instant::now() >= until);
         let every = match step.mode {
-            // Live only while the server answers: one that's failing is given time, below.
-            plan::Mode::Live if !trying && failures < 2 => {
-                live(&mut session);
+            // Live only while the server answers (one that's failing is given time, below), and not for ever: a stretch that's
+            // gone on too long, or keeps losing its session, is given up for a while, for a look a minute.
+            plan::Mode::Live if !trying && failures < 2 && live_allowed => {
+                let since = *live_since.get_or_insert_with(Instant::now);
+                if !live(&mut session) {
+                    live_lost += 1;
+                }
+                if live_lost >= LIVE_LOST || since.elapsed() >= LIVE_MOST {
+                    crate::log(format!("Number One: no more live for {} minutes ({}): a look a minute instead", NO_LIVE.as_secs() / 60, if live_lost >= LIVE_LOST { "its session was lost twice" } else { "it's gone on too long" }));
+                    (no_live_until, live_since, live_lost) = (Some(Instant::now() + NO_LIVE), None, 0);
+                    if let Some(s) = session.take() {
+                        end(&s.id);
+                    }
+                }
                 continue;
             }
             // Trying it out, every few seconds: the file's there to be changed by hand.
@@ -439,11 +530,16 @@ fn checker() {
     }
 }
 
-/// After `n` failed looks in a row, at least this long before the next: 2, 4, 8, 16, 32 minutes, then an hour. The server's a
-/// public one that nobody pays for (Lightstreamer's push.lightstreamer.com, relaying NASA's feed): one that's struggling, or
-/// saying no, isn't to be asked again and again by everybody's PimpMyShell at once.
+/// After `n` failed looks in a row (`failed` counts a refusal as three), at least this long before the next: 2, 4, 8, 16, 32
+/// minutes, then an hour, and from the ninth six hours. The server's a public one that nobody pays for (Lightstreamer's
+/// push.lightstreamer.com, relaying NASA's feed): one that's struggling, or saying no, isn't to be asked again and again by
+/// everybody's PimpMyShell at once, and one that's gone for good isn't to be asked every hour for ever.
 fn backoff(n: u32) -> Duration {
-    if n == 0 { Duration::ZERO } else { Duration::from_secs(60 * (1u64 << n.min(6)).min(60)) }
+    match n {
+        0 => Duration::ZERO,
+        1..=8 => Duration::from_secs(60 * (1u64 << n.min(6)).min(60)),
+        _ => Duration::from_secs(6 * 3600),
+    }
 }
 
 /// Whether it's just been flushed, as of `at`: for a quarter of an hour, while the tank's still nearly empty.
@@ -1380,11 +1476,22 @@ mod tests {
     }
 
     #[test]
-    fn a_failing_server_is_given_longer_and_longer_up_to_an_hour() {
+    fn a_failing_server_is_given_longer_and_longer_and_one_that_says_no_longer_still() {
         let mins = |n| backoff(n).as_secs() / 60;
         assert_eq!(backoff(0), Duration::ZERO);
-        assert_eq!((1..=7).map(mins).collect::<Vec<_>>(), [2, 4, 8, 16, 32, 60, 60]);
-        assert_eq!(mins(1000), 60);
+        assert_eq!((1..=8).map(mins).collect::<Vec<_>>(), [2, 4, 8, 16, 32, 60, 60, 60]);
+        assert_eq!((mins(9), mins(1000)), (360, 360), "gone for good: four times a day, not every hour for ever");
+        // A refusal counts for three: 8 minutes, an hour, then six hours at a time.
+        assert_eq!([3, 6, 9].map(mins), [8, 60, 360]);
+        // What live doesn't ask for is as the last look had it; a level that's changed has changed now.
+        let before = Reading { urine: Some(7.0), urine_at: Some(100), processor: Some(16), processor_at: Some(50), waste: Some(81.0), drinking: Some(66.0), signal: Some(true) };
+        let same = Reading { urine: Some(7.0), processor: Some(16), signal: Some(true), ..Default::default() }.keeping(&before);
+        assert_eq!(same, before);
+        // A look that came back with only the waste water in it: the rest is as it was.
+        assert_eq!(Reading { waste: Some(82.0), ..Default::default() }.keeping(&before), Reading { waste: Some(82.0), ..before.clone() });
+        let fallen = Reading { urine: Some(6.0), processor: Some(16), signal: Some(true), ..Default::default() }.keeping(&before);
+        assert_eq!((fallen.urine, fallen.waste, fallen.drinking, fallen.processor_at), (Some(6.0), Some(81.0), Some(66.0), Some(50)));
+        assert!(fallen.urine_at.is_some_and(|at| at > 100));
     }
 
     #[test]

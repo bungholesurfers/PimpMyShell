@@ -6,7 +6,9 @@
 //! It's told on stdin, a line at a time; first `agent <the user agent>`, and `brokered` if its connections through the proxy
 //! are to come from the daemon (broker.rs: in its sandbox, it has no network of its own), then for each fetch:
 //!
-//!   <id> <head|get|jpeg|download|lmp> <seconds it may take> <redirects> <most bytes> <proxy, or -> <url>
+//!   <id> <head|get|post|jpeg|download|lmp> <seconds it may take> <redirects> <most bytes> <proxy, or -> <url>
+//!
+//! (a `post`'s body is what's after the url's `#`, sent as plain text)
 //!
 //! and answers each on stdout, as it's done, with a line and then that many bytes:
 //!
@@ -108,12 +110,18 @@ fn asked<'a>(words: &mut impl Iterator<Item = &'a str>, how: &How, progress: &dy
     let most: u64 = most.parse().map_err(|_| "how many bytes")?;
     let agent = agent(how, (proxy != "-").then_some(proxy))?;
     // How long it may take and how far it may be sent on are this fetch's own; the connection may be one from before.
-    let request = match kind {
-        "head" => agent.head(url),
-        "get" | "jpeg" | "download" | "lmp" => agent.get(url),
+    let connect = Some(Duration::from_secs(20).min(patience));
+    let response = match kind {
+        "head" => agent.head(url).config().max_redirects(redirects).timeout_connect(connect).timeout_global(Some(patience)).build().call(),
+        "get" | "jpeg" | "download" | "lmp" => agent.get(url).config().max_redirects(redirects).timeout_connect(connect).timeout_global(Some(patience)).build().call(),
+        // What's after the `#` is the body: nothing of an address after its `#` is ever sent as one.
+        "post" => {
+            let (address, body) = url.split_once('#').unwrap_or((url, ""));
+            agent.post(address).header("Content-Type", "text/plain").config().max_redirects(redirects).timeout_connect(connect).timeout_global(Some(patience)).build().send(body)
+        }
         other => return Err(format!("{other}: not something it does")),
-    };
-    let response = request.config().max_redirects(redirects).timeout_connect(Some(Duration::from_secs(20).min(patience))).timeout_global(Some(patience)).build().call().map_err(|e| e.to_string())?;
+    }
+    .map_err(|e| e.to_string())?;
     let status = response.status().as_u16();
     // A redirect it wasn't to follow: where to, for whoever asked to follow it (or not) themselves.
     if (300..400).contains(&status) {
@@ -127,7 +135,7 @@ fn asked<'a>(words: &mut impl Iterator<Item = &'a str>, how: &How, progress: &dy
         return Ok(Got { status, body: downloaded(response.into_body().into_reader(), most, progress)?, size: (0, 0) });
     }
     let body = response.into_body().with_config().limit(most).read_to_vec().map_err(|e| e.to_string())?;
-    if kind == "get" {
+    if kind == "get" || kind == "post" {
         return Ok(Got { status, body, size: (0, 0) });
     }
     if kind == "lmp" {

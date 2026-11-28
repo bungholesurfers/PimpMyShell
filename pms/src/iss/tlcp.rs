@@ -1,5 +1,7 @@
-//! What Lightstreamer's TLCP says, as NASA's ISSLive! telemetry comes by it: the requests, as addresses (every one is a plain
-//! GET, its parameters in the query string, which TLCP allows), and the lines that come back.
+//! What Lightstreamer's TLCP says, as NASA's ISSLive! telemetry comes by it: the requests, as addresses with their parameters
+//! in the query string, and the lines that come back. They're sent as POSTs, `LS_protocol` in the address and the rest as
+//! the body (iss's `ask` cuts them there): TLCP allows a plain GET, and "strongly discourages" it, as something in between
+//! may send a GET again by itself, and these aren't requests that can be made twice for nothing.
 //!
 //! An update is `U,<subscription>,<item>,<field>|<field>|...`: the item a position in the subscription's group, counting from 1,
 //! and each field the next of its schema. In a later update an empty field is one that hasn't changed, `^3` three that haven't, `#`
@@ -27,10 +29,13 @@ pub const CLOCK: &str = "TIME_000001";
 /// What a check asks for, in this order: the item numbers in its answer are places in it.
 pub const ITEMS: [&str; 5] = [URINE, PROCESSOR, WASTE, DRINKING, CLOCK];
 const FIELDS: [&str; 3] = ["Value", "TimeStamp", "Status.Class"];
-/// Live, the tanks and the processor are one subscription, with no `Status.Class`, and the clock another, with only that: the
-/// clock's `Value` is the time, which changes every second, and would answer every long poll at once.
-pub const TANKS: [&str; 4] = [URINE, PROCESSOR, WASTE, DRINKING];
-const TANK_FIELDS: [&str; 2] = ["Value", "TimeStamp"];
+/// Live, the urine tank and its processor are one subscription, their `Value` and nothing else, and the clock another, with
+/// only its `Status.Class`: a long poll is answered when anything it subscribes to changes, and the clock's `Value` (the time)
+/// changes every second, as the other tanks' `TimeStamp` does every couple of seconds, whether their levels change or not.
+/// With those in it (as it was until 2026-11-28), "live" was a request every few seconds from everybody at once. The other
+/// tanks, and when the level last changed, stay as the last look had them (`Reading::keeping`).
+pub const TANKS: [&str; 2] = [URINE, PROCESSOR];
+const TANK_FIELDS: [&str; 1] = ["Value"];
 const SIGNAL_FIELDS: [&str; 1] = ["Status.Class"];
 /// The class `Status.Class` has while there's a signal.
 pub const SIGNAL: &str = "24";
@@ -39,10 +44,16 @@ fn spaced(words: &[&str]) -> String {
     words.join("%20")
 }
 
-/// One check: a session made, with every item's snapshot in its answer, and nothing waited for.
+/// How long the server may hold a look's answer for something to put in it, in milliseconds. With none (as it was until
+/// 2026-11-28) it answered at once, snapshot or no snapshot: tried by hand, one look in three came back without some of its
+/// items, and now and then with none. It doesn't wait when it has them, which is nearly always in well under a second.
+const LOOK_WAITS: u32 = 2000;
+
+/// One check: a session made, with every item's snapshot in its answer (or what of it had come: iss's `with_last` keeps the
+/// rest as it was), and kept no time at all.
 pub fn snapshot() -> String {
     format!(
-        "{SERVER}create_session.txt?LS_protocol={PROTOCOL}&LS_adapter_set=ISSLIVE&LS_cid={CLIENT}&LS_polling=true&LS_polling_millis=0&LS_idle_millis=0&LS_op=add&LS_subId=1&LS_group={}&LS_schema={}&LS_mode=MERGE&LS_snapshot=true",
+        "{SERVER}create_session.txt?LS_protocol={PROTOCOL}&LS_adapter_set=ISSLIVE&LS_cid={CLIENT}&LS_polling=true&LS_polling_millis=0&LS_idle_millis={LOOK_WAITS}&LS_op=add&LS_subId=1&LS_group={}&LS_schema={}&LS_mode=MERGE&LS_snapshot=true",
         spaced(&ITEMS),
         spaced(&FIELDS)
     )
@@ -251,7 +262,7 @@ mod tests {
     fn the_check_is_the_address_that_worked() {
         assert_eq!(
             snapshot(),
-            "https://push.lightstreamer.com/lightstreamer/create_session.txt?LS_protocol=TLCP-2.5.0&LS_adapter_set=ISSLIVE&LS_cid=mgQkwtwdysogQz2BJ4Ji%20kOj2Bg&LS_polling=true&LS_polling_millis=0&LS_idle_millis=0&LS_op=add&LS_subId=1&LS_group=NODE3000005%20NODE3000004%20NODE3000008%20NODE3000009%20TIME_000001&LS_schema=Value%20TimeStamp%20Status.Class&LS_mode=MERGE&LS_snapshot=true"
+            "https://push.lightstreamer.com/lightstreamer/create_session.txt?LS_protocol=TLCP-2.5.0&LS_adapter_set=ISSLIVE&LS_cid=mgQkwtwdysogQz2BJ4Ji%20kOj2Bg&LS_polling=true&LS_polling_millis=0&LS_idle_millis=2000&LS_op=add&LS_subId=1&LS_group=NODE3000005%20NODE3000004%20NODE3000008%20NODE3000009%20TIME_000001&LS_schema=Value%20TimeStamp%20Status.Class&LS_mode=MERGE&LS_snapshot=true"
         );
         for url in [snapshot(), live(), add_signal("S1"), poll("S1", 30_000), destroy("S1")] {
             assert!(url.starts_with("https://") && !url.contains(' '), "{url}");
@@ -297,8 +308,12 @@ mod tests {
         let live = subscriptions(true);
         let mut known = Known::default();
         known.take(&live, 2, 1, &fields("9"));
-        known.take(&live, 1, 4, &fields("72.99|7710.1"));
-        assert_eq!((known.get(CLOCK, "Status.Class"), known.number(DRINKING, "Value")), (Some("9"), Some(72.99)));
+        known.take(&live, 1, 1, &fields("7"));
+        known.take(&live, 1, 2, &fields("16"));
+        // The other tanks aren't in it: their time stamps change every couple of seconds, and would answer every poll.
+        known.take(&live, 1, 4, &fields("72.99"));
+        assert_eq!((known.get(CLOCK, "Status.Class"), known.number(URINE, "Value"), known.number(PROCESSOR, "Value"), known.number(DRINKING, "Value")), (Some("9"), Some(7.0), Some(16.0), None));
+        assert!(super::live().contains("LS_group=NODE3000005%20NODE3000004&LS_schema=Value&"), "{}", super::live());
     }
 
     #[test]

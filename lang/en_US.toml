@@ -1343,7 +1343,7 @@ try_half = "Streamlink worked, but the video service didn't: {error}"
 try_failed = "That didn't work: {error}"
 try_no_streamlink = "Streamlink isn't installed. It's under Twatch TV."
 iss = "The ISS's urine tank"
-iss_about = "While Number One is switched on (under TV) and there's a TV on your taskbar, in the background: NASA's ISSLive! telemetry, from https://push.lightstreamer.com, a snapshot of five readings (the urine tank, its processor, the waste and drinking water, and whether the station has a signal). Every 15 minutes while the tank fills, more often as it drains, live for the last few minutes before it's empty; half as often while you're away or on battery. About 100 to 150 requests a day. Nothing goes with the request but Lightstreamer's public client id for demos"
+iss_about = "While Number One is switched on (under TV) and there's a TV on your taskbar, in the background: NASA's ISSLive! telemetry, from https://push.lightstreamer.com, a snapshot of five readings (the urine tank, its processor, the waste and drinking water, and whether the station has a signal). Every 15 minutes while the tank fills, more often as it drains, every minute near the bottom, and live for the last percent before it's empty (five to ten minutes); half as often while you're away or on battery, and never live then. About 100 to 120 requests a day. Nothing goes with a request but the client id Lightstreamer's protocol has every program of this kind send, and the User-Agent below"
 part_tv = "TV"
 try_iss = "Lightstreamer"
 

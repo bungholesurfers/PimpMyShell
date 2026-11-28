@@ -1249,7 +1249,7 @@ try_half = "Streamlink worked, but the video service didn't: {error}"  # en:44e7
 try_failed = "that didn't take: {error}"  # en:190636cf
 try_no_streamlink = "Streamlink ain't installed. it's under Twatch TV."  # en:94c83d88
 iss = "the space station's pee tank"  # en:5155bdbc
-iss_about = "while Number One is switched on (under tee-vee) and there's a tee-vee on yer taskbar, in the background: NASA's ISSLive! numbers, from https://push.lightstreamer.com, five of em at a time (the pee tank, its still, the dirty and drinkin water, and whether the station's got a signal). ever 15 minutes while the tank fills, more as it drains, live fer the last few minutes 'fore it's empty; half as often while yer gone or on battery. 'bout 100 to 150 asks a day. nothin goes with the ask but Lightstreamer's public client id fer demos"  # en:adaa41c3
+iss_about = "while Number One is switched on (under tee-vee) and there's a tee-vee on yer taskbar, in the background: NASA's ISSLive! numbers, from https://push.lightstreamer.com, five of em at a time (the pee tank, its still, the dirty and drinkin water, and whether the station's got a signal). ever 15 minutes while the tank fills, more as it drains, ever minute near the bottom, and live fer the last percent 'fore it's empty (five to ten minutes); half as often while yer gone or on battery, and never live then. 'bout 100 to 120 asks a day. nothin goes with an ask but the client id Lightstreamer's protocol has ever program a this kind send, and the user agent below"  # en:fc158281
 part_tv = "tee-vee"  # en:2af5720f
 try_iss = "Lightstreamer"  # en:18f2d164
 

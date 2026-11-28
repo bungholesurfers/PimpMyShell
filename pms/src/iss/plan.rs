@@ -7,9 +7,13 @@
 //! transfer, it seems).
 //!
 //! So: filling, nothing can happen that matters, and a look every 15 minutes is plenty. Draining, a look a third of the time
-//! it'll take to empty, as the rate of the last readings says (or 5.5 minutes a percent), from a minute to 15. Close to empty,
-//! live (TLCP long polling: each change within a second), until it's emptied or stops draining. Away from the PC or on battery,
-//! twice as long between looks, and never live.
+//! it'll take to empty, as the rate of the last readings says (or 5.5 minutes a percent), from a minute to 15. At 10% and under,
+//! a look a minute: whatever ends the drain is known within one. For the last percent (five or six minutes, as a drain
+//! goes), live (TLCP long polling: each change within a second), until it's emptied or stops draining. Live was once all
+//! of the bottom, 20 to 25 minutes a drain: but everybody's PimpMyShell watches the one tank, so everybody's is live at the
+//! same moment, on a server that's somebody else's, and a minute late is soon enough until the very end. Away from the PC or
+//! on battery, twice as long between looks, and never live. Without the station's signal, a look every five minutes, and
+//! never live: what comes then is what was last heard, however often it's asked for.
 //!
 //! **Emptied** is a drain that's reached its bottom: at 10% or under, after being at 30% or over in the same drain, the level
 //! gets to 5% (where the processor stops), or rises two over the lowest it got to, or the processor stops running, or nothing's
@@ -28,9 +32,8 @@ const USUAL_RATE: f32 = 5.5 * 60.0;
 const BOTTOM: f32 = 5.0;
 /// A drain has to have been this full to empty.
 const ARMED: f32 = 30.0;
-/// Low enough to be at the bottom, and to be watched live.
+/// Low enough to be at the bottom, and to be looked at every minute.
 const LOW: f32 = 10.0;
-const LIVE_UNDER: f32 = 9.0;
 const STILL_UNDER: f32 = 8.0;
 /// How long without a new low, at the bottom, means it's stopped.
 const STILL_FOR: i64 = 15 * 60;
@@ -38,8 +41,11 @@ const STILL_FOR: i64 = 15 * 60;
 const KEPT: i64 = 3 * 3600;
 const FALL_WITHIN: i64 = 40 * 60;
 const FIT_WITHIN: i64 = 60 * 60;
-/// Live when it'll be empty in less than this.
-const LIVE_ETA: f32 = 10.0 * 60.0;
+/// Live when it's been this close to where a drain stops: the last percent. By the level, not by how long that should take:
+/// the rate the readings give goes flat as the level wavers there, and the time left with it.
+const LIVE_WITHIN: f32 = 1.0;
+/// Between looks while the station's signal is lost.
+const LOST: i64 = 5 * 60;
 /// Between looks: filling, and the least and most while draining.
 const FILLING: i64 = 15 * 60;
 const SOONEST: i64 = 60;
@@ -175,7 +181,18 @@ impl Plan {
             return Step { doing: Doing::Filling, mode: Mode::Every(FILLING * slow) };
         }
         let eta = (level - BOTTOM).max(0.0) * self.rate(at);
-        let mode = if !away && (eta < LIVE_ETA || level <= LIVE_UNDER) { Mode::Live } else { Mode::Every(((eta / 3.0) as i64).clamp(SOONEST, FILLING) * slow) };
+        // Live by the lowest it's been at this bottom, not by where it is this minute: it wavers on its way down (6, 7, 6, 7,
+        // 6, 5 on 17 November), and a session ended and made again at each waver is more to ask than one kept.
+        let last_percent = self.low.map_or(level, |low| low.min(level)) - BOTTOM <= LIVE_WITHIN;
+        let mode = if self.lost_since.is_some() {
+            Mode::Every(LOST * slow)
+        } else if !away && last_percent {
+            Mode::Live
+        } else if level <= LOW {
+            Mode::Every(SOONEST * slow)
+        } else {
+            Mode::Every(((eta / 3.0) as i64).clamp(SOONEST, FILLING) * slow)
+        };
         Step { doing: Doing::Draining(eta), mode }
     }
 }
@@ -263,7 +280,7 @@ mod tests {
         // A whole day: well under the 288 looks every 5 minutes made (each with its session ended, 576 requests).
         println!("requests a day, 15-17 November: {requests:?}");
         assert!(requests[1] <= 110, "16 November, all filling: {}", requests[1]);
-        assert!(requests.iter().all(|r| *r < 288), "{requests:?}");
+        assert!(requests.iter().all(|r| *r < 200), "a day with a drain's end in it, its minute-by-minute looks and its few minutes live: {requests:?}");
     }
 
     #[test]
@@ -334,8 +351,23 @@ mod tests {
             t += 330;
             plan.take(t, level as f32, Some(NORMAL), true);
         }
-        assert_eq!(plan.next(t, false).mode, Mode::Live, "nearly empty: live");
-        assert!(matches!(plan.next(t, true).mode, Mode::Every(_)), "but never live while nobody's there");
+        assert_eq!(plan.next(t, false).mode, Mode::Every(60), "at the bottom: a look a minute");
+        assert_eq!(plan.next(t, true).mode, Mode::Every(120), "two, while nobody's there");
+        t += 330;
+        plan.take(t, 7.0, Some(NORMAL), true);
+        assert_eq!(plan.next(t, false).mode, Mode::Every(60), "two percent to go: still a look a minute");
+        t += 330;
+        plan.take(t, 6.0, Some(NORMAL), true);
+        assert_eq!(plan.next(t, false).mode, Mode::Live, "the last percent: live");
+        assert_eq!(plan.next(t, true).mode, Mode::Every(120), "but never live while nobody's there");
+        // The signal lost at the last percent: not live, whatever was last heard.
+        assert!(!plan.take(t + 30, 6.0, Some(NORMAL), false));
+        assert_eq!(plan.next(t + 30, false).mode, Mode::Every(5 * 60), "no signal: every five minutes, and not live");
+        assert!(!plan.take(t + 60, 6.0, Some(NORMAL), true));
+        assert_eq!(plan.next(t + 60, false).mode, Mode::Live, "and live again when it's back");
+        // Up one, as it wavers at the bottom: live still. (Up two over its lowest is the end of the drain.)
+        assert!(!plan.take(t + 90, 7.0, Some(NORMAL), true));
+        assert_eq!(plan.next(t + 90, false).mode, Mode::Live, "a waver doesn't end the session");
         // The signal lost for 20 minutes: its frozen readings say nothing, and that time isn't time without a fall.
         let mut lost = Plan::default();
         for (i, level) in [40.0, 30.0, 20.0, 10.0, 8.0].into_iter().enumerate() {

@@ -32,6 +32,8 @@ pub enum Kind {
     Head,
     /// The bytes, up to the most asked for.
     Get,
+    /// The same, of a POST: what's after the address's `#` is its body, as plain text (TLCP's requests, iss/tlcp.rs).
+    Post,
     /// A JPEG, as 8-bit RGB.
     Jpeg,
     /// The bytes, up to the most asked for, saying how far it's got as it goes.
@@ -143,6 +145,7 @@ fn fetch_showing(what: Use, session: Option<&crate::net::Session>, kind: Kind, u
         let kind = match kind {
             Kind::Head => "head",
             Kind::Get => "get",
+            Kind::Post => "post",
             Kind::Jpeg => "jpeg",
             Kind::Download => "download",
             Kind::Lmp => "lmp",
