@@ -56,10 +56,9 @@ it needs the real thing to be there.
     `vram / vram_total`. Styles: history (a sparkline), bar (a gauge), pie, cores, engines, bars, disks, nics.
   - Bars can glow by how busy they are, or by how hot they've got. Hover any meter, or any GPU, disk or interface
     in one, for a tooltip that says what it is and what it's doing.
-  - Who's using it: rest the pointer on a built-in meter for a moment, and above its tooltip a box names the programs
-    using that device most (the CPU, a GPU, its memory, the network, file I/O, RAM, commit, the pagefile), and over a
-    CPU thread or a GPU engine, another box above that has that part's own. Nothing's counted for it until you hover,
-    and it stops when the tooltip closes. `meter_top_users = false` switches it off.
+  - Top programs: rest the pointer on a built-in meter (CPU, GPU, VRAM, network, disk, RAM, commit, swap) and its
+    tooltip shows the programs using it most; a CPU thread or a GPU engine shows its own too. Nothing's counted until
+    you hover, and it stops when the tooltip closes. `meter_top_users = false` switches it off.
 - **Hot mic.** While an app has the microphone open, the whole taskbar warns you. Then it settles into a label naming
   the apps, with sonar rings and the mic's loudness rising in the background: beside the tray, or first, before your
   meters and TVs, if you'd rather.

@@ -540,7 +540,8 @@ fn apart(before: &Snap, now: &Snap) -> Option<f64> {
 /// The answer for `part`, from the last two looks (`before` is None until there have been two). None if there's nothing to say yet:
 /// a rate with only one look, or a GPU whose counters haven't been read by process yet.
 pub fn answer(part: &Part, before: Option<&Snap>, now: &Snap, services: &HashMap<u32, Vec<String>>, cx: &Context) -> Option<Answer> {
-    let said = |head: t::Id, rows: String, note: String| Said { head: head.t().to_string(), rows, note };
+    // Each box is headed by what it is and nothing more: the meter it sits on says the rest.
+    let said = |head: t::Id, rows: String| Said { head: head.t().to_string(), rows, note: String::new() };
     let processors = if cx.cpus.is_empty() { crate::procs::processors() as usize } else { cx.cpus.len() } as f64;
     let ours = &now.ours;
     let rows = |each: Vec<(u32, String, f64)>| -> Vec<Row> { grouped(each, ours, services, |a, b| *a += b).into_iter().map(|(label, value)| Row { label, value, after: String::new() }).collect() };
@@ -569,7 +570,7 @@ pub fn answer(part: &Part, before: Option<&Snap>, now: &Snap, services: &HashMap
             let shown = top(rows(each), LEAST_PERCENT);
             // What isn't any process's: all that isn't idle, less what's listed.
             let rest = idle.map(|idle| remainder(100.0 - idle.min(100.0), &shown)).filter(|r| *r >= LEAST_PERCENT);
-            let device = said(t::TOP_CPU, rows_text(&shown, rest.map(|r| (t::REST_CPU.t(), r)), percent), t::NOTE_CPU.with(&[("n", &processors)]));
+            let device = said(t::TOP, rows_text(&shown, rest.map(|r| (t::REST.t(), r)), percent));
             let part = match processor {
                 Some(p) => processor_said(*p, before, now, secs, services, cx, rate_per, processors),
                 None => Said::default(),
@@ -604,14 +605,14 @@ pub fn answer(part: &Part, before: Option<&Snap>, now: &Snap, services: &HashMap
                 })
                 .collect();
             let shown = top(busiest, LEAST_PERCENT);
-            let device = said(t::TOP_GPU, rows_text(&shown, None, percent), t::NOTE_GPU.t().to_string());
+            let device = said(t::TOP, rows_text(&shown, None, percent));
             let part = match engine {
                 Some(key) => {
                     let on: Vec<(u32, String, f64)> = engines.iter().filter(|((_, k), _)| k == key).filter_map(|((pid, _), v)| Some((*pid, name_of(*pid)?, *v))).collect();
                     let total: f64 = engines.iter().filter(|((_, k), _)| k == key).map(|(_, v)| *v).sum();
                     let shown = top(rows(on), LEAST_PERCENT);
                     let rest = Some(remainder(total, &shown)).filter(|r| *r >= LEAST_PERCENT);
-                    said(t::TOP_ENGINE, rows_text(&shown, rest.map(|r| (t::REST.t(), r)), percent), String::new())
+                    said(t::TOP_ENGINE, rows_text(&shown, rest.map(|r| (t::REST.t(), r)), percent))
                 }
                 None => Said::default(),
             };
@@ -620,7 +621,7 @@ pub fn answer(part: &Part, before: Option<&Snap>, now: &Snap, services: &HashMap
         Part::Vram { .. } => {
             let each = now.vram.iter().filter_map(|(pid, b)| Some((*pid, name_of(*pid)?, *b as f64))).collect();
             let shown = top(rows(each), LEAST_BYTES);
-            Answer { device: said(t::TOP_VRAM, rows_text(&shown, None, bytes), t::NOTE_VRAM.t().to_string()), part: Said::default() }
+            Answer { device: said(t::TOP, rows_text(&shown, None, bytes)), part: Said::default() }
         }
         Part::Net => {
             let (before, secs) = (before?, apart(before?, now)?);
@@ -632,13 +633,13 @@ pub fn answer(part: &Part, before: Option<&Snap>, now: &Snap, services: &HashMap
                 .collect();
             let shown = top(rows(each), LEAST_BYTES);
             let rest = cx.network.map(|total| remainder(total, &shown)).filter(|r| *r >= LEAST_BYTES);
-            Answer { device: said(t::TOP_NET, rows_text(&shown, rest.map(|r| (t::REST_NET.t(), r)), rate), t::NOTE_NET.t().to_string()), part: Said::default() }
+            Answer { device: said(t::TOP, rows_text(&shown, rest.map(|r| (t::REST.t(), r)), rate)), part: Said::default() }
         }
         Part::Disk => {
             let (before, secs) = (before?, apart(before?, now)?);
             let each = between(before, now).map(|(b, n)| (n.pid, n.name.clone(), n.moved.saturating_sub(b.moved) as f64 / secs)).collect();
             let shown = top(rows(each), LEAST_BYTES);
-            Answer { device: said(t::TOP_DISK, rows_text(&shown, None, rate), t::NOTE_DISK.t().to_string()), part: Said::default() }
+            Answer { device: said(t::TOP, rows_text(&shown, None, rate)), part: Said::default() }
         }
         Part::Ram | Part::Swap | Part::Commit => {
             let figure = |p: &Listed| match part {
@@ -648,12 +649,11 @@ pub fn answer(part: &Part, before: Option<&Snap>, now: &Snap, services: &HashMap
             };
             let each = now.procs.iter().filter(|p| p.pid != 0).map(|p| (p.pid, p.name.clone(), figure(p) as f64)).collect();
             let shown = top(rows(each), LEAST_BYTES);
-            let (head, note, rest) = match part {
-                Part::Ram => (t::TOP_RAM, t::NOTE_RAM.t().to_string(), None),
-                Part::Swap => (t::TOP_SWAP, t::NOTE_SWAP.t().to_string(), None),
-                _ => (t::TOP_COMMIT, String::new(), now.committed.map(|c| remainder(c as f64, &shown)).filter(|r| *r >= LEAST_BYTES)),
+            let rest = match part {
+                Part::Commit => now.committed.map(|c| remainder(c as f64, &shown)).filter(|r| *r >= LEAST_BYTES),
+                _ => None,
             };
-            Answer { device: said(head, rows_text(&shown, rest.map(|r| (t::REST_COMMIT.t(), r)), bytes), note), part: Said::default() }
+            Answer { device: said(t::TOP, rows_text(&shown, rest.map(|r| (t::REST.t(), r)), bytes)), part: Said::default() }
         }
     })
 }
@@ -690,7 +690,9 @@ fn processor_said(processor: (u16, u32), before: &Snap, now: &Snap, secs: f64, s
         let shown = top(grouped(each, &now.ours, services, |a, b| *a += b).into_iter().map(|(label, value)| Row { label, value, after: String::new() }).collect(), LEAST_PERCENT);
         let kind = if efficient { t::ON_E_CORES } else { t::ON_P_CORES };
         rows = format!("{rows}\n\n{}\n{}", kind.t(), rows_text(&shown, None, percent));
+        return Said { head: t::TOP_PROCESSOR.t().to_string(), rows: rows.trim_start().to_string(), note: String::new() };
     }
+    // Why there are no programs here, in a line.
     Said { head: t::TOP_PROCESSOR.t().to_string(), rows: rows.trim_start().to_string(), note: t::NOTE_PROCESSOR.t().to_string() }
 }
 
@@ -853,12 +855,12 @@ mod tests {
         let said = |network: Option<f64>| answer(&Part::Net, Some(&before), &now, &none, &Context { network, ..Context::default() }).unwrap().device;
         // The interfaces moved more than the two: the rest is the difference.
         let more = said(Some(1_000_000.0));
-        assert!(more.rows.contains(t::REST_NET.t()) && more.rows.starts_with("firefox.exe"), "{}", more.rows);
+        assert!(more.rows.contains(t::REST.t()) && more.rows.starts_with("firefox.exe"), "{}", more.rows);
         // Less than them (they're counted a moment apart): no rest at all, not a negative one.
         let less = said(Some(500_000.0));
-        assert!(!less.rows.contains(t::REST_NET.t()), "{}", less.rows);
+        assert!(!less.rows.contains(t::REST.t()), "{}", less.rows);
         assert_eq!(less.rows.lines().count(), 2);
-        assert_eq!(less.note, t::NOTE_NET.t());
+        assert!(less.note.is_empty(), "a device's box has no note: {}", less.note);
         // One look is no rate.
         assert!(answer(&Part::Net, None, &now, &none, &Context::default()).is_none());
     }
@@ -872,7 +874,7 @@ mod tests {
         let said = answer(&Part::Disk, Some(&before), &now, &HashMap::new(), &Context::default()).unwrap().device;
         assert!(said.rows.starts_with("b.exe") && !said.rows.contains("c.exe") && !said.rows.contains("a.exe"), "{}", said.rows);
         assert!(said.rows.contains(&rate(2000.0)), "{}", said.rows);
-        assert_eq!(said.head, t::TOP_DISK.t());
+        assert_eq!(said.head, t::TOP.t());
     }
 
     #[test]
@@ -885,7 +887,7 @@ mod tests {
         let swap = answer(&Part::Swap, None, &now, &none, &Context::default()).unwrap().device;
         assert!(swap.rows.contains(&bytes(1e9)) && !swap.rows.contains("small.exe"), "{}", swap.rows);
         let commit = answer(&Part::Commit, None, &now, &none, &Context::default()).unwrap().device;
-        assert!(commit.rows.contains(t::REST_COMMIT.t()) && commit.rows.contains(&bytes(10e9 - 5e9 - 9e5)), "{}", commit.rows);
+        assert!(commit.rows.contains(t::REST.t()) && commit.rows.contains(&bytes(10e9 - 5e9 - 9e5)), "{}", commit.rows);
     }
 
     #[test]
@@ -917,7 +919,7 @@ mod tests {
         let now = snap(t0 + Duration::from_secs(1), vec![listed(0, "", 1, cycles(70.0), 0, 0, 0), listed(9, "busy.exe", 1, cycles(20.0), 0, 0, 0)]);
         let said = answer(&Part::Cpu { processor: None }, Some(&before), &now, &HashMap::new(), &Context::default()).unwrap();
         assert!(said.device.rows.starts_with("busy.exe") && said.device.rows.contains(&percent(20.0)), "{}", said.device.rows);
-        assert!(said.device.rows.contains(t::REST_CPU.t()) && said.device.rows.contains(&percent(10.0)), "{}", said.device.rows);
+        assert!(said.device.rows.contains(t::REST.t()) && said.device.rows.contains(&percent(10.0)), "{}", said.device.rows);
         assert_eq!(said.part, Said::default(), "no thread's bar, no box of its own");
         // Under a thread's bar: its interrupts and deferred calls, and the line that says why that's all.
         let cpus = [(0u16, 0u32)];
