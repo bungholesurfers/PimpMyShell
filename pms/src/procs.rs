@@ -130,19 +130,34 @@ const _: () = assert!(size_of::<RawThread>() == 80 && std::mem::offset_of!(RawTh
 
 /// A process, as the system's list has it.
 #[derive(Clone, Debug, PartialEq)]
-struct Listed {
+pub(crate) struct Listed {
     /// Where its entry is in the list, for its threads.
     at: usize,
-    pid: u32,
+    pub(crate) pid: u32,
     parent: u32,
     session: u32,
-    name: String,
-    started: u64,
-    cycles: u64,
+    pub(crate) name: String,
+    pub(crate) started: u64,
+    pub(crate) cycles: u64,
     /// In user mode and in the kernel, in 100-nanosecond steps.
-    times: (u64, u64),
-    private: u64,
+    pub(crate) times: (u64, u64),
+    /// Its private working set, in bytes.
+    pub(crate) private: u64,
     asked: u64,
+    /// Its commit: the private bytes it has, in RAM, in the pagefile or never touched yet.
+    pub(crate) commit: u64,
+    /// How many bytes it has read and written, of files, pipes and devices: what's read from the cache counts as much as what
+    /// came off a disk, and what Windows writes for it later doesn't count at all.
+    pub(crate) moved: u64,
+}
+
+#[cfg(test)]
+impl Listed {
+    /// One made up, for tests of what's made of the list: (pid, name, started), its cycles, the bytes it moved, its private working
+    /// set and its commit.
+    pub(crate) fn made_up(pid: u32, name: &str, started: u64, cycles: u64, moved: u64, private: u64, commit: u64) -> Listed {
+        Listed { at: 0, pid, parent: 0, session: 1, name: name.into(), started, cycles, times: (0, 0), private, asked: 0, commit, moved }
+    }
 }
 
 /// A look at every process there is: the list the system keeps, with every thread of each, which Windows hands over in one
@@ -188,6 +203,11 @@ impl Look {
 
     fn one(&self, pid: u32) -> Option<&Listed> {
         self.all.iter().find(|p| p.pid == pid)
+    }
+
+    /// Every process in the list, as it has them: for who's using what (tops.rs).
+    pub(crate) fn all(&self) -> &[Listed] {
+        &self.all
     }
 
     fn proc(&self, p: &Listed, name: String, depth: usize) -> Proc {
@@ -289,6 +309,8 @@ fn listed(bytes: &[u8], base: usize) -> Vec<Listed> {
             times: (p.user.max(0) as u64, p.kernel.max(0) as u64),
             private: p.working_set_private.max(0) as u64,
             asked: p.io[..3].iter().map(|n| (*n).max(0) as u64).sum(),
+            commit: p.private as u64,
+            moved: p.io[3..5].iter().map(|n| (*n).max(0) as u64).sum(),
         });
         // Each says how far the next is: nothing, for the last. More than Windows could have is a list gone wrong.
         if p.next == 0 || all.len() >= 1 << 16 {
@@ -497,7 +519,7 @@ pub struct GpuUse {
 const WORTH_NAMING: f64 = 0.05;
 
 /// The kind of engine a counter's instance is for, as it's shown: `pid_1_luid_…_eng_3_engtype_VideoDecode` is "Video Decode".
-fn engine_kind(instance: &str) -> String {
+pub(crate) fn engine_kind(instance: &str) -> String {
     let Some((_, kind)) = instance.split_once("engtype_") else { return "Other".into() };
     let mut shown = String::new();
     for c in kind.chars() {
@@ -611,6 +633,7 @@ mod tests {
         assert_eq!(look.all.iter().map(|p| (p.pid, p.parent, p.name.as_str())).collect::<Vec<_>>(), [(4, 0, "System"), (100, 4, "pmsd.exe"), (200, 100, "pms-twatch.exe")]);
         let daemon = look.one(100).unwrap();
         assert_eq!((daemon.started, daemon.cycles, daemon.times, daemon.private, daemon.asked, daemon.session), (500, 1000, (30, 12), 409_600, 18, 1), "reads, writes and the rest, added up");
+        assert_eq!(daemon.moved, 1100, "the bytes read and written, not the others");
         assert_eq!(look.threads(100), [Thread { tid: 101, started: 600, switches: 7 }, Thread { tid: 102, started: 700, switches: u32::MAX }]);
         assert!(look.threads(200).is_empty() && look.threads(7).is_empty());
         // A list that's cut short, or says there are more threads than there's room for, gives what's whole and no more.

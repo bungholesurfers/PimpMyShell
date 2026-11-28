@@ -234,6 +234,11 @@ pub struct Config {
     /// meters and `agg = "engine"` counters. Default false: they're left out.
     #[serde(default, skip_serializing_if = "is_false")]
     pub software_gpus: bool,
+    /// A built-in meter's tooltip, once the pointer has rested on it, has the programs using its device most above it, and for a
+    /// CPU thread or a GPU engine that part's own above that (tops.rs). On unless you say otherwise; nothing's counted for it
+    /// until somebody looks.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub meter_top_users: bool,
     /// While a game fills the screen and keeps the graphics card busy (games.rs), the TVs say so and draw nothing, Twatch TVs make
     /// way, and the console stops, unless someone's played it since it started. On unless you say otherwise.
     #[serde(default = "yes", skip_serializing_if = "is_true")]

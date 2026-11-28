@@ -119,6 +119,8 @@ interval_ms = "Update interval"
 interval_ms_help = "How often meters refresh, unless a meter has its own interval"
 software_gpus = "Include software graphics adapters"
 software_gpus_help = "Count Microsoft Basic Render Driver, which runs on the CPU, in GPU meters"
+meter_top_users = "Who's using it, above meter tooltips"
+meter_top_users_help = "Rest the pointer on a meter for a moment and a box above its tooltip shows the programs using that device most; for a CPU thread or a GPU engine, another above that shows that part's own. Nothing's counted for it until you do, and it all stops when the tooltip closes"
 rest_when_covered = "Rest while the taskbar's covered"
 rest_when_covered_help = "When a window fills the screen your taskbar's on (a game, a video, a presentation), nobody can see your TVs, so they stop drawing and the PIMPBOX rests. Twatch TVs with their sound off stop too; ones with sound go on playing it. All of it's back the moment the taskbar is"
 rest_for_games = "Rest while you play"
@@ -1449,6 +1451,39 @@ bus_sd_card = "SD card"
 bus_virtual = "virtual"
 # Over the network interfaces that would have come first, and why this one's eth0 regardless.
 earlier = "Interfaces with a lower LUID index and no PDH instance:"
+# The boxes above a meter's tooltip, once the pointer has rested on it: the programs using that device most (each box's heading),
+# then, for a CPU thread or a GPU engine, that part's own. The rows are program names and figures; the dim line under them says
+# what the figures are and aren't.
+top_cpu = "Using the processors most"
+top_gpu = "Using this GPU most"
+top_engine = "Using this engine most"
+top_vram = "Using this GPU's memory most"
+top_net = "Using the network most"
+top_disk = "Most file I/O, read and written"
+top_ram = "Using RAM most"
+top_commit = "Committing the most memory"
+top_swap = "Most committed and not in RAM"
+top_processor = "This processor's own"
+note_cpu = "Each a share of all {n} logical processors."
+note_gpu = "Each program's busiest engine, as Task Manager counts it."
+note_vram = "Dedicated memory committed to each: a surface programs share counts in each of them."
+note_net = "Bytes count for the program that opened the connection: what PimpMyShell carries through the proxy for a TV shows under PimpMyShell."
+note_disk = "Reads from the cache and through pipes count, and Windows' delayed writes don't, so this won't add up to the disk's figures."
+note_ram = "Each program's private working set, as Task Manager's Memory column has it."
+note_swap = "Approximate: Windows doesn't say what's in the pagefile, so this is what each has committed that isn't in RAM, paged out or never used."
+note_processor = "Windows doesn't record which program ran on which processor."
+# The last row, where what's listed doesn't come to the whole.
+rest = "the rest"
+rest_cpu = "the rest (interrupts, other programs)"
+rest_net = "the rest (services, other programs)"
+rest_commit = "the rest (Windows, shared memory)"
+# A box with no program using the device enough to show.
+nobody = "nothing to speak of"
+# A processor's own rows, and on a PC with both kinds of core, the programs by what they had on this one's kind.
+interrupts = "interrupts"
+deferred = "deferred calls"
+on_e_cores = "On E cores"
+on_p_cores = "On P cores"
 
 # What the part of PimpMyShell inside Explorer says (pms-tap): the TVs' remotes, the PIMPBOX's card, a notification card's own
 # question, the mic label and the meters' tooltips. Only this section goes into Explorer, so the texts it uses are all here.

@@ -1187,6 +1187,7 @@ impl Settings {
                 row("interval_ms", c.interval_ms != b.interval_ms, top!(interval_ms), number(cx, c.interval_ms as f64, 16.0, 60_000.0, "ms", |s, v| s.m.config.interval_ms = v as u64)),
                 row("value_font", c.value_font != b.value_font, top!(value_font), text(cx, c.value_font.as_deref().unwrap_or(""), "Cascadia Mono", 220.0, |s, v| s.m.config.value_font = Some(v).filter(|v| !v.is_empty()))),
                 row("software_gpus", c.software_gpus != b.software_gpus, top!(software_gpus), toggle(cx, c.software_gpus, |s, v| s.m.config.software_gpus = v)),
+                row("meter_top_users", c.meter_top_users != b.meter_top_users, top!(meter_top_users), toggle(cx, c.meter_top_users, |s, v| s.m.config.meter_top_users = v)),
             ],
         );
         let window = group(

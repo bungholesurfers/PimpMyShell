@@ -226,6 +226,21 @@ inert, until the next daemon.
   GPU and device meters get one per GPU or device. The daemon writes those tooltips: a GPU's name, power state and
   busy engines; a disk's role, rates, model and free space; an interface's role, rates, adapter, link speed and
   addresses.
+- **Who's using it** (`pms/src/tops.rs`, `pms-tap/src/tooltip.rs`). Once the pointer has rested on a built-in meter for
+  400 ms, the TAP stores what it's on (meter, bar, GPU or device, and a number for the look) and sets
+  `Local\PimpMyShellLooking`, an event the daemon made (one that was there before it is someone else's, and isn't listened
+  to; the TAP's `status` carries the look's number too, so a lost event costs a second). The daemon asks `looking`, which
+  the pipe's thread answers with no hop to the taskbar's, and looks: at once, half a second later (rates take two looks),
+  then with the hovered meter's own push about once a second. A look is the system's process list (`procs.rs`, no process
+  opened) and only what the part needs besides: each processor's interrupts and deferred calls
+  (`NtQuerySystemInformationEx`, per processor group); each process's network bytes from `ProcessEnergyValues`, for those
+  this user may open; a `GPU Process Memory` query opened, read once and closed; the GPU meter's own engine counters, kept
+  by process only while someone looks. It goes back as `meters tops <n> ...`, two boxes of text (a heading, rows, a dim
+  note), which the TAP shows above the tooltip only if the number is still its look's. The boxes are in the tooltip's own
+  popup, a StackPanel of the three made once with it: nothing is built for a look, a box that isn't wanted is collapsed,
+  and on a taskbar at the screen's top the stack is the other way up. When the tooltip closes the TAP says so, and the
+  daemon drops every look it has, and the per-process engine counts. Between looks nothing of it runs: one more handle in
+  the daemon's wait, and a number in the TAP. None of what's listed goes in a log.
 - **NVML.** If NVIDIA's driver is installed, `nvml.dll` is loaded at runtime for each GPU's performance state. No
   NVIDIA, no NVML, no problem.
 

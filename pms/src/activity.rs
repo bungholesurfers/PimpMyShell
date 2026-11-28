@@ -503,29 +503,46 @@ fn frames(cards: &[Card]) -> Option<Vec<u32>> {
 /// SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION, with its reserved fields named (winternl.h hides the time in deferred calls
 /// and in interrupts as Reserved1, and the count of interrupts as Reserved2). Times in 100 ns.
 #[repr(C)]
-#[derive(Clone, Copy)]
-struct ProcessorTimes {
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct ProcessorTimes {
     idle: i64,
     kernel: i64,
     user: i64,
-    deferred: i64,
-    interrupt: i64,
-    interrupts: u32,
+    pub(crate) deferred: i64,
+    pub(crate) interrupt: i64,
+    pub(crate) interrupts: u32,
 }
 const _: () = assert!(size_of::<ProcessorTimes>() == 48);
 
 /// SYSTEM_INTERRUPT_INFORMATION, a processor's.
 #[repr(C)]
-#[derive(Clone, Copy)]
-struct InterruptCounts {
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct InterruptCounts {
     context_switches: u32,
-    deferred: u32,
+    pub(crate) deferred: u32,
     deferred_rate: u32,
     time_increment: u32,
     deferred_bypasses: u32,
     apc_bypasses: u32,
 }
 const _: () = assert!(size_of::<InterruptCounts>() == 24);
+
+/// What Windows keeps under `class` for each processor of processor group `group`, which is how it's asked of a PC with more
+/// than 64 of them: as many whole entries as it says it wrote. None if it won't say.
+pub(crate) fn per_processor_of<T: Copy>(class: i32, group: u16) -> Option<Vec<T>> {
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn NtQuerySystemInformationEx(class: i32, input: *const core::ffi::c_void, input_room: u32, to: *mut core::ffi::c_void, room: u32, needed: *mut u32) -> i32;
+    }
+    let mut room = vec![0u64; 64 * size_of::<T>() / 8];
+    let (bytes, mut filled) = (room.len() * 8, 0u32);
+    let status = unsafe { NtQuerySystemInformationEx(class, (&raw const group).cast(), size_of::<u16>() as u32, room.as_mut_ptr().cast(), bytes as u32, &mut filled) };
+    let filled = filled as usize;
+    if status != 0 || filled == 0 || filled > bytes || !filled.is_multiple_of(size_of::<T>()) {
+        return None;
+    }
+    Some((0..filled / size_of::<T>()).map(|i| unsafe { room.as_ptr().cast::<T>().add(i).read_unaligned() }).collect())
+}
 
 /// What Windows keeps for each processor under `class`: as many whole entries as it says it wrote. For up to 64 processors,
 /// which is as many as it answers for at once (a group of them, on a PC with more). None if it won't say.
@@ -545,8 +562,8 @@ fn per_processor<T: Copy>(class: i32) -> Option<Vec<T>> {
 }
 
 /// SystemProcessorPerformanceInformation and SystemInterruptInformation.
-const PROCESSOR_TIMES: i32 = 8;
-const INTERRUPT_COUNTS: i32 = 23;
+pub(crate) const PROCESSOR_TIMES: i32 = 8;
+pub(crate) const INTERRUPT_COUNTS: i32 = 23;
 
 /// The whole PC's counts, as they are now.
 fn pc(cards: &[Card]) -> Pc {

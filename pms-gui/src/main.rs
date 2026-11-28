@@ -804,6 +804,9 @@ impl Gui {
             row(ui, "software_gpus", &mut c.software_gpus, false, |ui, v| {
                 ui.checkbox(v, "");
             });
+            row(ui, "meter_top_users", &mut c.meter_top_users, true, |ui, v| {
+                ui.checkbox(v, "");
+            });
             row(ui, "value_font", &mut c.value_font, None, |ui, v| {
                 let mut s = v.clone().unwrap_or_default();
                 text(ui, &mut s, "Cascadia Mono", 200.0);

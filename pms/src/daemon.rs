@@ -141,6 +141,9 @@ fn sample_event(kind: Sample) -> HSTRING {
     HSTRING::from(format!(r"Local\PimpMyShellSampleCard-{}", kind.name()))
 }
 
+/// The event the TAP sets when the pointer has rested on a meter, or left it (tops.rs): the daemon then asks it what's looked at.
+const LOOKING_EVENT: PCWSTR = w!(r"Local\PimpMyShellLooking");
+
 /// Ask a running daemon for a sample card of `kind` in the taskbar, now (the settings' Test buttons, `pms card`). The daemon
 /// shows it as it does any card, so its deck knows of it: sent to the TAP from here it'd stay up for good, with nothing to take
 /// it down.
@@ -253,6 +256,12 @@ struct Daemon {
     told_trouble: bool,
     /// PMS_PANIC_DRILL, PMS_CRASH_DRILL (crash.rs).
     drill: crate::crash::Drill,
+    /// Who's using what, while someone looks at a meter's tooltip (tops.rs), and nothing the rest of the time.
+    tops: crate::tops::Watch,
+    /// The TAP has said what it's looking at has changed since it was last asked (`LOOKING_EVENT`, or `looking=` in its status);
+    /// and the number of its last answer.
+    looking_changed: bool,
+    looking_seq: Option<u64>,
 }
 
 /// How many times in a row a TAP of another build gets swapped for ours before we stop trying.
@@ -682,8 +691,19 @@ impl Daemon {
                         *line = format!("meters micat {at}");
                     }
                 }
+                if let Some(on) = plan.toptips {
+                    for line in self.strip.iter_mut().filter(|l| l.starts_with("meters toptips ")) {
+                        *line = crate::meters::toptips(on);
+                    }
+                }
+                // Switched off while someone looks: it all stops. A new sampler knows nothing of what was looked at: it starts again
+                // from what the TAP says is.
+                if !self.config.meter_top_users || !same_meters {
+                    self.stop_looking();
+                    self.looking_changed = self.config.meter_top_users;
+                }
                 if !same_meters {
-                    let strip = self.sampler.define(&self.config.meter_height, &self.config.bar_height, self.config.mic_position());
+                    let strip = self.sampler.define(&self.config.meter_height, &self.config.bar_height, self.config.mic_position(), self.config.meter_top_users);
                     if strip != self.strip {
                         cmds.extend(strip.iter().cloned());
                         self.strip = strip;
@@ -1486,6 +1506,12 @@ impl Daemon {
                 }
             }
         }
+        // What the pointer rests on has changed since we last asked, and the event that says so didn't get here.
+        if let Some(seq) = field(&status, "looking").and_then(|s| s.parse::<u64>().ok())
+            && self.looking_seq != Some(seq)
+        {
+            self.looking_changed = true;
+        }
         // Every card clicked or swiped away (or gone with a reset): the deck empties once their clicks are in.
         if let Some(f) = self.toasts.as_mut().filter(|f| !f.deck.is_empty() && field(&status, "toast") == Some("hidden")) {
             f.tap_empty = true;
@@ -1531,8 +1557,9 @@ impl Daemon {
         self.fps = self.wanted_fps();
         let mut cmds = taskbar_commands(&self.config, self.light, self.fps);
         self.strip.clear();
+        self.stop_looking();
         if !self.sampler.is_empty() {
-            self.strip = self.sampler.define(&self.config.meter_height, &self.config.bar_height, self.config.mic_position());
+            self.strip = self.sampler.define(&self.config.meter_height, &self.config.bar_height, self.config.mic_position(), self.config.meter_top_users);
             cmds.extend(self.strip.iter().cloned());
         }
         for cmd in &cmds {
@@ -2131,11 +2158,67 @@ impl Daemon {
         }
     }
 
-    /// Sample whichever meter groups are due and push them.
+    /// Asks the TAP what the pointer's resting on, if it has said that's changed, and starts, answers or stops looking at it.
+    fn follow_looking(&mut self) {
+        if !std::mem::take(&mut self.looking_changed) || self.applied.is_none() {
+            return;
+        }
+        let said = match send("looking") {
+            Ok(said) => said,
+            Err(e) => return self.note(format!("asking the TAP what's hovered: {e}")),
+        };
+        let Some((seq, target)) = crate::tops::parse_looking(&said) else {
+            return self.note(format!("asking the TAP what's hovered: {said}"));
+        };
+        self.looking_seq = Some(seq);
+        // Nothing for a meter that isn't a built-in one, nor with the setting off.
+        let target = target.filter(|t| self.config.meter_top_users && self.sampler.part(t.meter, t.bar, t.device).is_some());
+        let now = Instant::now();
+        match self.tops.schedule.told(target, now) {
+            crate::tops::Act::Nothing => {}
+            crate::tops::Act::Stop => self.stop_looking(),
+            crate::tops::Act::Start => {
+                // A GPU's counters are kept by process from now on; nothing else's needs to be.
+                let gpu = target.and_then(|t| self.sampler.part(t.meter, t.bar, t.device)).is_some_and(|p| matches!(p, crate::tops::Part::Gpu { .. }));
+                self.sampler.keep_engine_users(gpu);
+            }
+            crate::tops::Act::Answer => {
+                if let Some(t) = target
+                    && let Some(part) = self.sampler.part(t.meter, t.bar, t.device)
+                    && let Some(answer) = self.tops.answer_for(part, &self.sampler.context())
+                {
+                    let line = crate::tops::line(t.seq, &answer);
+                    if let Err(e) = send(&line) {
+                        self.note(format!("who's using it: {e}"));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Nobody's looking at a meter any more: whatever was kept for it goes.
+    fn stop_looking(&mut self) {
+        self.tops.stop();
+        self.sampler.keep_engine_users(false);
+    }
+
+    /// Sample whichever meter groups are due and push them, with who's using what if someone's looking and that's due.
     fn push_meters(&mut self) {
-        let lines = self.sampler.sample_due(Instant::now());
+        let mut lines = self.sampler.sample_due(Instant::now());
         if self.applied.is_none() {
             return;
+        }
+        if let Some(t) = self.tops.schedule.target() {
+            let now = Instant::now();
+            if self.tops.schedule.due(now, self.sampler.pushed(t.meter)) {
+                let answer = self.sampler.part(t.meter, t.bar, t.device).and_then(|part| self.tops.look(part, &self.sampler.context()));
+                self.tops.schedule.looked(now, answer.is_some());
+                // How long a look took, and never what it saw.
+                if crate::trace() {
+                    crate::log(format!("trace: who's using meter {}: a look in {:.2}ms", t.meter, now.elapsed().as_secs_f64() * 1000.0));
+                }
+                lines.extend(answer.map(|a| crate::tops::line(t.seq, &a)));
+            }
         }
         if lines.is_empty() {
             return;
@@ -2229,6 +2312,20 @@ pub fn run(path: &Path) -> Result<(), String> {
             }
         })
         .collect();
+    // What the TAP sets when the pointer has rested on a meter, or left it. One that was there before we made it is somebody
+    // else's, and isn't listened to: the TAP's status says the same once a second.
+    let looking = match unsafe { CreateEventW(None, false, false, LOOKING_EVENT) } {
+        Ok(event) if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS => {
+            log("the meters' hover event was there before the daemon made it: the TAP's status says when a meter's hovered instead");
+            unsafe { CloseHandle(event) }.ok();
+            None
+        }
+        Ok(event) => Some(event),
+        Err(e) => {
+            log(format!("no hover event for the meters ({e}): the TAP's status says when a meter's hovered instead"));
+            None
+        }
+    };
     let _ = unsafe { SetConsoleCtrlHandler(Some(on_ctrl), true) };
     // Shell item APIs (toast icons) need COM on this thread.
     let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
@@ -2312,6 +2409,9 @@ pub fn run(path: &Path) -> Result<(), String> {
         between_since: None,
         told_trouble: false,
         drill: crate::crash::Drill::from_env(),
+        tops: Default::default(),
+        looking_changed: false,
+        looking_seq: None,
     };
     if let Some(i) = incident {
         let time = crate::lastrun::local_time(i.at);
@@ -2425,11 +2525,15 @@ pub fn run(path: &Path) -> Result<(), String> {
         if active {
             d.pump_toasts();
             d.pump_mic_level();
+            d.follow_looking();
             d.push_meters();
         }
         d.no_samples();
         let mut deadline = next_status;
         if let Some(due) = d.sampler.next_due().filter(|_| active) {
+            deadline = deadline.min(due);
+        }
+        if let Some(due) = d.tops.schedule.deadline().filter(|_| active) {
             deadline = deadline.min(due);
         }
         if let Some(at) = d.mic_settles_at() {
@@ -2451,9 +2555,14 @@ pub fn run(path: &Path) -> Result<(), String> {
         events.extend(d.tray.as_ref().map(Tray::event));
         let first_sample = events.len();
         events.extend(samples.iter().map(|(_, event)| *event));
+        let looked_at = events.len();
+        events.extend(looking);
         let woke = unsafe { WaitForMultipleObjects(&events, false, wait) };
         if woke == WAIT_OBJECT_0 {
             break;
+        }
+        if looking.is_some() && woke.0.wrapping_sub(WAIT_OBJECT_0.0) as usize == looked_at {
+            d.looking_changed = true;
         }
         // A sample card's asked for: the loop's next turn shows it, with the settings as they are by then (the settings' window
         // saves them before it asks).
@@ -2480,6 +2589,9 @@ pub fn run(path: &Path) -> Result<(), String> {
     crate::net::end();
     unsafe {
         for (_, event) in samples {
+            CloseHandle(event).ok();
+        }
+        if let Some(event) = looking {
             CloseHandle(event).ok();
         }
         CloseHandle(stop).ok();
@@ -2690,6 +2802,8 @@ struct Plan {
     mic_again: bool,
     /// The microphone's label was moved along the strip, which stays: where to.
     mic_at: Option<String>,
+    /// Who's using it above the meters' tooltips was switched on or off, on a strip that stays.
+    toptips: Option<bool>,
 }
 
 /// What a reload from settings `old` to `new` tells the TAP: what `apply` would tell it of `new` (`taskbar_commands`, and the
@@ -2720,6 +2834,11 @@ fn reload_plan(old: &Config, new: &Config, light: bool, strip: bool, mic_shown: 
         plan.cmds.push(format!("meters micat {}", new.mic_position()));
         plan.mic_at = Some(new.mic_position().to_string());
     }
+    // So is whether the meters' tooltips have who's using it above them.
+    if strip && old.meter_top_users != new.meter_top_users {
+        plan.cmds.push(crate::meters::toptips(new.meter_top_users));
+        plan.toptips = Some(new.meter_top_users);
+    }
     plan
 }
 
@@ -2745,6 +2864,7 @@ mod tests {
             "[hotmic]\ncolor = \"#00FF00\"",
             "[backdrop]\ngrain = 0.5",
             "[start_glow]\ncolor = \"#00FF00\"",
+            "meter_top_users = false",
         ];
         for change in changes {
             let after = settings(change);
@@ -2759,6 +2879,10 @@ mod tests {
                 if strip && before.mic_position() != after.mic_position() {
                     let micat = format!("meters micat {}", after.mic_position());
                     assert!(plan.cmds.contains(&micat) && plan.mic_at.as_deref() == Some(after.mic_position()), "{change}: {plan:?}");
+                }
+                // And its line for who's using it.
+                if strip && before.meter_top_users != after.meter_top_users {
+                    assert!(plan.cmds.contains(&crate::meters::toptips(after.meter_top_users)) && plan.toptips == Some(after.meter_top_users), "{change}: {plan:?}");
                 }
                 assert_eq!(plan.mic_again, mic_shown && before.hotmic != after.hotmic, "{change}");
             }

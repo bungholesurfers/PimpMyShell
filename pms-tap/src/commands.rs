@@ -24,7 +24,7 @@ const HELP: &str = r#"commands:
   remove <parent> <index>           remove the collection's (or panel's) child at index
   detach                            unsubscribe and go inert (`pms inject` does this for you)
   status                            `tap=<copy id> build=<DLL hash> taskbar=<BackgroundFill handle|none>
-                                    backdrop=.. alert=.. meters=N toast=.. dressed=yes|no`; the daemon
+                                    backdrop=.. alert=.. meters=N toast=.. dressed=yes|no looking=<n>`; the daemon
                                     re-applies when tap/taskbar change, or dressed=no (the TAP took it
                                     all down, the daemon gone quiet), and swaps in its own TAP when build
                                     differs
@@ -75,6 +75,9 @@ const HELP: &str = r#"commands:
   meters push <i> <text> [<v> ..]   one sample for meter i
   meters sep | presence <i> on|off | height compact|tall|full [<bars>] | mic <apps>|off | micmute 0|1
   meters bars <i> <name>.. | gpustate <i> .. | tip|bartips|devtips <i> <text>..   (tooltips)
+  meters toptips on|off | tops <n> <head> <rows> <note> <head> <rows> <note>
+                                    who's using it, above a built-in meter's tooltip
+  looking                           what the pointer's rested on for that: `looking <n> <meter> <bar|-> <device|->`
   meters clear|off | status         (normally driven by the daemon, from pms.toml)
 
   layout                            button bounds + free intervals (DIPs, taskbar-relative);
@@ -96,7 +99,7 @@ pub fn execute(line: &str) -> String {
     let began = std::time::Instant::now();
     let result = std::panic::catch_unwind(|| dispatch(&args)).unwrap_or_else(|_| Err("command panicked".into()));
     // What only looks, or takes it all down, doesn't dress the taskbar; anything else may have (`DRESSED`).
-    const LOOKS: [&str; 10] = ["help", "?", "ping", "status", "tree", "find", "props", "layout", "detach", "reset"];
+    const LOOKS: [&str; 11] = ["help", "?", "ping", "status", "tree", "find", "props", "layout", "detach", "reset", "looking"];
     if args.first().is_some_and(|c| !LOOKS.contains(&c.as_str())) {
         crate::DRESSED.store(true, std::sync::atomic::Ordering::Release);
     }
@@ -122,6 +125,8 @@ fn dispatch(args: &[String]) -> R<String> {
         "ping" => Ok(format!("pong from explorer pid {}", std::process::id())),
         "detach" => crate::detach(),
         "status" => status(),
+        // looking: what the pointer's resting on, for who's using it (tooltip.rs); answered here, with no hop to the UI thread.
+        "looking" => Ok(crate::tooltip::looking()),
         // pgo-dump: an instrumented build (cargo xtask pgo) writes what it recorded so far.
         #[cfg(pms_pgo)]
         "pgo-dump" => {
@@ -452,10 +457,11 @@ fn status() -> R<String> {
     let toast = if toast { "shown" } else { "hidden" };
     let dressed = if crate::DRESSED.load(std::sync::atomic::Ordering::Acquire) { "yes" } else { "no" };
     Ok(format!(
-        "tap={} build={} taskbar={taskbar} screen={screen} backdrop={} alert={} meters={meters} toast={toast} dressed={dressed}",
+        "tap={} build={} taskbar={taskbar} screen={screen} backdrop={} alert={} meters={meters} toast={toast} dressed={dressed} looking={}",
         *crate::TAP_ID,
         *crate::BUILD,
         on(backdrop),
-        on(alert)
+        on(alert),
+        crate::tooltip::looking_seq()
     ))
 }

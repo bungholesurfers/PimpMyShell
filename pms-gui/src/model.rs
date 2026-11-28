@@ -1135,7 +1135,7 @@ impl Model {
         let b = self.baseline.clone();
         match section {
             Section::Taskbar => {
-                (c.theme, c.meter_height, c.bar_height, c.interval_ms, c.value_font, c.software_gpus) = (b.theme, b.meter_height, b.bar_height, b.interval_ms, b.value_font, b.software_gpus)
+                (c.theme, c.meter_height, c.bar_height, c.interval_ms, c.value_font, c.software_gpus, c.meter_top_users) = (b.theme, b.meter_height, b.bar_height, b.interval_ms, b.value_font, b.software_gpus, b.meter_top_users)
             }
             // Twatch TV's pictures are on this page too, without making a Twatch TV section where there isn't one.
             Section::Performance => {

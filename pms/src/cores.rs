@@ -189,6 +189,15 @@ fn fold(classes: impl IntoIterator<Item = u8>) -> Option<Kinds> {
     (performance > 0 && efficient > 0).then_some(Kinds { performance, efficient })
 }
 
+/// Whether logical processor `number` of group `group` is on an efficient core: None where the cores are all alike, or it isn't
+/// one of them.
+pub fn efficient(group: u16, number: u32) -> Option<bool> {
+    let cores = cores();
+    fold(cores.iter().map(|core| core.class))?;
+    let core = cores.iter().find(|core| core.group == group && number < usize::BITS && core.mask & (1usize << number) != 0)?;
+    Some(core.class == 0)
+}
+
 /// The kinds a PC of so many cores, all alike, is made out to have for trying it: half of them efficient, and the odd one
 /// a performance core.
 fn made_up(cores: usize) -> Kinds {
@@ -218,8 +227,8 @@ fn columns(cycles: &[[u64; 2]; 4]) -> Option<Columns> {
     Some(Columns { zero: column(0)?, other: column(1)? })
 }
 
-/// Asks Windows for a process's count. None if it won't say, or its answer isn't as it's laid out here.
-fn ask(process: HANDLE) -> Option<Asked> {
+/// Windows' energy count for a process, PROCESS_ENERGY_VALUES. None if it won't say, or its answer isn't as it's laid out here.
+fn energy_of(process: HANDLE) -> Option<RawEnergy> {
     #[link(name = "ntdll")]
     unsafe extern "system" {
         fn NtQueryInformationProcess(process: *mut core::ffi::c_void, class: i32, to: *mut core::ffi::c_void, room: u32, filled: *mut u32) -> i32;
@@ -234,15 +243,33 @@ fn ask(process: HANDLE) -> Option<Asked> {
         after: [u64; 30],
     }
     let mut room = Room { energy: RawEnergy { cycles: [[0; 2]; 4], rest: [0; 26] }, after: [UNTOUCHED; 30] };
+    let status = unsafe { NtQueryInformationProcess(process.0, ENERGY_VALUES, (&raw mut room).cast(), size_of::<RawEnergy>() as u32, std::ptr::null_mut()) };
+    (status == 0 && room.after.iter().all(|word| *word == UNTOUCHED)).then_some(room.energy)
+}
+
+/// Asks Windows for a process's count. None if it won't say, or its answer isn't as it's laid out here.
+fn ask(process: HANDLE) -> Option<Asked> {
     let (mut before, mut after) = (0u64, 0u64);
-    let status = unsafe {
+    let energy = unsafe {
         QueryProcessCycleTime(process, &mut before).ok()?;
-        let status = NtQueryInformationProcess(process.0, ENERGY_VALUES, (&raw mut room).cast(), size_of::<RawEnergy>() as u32, std::ptr::null_mut());
+        let energy = energy_of(process);
         QueryProcessCycleTime(process, &mut after).ok()?;
-        status
+        energy?
     };
-    (status == 0 && room.after.iter().all(|word| *word == UNTOUCHED)).then_some(())?;
-    Some(Asked { columns: columns(&room.energy.cycles)?, whole: (before, after) })
+    Some(Asked { columns: columns(&energy.cycles)?, whole: (before, after) })
+}
+
+/// How many bytes a process has sent and received over the network so far, as the same count of Windows' has it
+/// (`NetworkTxRxBytes`, the fourth word after the table of cycles, in the public symbols' layout): what its sockets moved, TCP
+/// and UDP with their headers, and nothing over loopback. A socket's bytes are the process's that made it, whoever uses it then.
+/// None for a process that can't be opened (services, other users' programs, the Desktop Window Manager) or that's gone.
+pub(crate) fn network_bytes(pid: u32) -> Option<u64> {
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let energy = energy_of(process);
+        let _ = CloseHandle(process);
+        energy.map(|e| e.rest[3])
+    }
 }
 
 /// The cycles a process has had so far on each kind of core.

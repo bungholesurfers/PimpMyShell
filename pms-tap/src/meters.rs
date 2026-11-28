@@ -13,6 +13,9 @@
 //!   meters presence <i> on|off           show, or slowly shrink away (N/A meters)
 //!   meters mic <apps>|off                the "MICROPHONE IN USE BY" label
 //!   meters micat tray|start              where that label goes: after the meters, beside the tray (default), or before them
+//!   meters toptips on|off                who's using it above the tooltips of meters added with tops=1 (tooltip.rs)
+//!   meters tops <seq> <head> <rows> <note> <head> <rows> <note>
+//!                                        the daemon's answer for look <seq>: the device's box, then the part's
 //!
 //! Cores topology: cores separated by `,`, L3 groups by `/`, NUMA nodes by `|`; a core is its
 //! thread count, prefixed `e` for an efficiency core.
@@ -160,6 +163,8 @@ struct Spec {
     small: bool,
     /// Pie: the slice that glows.
     slice_glow: Option<SliceGlow>,
+    /// A built-in meter: who's using its device can be said above its tooltip (`tops=1`).
+    tops: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -468,8 +473,15 @@ pub fn command(ctx: &Ctx, args: &[String]) -> R<String> {
         Some("clear") | Some("off") => {
             HELD.set(false);
             COMPOSITOR.set(None);
+            crate::tooltip::stop_looking();
             clear(ctx)
         }
+        Some("toptips") => {
+            let on = arg(1) == Some("on");
+            crate::tooltip::set_tops(on);
+            Ok(format!("who's using it above the tooltips: {}", if on { "on" } else { "off" }))
+        }
+        Some("tops") => crate::tooltip::tops(&args[1..]),
         // hold, then whatever's to be added, then release: one rebuild for the lot, and rebuilding is what takes the time.
         Some("hold") => {
             HELD.set(true);
@@ -791,6 +803,7 @@ fn add(ctx: &Ctx, args: &[String]) -> R<String> {
             "auto" => Inside::Auto,
             _ => Inside::Never,
         },
+        tops: get("tops") == "1",
     };
     let meter = Meter {
         spec,
@@ -2305,6 +2318,20 @@ fn request_frame() {
         Ok(token) => FRAME_REQUEST.set(Some(token)),
         Err(e) => crate::log(format!("request frame: {e}")),
     }
+}
+
+/// Whether who's using it can be said above meter `i`'s tooltip, and if so, whether the part under the pointer (bar `bar` of
+/// GPU or device `device`) has a box of its own: a CPU's thread, a GPU's engine.
+pub(crate) fn tops_of(i: usize, bar: Option<usize>, device: Option<usize>) -> Option<bool> {
+    STRIP.with_borrow(|s| {
+        let m = s.as_ref()?.meters.get(i)?;
+        (m.spec.tops && m.spec.tooltip).then(|| match m.spec.style {
+            Style::Cores => bar.is_some(),
+            // A GPU's engines, not a disk's or a network interface's pair of bars.
+            Style::Engines => bar.is_some() && device.is_some() && !m.spec.devices && m.spec.bar_tips.is_empty(),
+            _ => false,
+        })
+    })
 }
 
 /// Tooltip text for meter `i`, for one of its GPUs or devices (the daemon's), or for one of its bars (CPU, GPU engine).

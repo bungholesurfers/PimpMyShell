@@ -567,6 +567,15 @@ pub struct Sampler {
     disks: Vec<crate::devices::Disk>,
     nics: Vec<crate::devices::Nic>,
     devices_checked: Option<Instant>,
+    /// Each meter's kind, if it's a built-in one: what the boxes above its tooltip can say of it (tops.rs).
+    kinds: Vec<Option<crate::tops::Kind>>,
+    /// While someone looks at a GPU meter: every process's use of every engine, as last read (None the rest of the time, when
+    /// the counters are added up by engine as they're read, and the process is let go).
+    engine_users: Option<HashMap<(u32, EngineKey), f64>>,
+    /// The network interfaces' bytes a second, sent and received, all of them together, as last read.
+    network: Option<f64>,
+    /// The meters whose figures the last `sample_due` pushed.
+    pushed: Vec<usize>,
 }
 
 /// Whether a `Sampler` for `a` would do for `b`: all it goes by is the same. Then it needn't be made again, which takes a moment
@@ -671,6 +680,7 @@ impl Sampler {
             });
         }
         let topology = if meters.iter().any(|m| m.spec.style == Style::Cores) { Some(topology()?) } else { None };
+        let kinds = meters.iter().map(|m| crate::tops::Kind::of(&m.spec, &config.counters)).collect();
 
         // Group meters by interval; each group's query gets only the counters its meters use.
         let floor = min_interval_ms();
@@ -784,6 +794,10 @@ impl Sampler {
             disks: Vec::new(),
             nics: Vec::new(),
             devices_checked: None,
+            kinds,
+            engine_users: None,
+            network: None,
+            pushed: Vec::new(),
         })
     }
 
@@ -801,9 +815,54 @@ impl Sampler {
         format!("{} meter(s) [{}]", self.meters.len(), intervals.join(", "))
     }
 
+    /// What's under the pointer, for who's using it (tops.rs): meter `i`'s kind, and of its bars `bar` and its GPUs or devices
+    /// `device`, as the TAP numbers them (bars in the order `meters bars` last said them; GPUs in the strip's order). None for a
+    /// meter that isn't a built-in one.
+    pub fn part(&self, i: usize, bar: Option<usize>, device: Option<usize>) -> Option<crate::tops::Part> {
+        use crate::tops::{Kind, Part};
+        Some(match self.kinds.get(i)?.as_ref()? {
+            Kind::Cpu => Part::Cpu { processor: bar.and_then(|j| self.topology.as_ref()?.cpus.get(j).copied()) },
+            Kind::Gpu => {
+                let m = self.meters.get(i)?;
+                let mut cards: Vec<&str> = Vec::new();
+                for k in &m.engines_shown {
+                    if cards.last() != Some(&k.0.as_str()) {
+                        cards.push(&k.0);
+                    }
+                }
+                Part::Gpu { card: device.and_then(|d| cards.get(d)).map(|c| c.to_string()), engine: bar.and_then(|j| m.engines_shown.get(j)).cloned() }
+            }
+            Kind::Vram(card) => Part::Vram { card: card.clone() },
+            Kind::Net => Part::Net,
+            Kind::Disk => Part::Disk,
+            Kind::Ram => Part::Ram,
+            Kind::Swap => Part::Swap,
+            Kind::Commit => Part::Commit,
+        })
+    }
+
+    /// What tops.rs needs of the meters besides its own looks.
+    pub fn context(&self) -> crate::tops::Context<'_> {
+        crate::tops::Context { cpus: self.topology.as_ref().map_or(&[][..], |t| &t.cpus[..]), engines: self.engine_users.as_ref(), network: self.network }
+    }
+
+    /// Whether the GPU counters are kept by process as they're read, for someone looking at a GPU meter's top users. Off, what was
+    /// kept goes.
+    pub fn keep_engine_users(&mut self, keep: bool) {
+        if keep != self.engine_users.is_some() {
+            self.engine_users = keep.then(HashMap::new);
+        }
+    }
+
+    /// Whether the last `sample_due` pushed meter `i`'s figures.
+    pub fn pushed(&self, i: usize) -> bool {
+        self.pushed.contains(&i)
+    }
+
     /// TAP commands that (re)create the strip: height, where the microphone label goes (`mic`: "tray", after the meters, or
-    /// "start"), then each meter, with a separator wherever the group changes.
-    pub fn define(&mut self, height: &str, bars: &str, mic: &str) -> Vec<String> {
+    /// "start"), whether the built-in meters' tooltips have who's using it above them (`tops`), then each meter, with a separator
+    /// wherever the group changes.
+    pub fn define(&mut self, height: &str, bars: &str, mic: &str, tops: bool) -> Vec<String> {
         let q = crate::quote;
         // A fresh strip knows nothing: presence has to be decided (and said) again.
         for m in &mut self.meters {
@@ -811,7 +870,7 @@ impl Sampler {
             m.states_sent.clear();
         }
         // Held, so that the strip is built once, at the end, and not once for each meter added.
-        let mut out = vec!["meters clear".to_string(), "meters hold".to_string(), format!("meters height {height} {bars}"), format!("meters micat {mic}")];
+        let mut out = vec!["meters clear".to_string(), "meters hold".to_string(), format!("meters height {height} {bars}"), format!("meters micat {mic}"), toptips(tops)];
         let mut group: Option<&str> = None;
         for (i, m) in self.meters.iter_mut().enumerate() {
             let this = m.spec.group.as_deref();
@@ -929,6 +988,10 @@ impl Sampler {
             if let Some(font) = &self.value_font {
                 fields.push(format!("font={font}"));
             }
+            // Who's using it can be said of a built-in meter's device: its tooltip may have the boxes for it.
+            if self.kinds.get(i).is_some_and(Option::is_some) {
+                fields.push("tops=1".into());
+            }
             // The TAP needs to hear about bars and tooltips again.
             m.engines_shown.clear();
             m.tip.clear();
@@ -952,6 +1015,7 @@ impl Sampler {
     /// Collect every group that is due and return the TAP commands for its meters.
     pub fn sample_due(&mut self, now: Instant) -> Vec<String> {
         let mut out = Vec::new();
+        self.pushed.clear();
         for gi in 0..self.groups.len() {
             if self.groups[gi].next > now {
                 continue;
@@ -1014,7 +1078,8 @@ impl Sampler {
                 _ => None,
             };
             let g = &mut self.groups[gi];
-            let engines = g.engines.map(|h| if demo_gpus().is_some() { demo_engines() } else { engine_utilization(h, &mut g.buf) });
+            let users = self.engine_users.as_mut();
+            let engines = g.engines.map(|h| if demo_gpus().is_some() { demo_engines() } else { engine_utilization(h, &mut g.buf, users) });
             // The demo's memory pies: their counters are of adapters that aren't there.
             for (k, gpu) in demo_gpus().unwrap_or_default().iter().filter(|g| g.memory > 0.0).enumerate() {
                 env.insert(format!("vram_gpu{k}"), gpu.memory * (0.15 + 0.7 * demo_wave(k as f64)));
@@ -1027,6 +1092,10 @@ impl Sampler {
             let listed = self.groups[gi].nics.as_mut().map(|n| n.list(now).to_vec());
             self.know_devices(disks.as_ref(), listed.as_deref(), now);
             let nics = self.groups[gi].nics.as_mut().map(|n| n.read(&self.nics));
+            if let Some(n) = &nics {
+                self.network = Some(n.values().map(|r| r[0] + r[1]).sum());
+            }
+            self.pushed.extend(&self.groups[gi].meters);
             for mi in self.groups[gi].meters.clone() {
                 out.extend(self.push_lines(mi, &env, cores.as_deref(), engines.as_ref(), [disks.as_ref(), nics.as_ref()], now));
             }
@@ -1412,7 +1481,7 @@ impl Sampler {
 
 /// A GPU engine: (adapter LUID as spelled in instance names, physical adapter, engine index,
 /// engine type). Sorts by adapter, then engine.
-type EngineKey = (String, u32, u32, String);
+type EngineKey = crate::tops::EngineKey;
 
 /// `pid_1234_luid_0x00000000_0x0000D1E4_phys_0_eng_3_engtype_VideoDecode`.
 fn engine_key(name: &str) -> Option<EngineKey> {
@@ -1425,16 +1494,28 @@ fn engine_key(name: &str) -> Option<EngineKey> {
 
 /// Utilization % per engine, summed over the processes using it. There's an instance for each process and engine, 251 here and
 /// a couple of thousand on a PC full of browsers, so they're summed by engine as they come, from the names in `buf` (kept from
-/// one tick to the next); the key, and whether it's a software adapter's, are made once per engine.
-fn engine_utilization(handle: PDH_HCOUNTER, buf: &mut Vec<u64>) -> HashMap<EngineKey, f64> {
+/// one tick to the next); the key, and whether it's a software adapter's, are made once per engine. `users`: while someone looks
+/// at a GPU meter's top users, where each process's use of each engine goes too (of those using it at all).
+fn engine_utilization(handle: PDH_HCOUNTER, buf: &mut Vec<u64>, mut users: Option<&mut HashMap<(u32, EngineKey), f64>>) -> HashMap<EngineKey, f64> {
     const LUID: [u16; 5] = [b'l' as u16, b'u' as u16, b'i' as u16, b'd' as u16, b'_' as u16];
     let mut by_engine: HashMap<&[u16], f64> = HashMap::new();
+    if let Some(u) = users.as_deref_mut() {
+        u.clear();
+    }
+    let skipped = skipped_gpus();
     for (name, v) in instance_items(handle, buf).into_iter().flatten() {
         if let Some(at) = name.windows(LUID.len()).position(|w| w == LUID) {
             *by_engine.entry(&name[at..]).or_default() += v;
+            // `pid_1234_` before it.
+            if let Some(u) = users.as_deref_mut()
+                && v > 0.0
+                && let Some(pid) = String::from_utf16_lossy(&name[..at]).strip_prefix("pid_").and_then(|p| p.trim_end_matches('_').parse::<u32>().ok())
+                && let Some(k) = engine_key(&String::from_utf16_lossy(&name[at..])).filter(|k| !skipped_in(&skipped, &k.0))
+            {
+                *u.entry((pid, k)).or_default() += v;
+            }
         }
     }
-    let skipped = skipped_gpus();
     let mut out: HashMap<EngineKey, f64> = HashMap::with_capacity(by_engine.len());
     for (engine, v) in by_engine {
         if let Some(k) = engine_key(&String::from_utf16_lossy(engine)).filter(|k| !skipped_in(&skipped, &k.0)) {
@@ -1571,6 +1652,11 @@ fn read(counter: &Counter) -> Result<f64, String> {
 /// How long a meter that lost its data keeps showing (a pie "none", others "–") before it leaves.
 const ABSENT_GRACE: Duration = Duration::from_secs(5);
 
+/// The TAP's line for whether the built-in meters' tooltips have who's using it above them.
+pub fn toptips(on: bool) -> String {
+    format!("meters toptips {}", if on { "on" } else { "off" })
+}
+
 /// The widest text a meter's value is likely to need, so its cell doesn't jitter as values change.
 fn widest(spec: &MeterSpec) -> String {
     match spec.unit.as_str() {
@@ -1680,7 +1766,7 @@ fn tip_percent(v: f64) -> String {
 
 /// An amount for a tooltip: hundredths, at most `999.99`, then the unit, so that a reading always takes the same room.
 /// (A bigger unit from 1000 up, not from 1024: that's what keeps it to six characters.)
-fn tip_amount(v: f64, base: f64, units: &[&str]) -> String {
+pub(crate) fn tip_amount(v: f64, base: f64, units: &[&str]) -> String {
     let width = units.iter().map(|u| u.len()).max().unwrap_or(0);
     let (mut v, mut unit) = (v.max(0.0), 0);
     while v >= 999.995 && unit + 1 < units.len() {
@@ -1724,7 +1810,7 @@ pub fn run(path: &str) -> Result<(), String> {
 
         // The TAP may have been re-injected (meters gone) or be absent; keep trying.
         if !defined {
-            match sampler.define(&config.meter_height, &config.bar_height, config.mic_position()).iter().try_for_each(|l| crate::send(l).map(drop)) {
+            match sampler.define(&config.meter_height, &config.bar_height, config.mic_position(), false).iter().try_for_each(|l| crate::send(l).map(drop)) {
                 Ok(()) => defined = true,
                 Err(e) => {
                     eprintln!("waiting for TAP: {e}");
@@ -1853,12 +1939,18 @@ mod tests {
                 }
             }
             let mut buf = Vec::new();
-            for _ in 0..2 {
-                let new = engine_utilization(h, &mut buf);
+            let mut users = HashMap::new();
+            for keep in [false, true] {
+                let new = engine_utilization(h, &mut buf, keep.then_some(&mut users));
                 assert_eq!(new.len(), old.len());
                 for (k, v) in &old {
                     assert!((new[k] - v).abs() < 1e-9, "{k:?}: {} against {v}", new[k]);
                 }
+            }
+            // Kept by process while someone looks: the processes on an engine come to the engine.
+            for (k, v) in &old {
+                let by_process: f64 = users.iter().filter(|((_, key), _)| key == k).map(|(_, v)| *v).sum();
+                assert!((by_process - v).abs() < 1e-9, "{k:?}: {by_process} by process against {v}");
             }
         }
         unsafe { PdhCloseQuery(query) };

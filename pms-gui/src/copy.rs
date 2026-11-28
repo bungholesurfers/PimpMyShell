@@ -26,6 +26,7 @@ pub fn setting(id: &str) -> (&str, &str) {
         "bar_height" => (s::BAR_HEIGHT.t(), s::BAR_HEIGHT_HELP.t()),
         "interval_ms" => (s::INTERVAL_MS.t(), s::INTERVAL_MS_HELP.t()),
         "software_gpus" => (s::SOFTWARE_GPUS.t(), s::SOFTWARE_GPUS_HELP.t()),
+        "meter_top_users" => (s::METER_TOP_USERS.t(), s::METER_TOP_USERS_HELP.t()),
         "rest_when_covered" => (s::REST_WHEN_COVERED.t(), s::REST_WHEN_COVERED_HELP.t()),
         "rest_for_games" => (s::REST_FOR_GAMES.t(), s::REST_FOR_GAMES_HELP.t()),
         "max_fps" => (s::MAX_FPS.t(), s::MAX_FPS_HELP.t()),

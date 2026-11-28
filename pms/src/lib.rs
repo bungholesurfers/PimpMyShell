@@ -33,6 +33,7 @@ pub mod procs;
 pub mod relay;
 pub mod sandbox;
 pub mod streamlink;
+pub mod tops;
 pub mod supervisor;
 pub mod tv;
 pub mod twatch;
