@@ -26,11 +26,14 @@ cargo xtask <task>:
                        build the release exes (unless --no-build; with --pgo, the optimised build from the kept
                        profile), package them with Inno Setup 6 into target/installer/pms-setup-VERSION.exe,
                        and with --install install it silently over the installed copy
-  pgo [SECONDS]        the whole PGO pass: pgo-instrument, pgo-train, pgo-merge, pgo-build (a few minutes)
-  pgo-instrument       the instrumented build, the PIMPBOX's too, into target/pgo-instrumented
-  pgo-train [SECONDS]  runs it on this taskbar for SECONDS (default 180, and about 120 at least) with pgo/train.toml:
-                       every kind of meter, the TVs, the hot-mic alert, notifications, Freedoom fetched and played in
-                       the PIMPBOX. A running daemon is stopped first and started again after. Leave the PC alone meanwhile.
+  pgo [SECONDS]        the whole PGO pass: pgo-instrument, pgo-train, pgo-merge, pgo-build (about 20 minutes)
+  pgo-instrument       the instrumented build (the daemon, the TAP, pms-fetch and the settings, and the PIMPBOX's) into
+                       target/pgo-instrumented
+  pgo-train [SECONDS]  runs it on this taskbar for SECONDS (default 240, and about 215 at least) with pgo/train.toml:
+                       every kind of meter, three TVs (THC's box crashing, PTV's shows, a news flash and a flush from a
+                       staged tank), the hot-mic alert, notifications and every kind of card, the settings window,
+                       Freedoom fetched (through your proxy, as your settings say) and played in the PIMPBOX. A running
+                       daemon is stopped first and started again after. Leave the PC alone meanwhile.
   pgo-merge            merge what it recorded into pgo/pms.profdata and pms-pimpbox/pgo/pimpbox.profdata (needs: rustup
                        component add llvm-tools)
   pgo-build            the optimised release build from those: target/release
@@ -561,8 +564,18 @@ fn installer(no_build: bool, pgo: bool, install: bool) -> Result {
 // Profile-guided optimisation
 
 fn seconds(rest: &[&str]) -> Result<u64> {
-    rest.first().map_or(Ok(180), |s| s.parse().map_err(|_| format!("{s:?}: the training's length, in seconds")))
+    rest.first().map_or(Ok(240), |s| s.parse().map_err(|_| format!("{s:?}: the training's length, in seconds")))
 }
+
+/// The instrumented build without LTO, which takes a third of its time and much of its memory (pms.exe: 311 s against 512).
+/// The profile's settings stay the release's: Cargo puts them in every crate's hash, which is in every function's name in a
+/// profile, so a profile recorded with `lto = "off"` matched 3 functions of 25,297 in the release build. RUSTFLAGS it leaves
+/// out of the hash (since Cargo 1.39), and rustc takes an option's last value, so these, after Cargo's own, turn LTO off with
+/// every name the same: and the dependencies back from bitcode alone (Cargo's way for LTO) to code a plain linker takes. Tried
+/// 2026-11-28 on pms.exe: 25,000 of the 25,297 functions recorded the same (the rest are dependencies' that never run), and its
+/// release build found no profile for 1,158 functions and another shape for 5, against 1,158 and 2 with LTO on. For the same
+/// reason there's no `--target` here: it changes every crate's hash too. Not for the PIMPBOX, whose game came out otherwise.
+const NO_LTO: &str = "-Clto=off -Clinker-plugin-lto=no -Cembed-bitcode=no";
 
 /// A release takes every last percent: fat LTO over one codegen unit, and no incremental compilation.
 fn release_profile(cmd: &mut Command) -> &mut Command {
@@ -617,19 +630,24 @@ fn pgo_instrument() -> Result {
     step("PGO: instrumented build");
     // `pms_pgo` gives the TAP its pgo-dump command (it lives in explorer, which never exits to write it), and has the daemon let
     // go of the console rather than end it.
-    let flags = format!("-Cprofile-generate={} --cfg pms_pgo", profiles_dir().display());
+    let flags = format!("-Cprofile-generate={} --cfg pms_pgo {NO_LTO}", profiles_dir().display());
     // The exes and the TAP, then what the training does things with (naming an example builds only that): those record into the
     // same profile, which is how fetching a game, in the library, gets measured.
-    for targets in [&["-p", "pms", "-p", "pms-tap"][..], &["-p", "pms", "--example", "hold_mic", "--example", "pgo_poke"]] {
+    for targets in [&["-p", "pms", "-p", "pms-tap", "-p", "pms-fetch", "-p", "pms-gui"][..], &["-p", "pms", "--example", "hold_mic", "--example", "pgo_poke"]] {
         let mut cmd = cargo();
         release_profile(&mut cmd).env("RUSTFLAGS", &flags).args(["build", "--release", JSON, "--target-dir", "target/pgo-instrumented"]).args(targets);
         run(&mut cmd)?;
     }
+    // pgo_poke fetches the game, and the fetcher is looked for beside whatever fetches.
+    let fetcher = instrumented().join("examples").join("pms-fetch.exe");
+    std::fs::copy(instrumented().join("pms-fetch.exe"), &fetcher).map_err(|e| format!("{}: {e}", fetcher.display()))?;
     // The PIMPBOX, a workspace of its own, recording into a folder of its own, and put beside the daemon that starts it.
     let poom = root().join("target").join("pgo-instrumented-poom");
     let mut cmd = cargo();
     release_profile(&mut cmd)
         .current_dir(root().join("pms-pimpbox"))
+        // With LTO, unlike the rest: it saves the PIMPBOX's build 20 s of its two minutes, and without it the game's G_Ticker and ten
+        // more of its functions came out another shape than in the release build (2026-11-28), and lost what they recorded.
         .env("RUSTFLAGS", format!("-Cprofile-generate={} --cfg pms_pgo", pimpbox_profiles_dir().display()))
         .args(["build", "--release", JSON, "--target-dir"])
         .arg(&poom);
@@ -714,6 +732,12 @@ fn pgo_train(seconds: u64) -> Result {
         }
     }
     let game = fetched || has_wad(&wads);
+    // Number One's telemetry, from a file the training writes: the tank filling, then a rise (the news flash), then a flush.
+    let iss = home.join("iss.txt");
+    let stage = |urine: f64| {
+        let _ = std::fs::write(&iss, staged_iss(urine));
+    };
+    stage(44.0);
     if !game {
         println!("warning: no game, so the PIMPBOX isn't trained (and keeps the profile it had)");
     }
@@ -735,11 +759,19 @@ fn pgo_train(seconds: u64) -> Result {
     if !lab_ok {
         println!("warning: toast_lab isn't there to send notifications, so toasts aren't trained");
     }
-    let mut d = Command::new(&daemon).arg(&config).env("PMS_POOM_HOME", &poom_home).spawn().map_err(|e| format!("{}: {e}", daemon.display()))?;
+    // PMS_ISS_HERE: somebody's taken to be at the PC, which a news flash and PTV's shows wait for.
+    let mut d = Command::new(&daemon)
+        .arg(&config)
+        .env("PMS_POOM_HOME", &poom_home)
+        .env("PMS_ISS_SOURCE", &iss)
+        .env("PMS_ISS_HERE", "1")
+        .spawn()
+        .map_err(|e| format!("{}: {e}", daemon.display()))?;
     let start = Instant::now();
     let until = |t: u64| std::thread::sleep((start + Duration::from_secs(t)).saturating_duration_since(Instant::now()));
     let pause = |ms: u64| std::thread::sleep(Duration::from_millis(ms));
     let poke = |args: &[&str]| quietly(&poke, args);
+    let pms = |args: &[&str]| quietly(&cli, args);
     let mic = |s: &str| hold.exists() && quietly(&hold, &[s]);
 
     // 0 s: both TVs flip up through their channels, from 1295 round to the console on 304, which comes on and plays its demos.
@@ -781,17 +813,62 @@ fn pgo_train(seconds: u64) -> Result {
         pause(4000);
         poke(&["close"]);
     }
-    // 95 s: the second set goes Smart-o-Matic, moving on as each channel's seen enough; the first goes up the channels, and back
-    // to the console.
-    until(95);
+    // 100 s: every set came up in Smart-o-Matic after its run through the channels. The second's key, off and on again: it
+    // stays in it. The first goes up the channels (which leaves Smart-o-Matic), then to THC, where the box crashes and boots
+    // again 42 s into the visit.
+    until(100);
     println!("the TVs' remotes");
+    poke(&["press", "TV 2", "shuffle"]);
+    pause(1000);
     poke(&["press", "TV 2", "shuffle"]);
     for _ in 0..3 {
         poke(&["press", "TV", "up"]);
         pause(3000);
     }
+    poke(&["tune", "TV", "5"]);
+    // 112 s: PTV's shows on the third set, one after another, cut short.
+    until(112);
+    println!("PTV's shows");
+    pms(&["bump", "news", "TV 3"]);
+    // 122 s: the tank rises by two: the alarm, the news flash (the second set cut to Number One for it), and the card that fills.
+    until(122);
+    println!("somebody went");
+    stage(46.0);
+    until(140);
+    // "throne" alone is the homage on a toilet: the show is "show-throne".
+    pms(&["bump", "show-throne", "TV 3"]);
+    // 150 s: every kind of card, as the settings' Try buttons send them.
+    until(150);
+    println!("every kind of card");
+    for kind in ["standard", "pimped", "ptv-fill", "ptv-drain"] {
+        pms(&["card", kind]);
+        pause(5000);
+    }
+    pms(&["bump", "crib", "TV 3"]);
+    // 175 s: the flush: its alarm, the homage, and the card that drains.
+    until(175);
+    println!("the flush");
+    stage(3.0);
+    // 185 s: the settings window, on its General page, for ten seconds, and closed as its close button does.
+    until(185);
+    let gui = dir.join("pms-gui.exe");
+    if let Ok(mut window) = Command::new(&gui).arg(&config).arg("--page=general").spawn() {
+        println!("the settings window");
+        pause(10_000);
+        quietly(Path::new("taskkill"), &["/PID", &window.id().to_string()]);
+        let until = Instant::now() + Duration::from_secs(10);
+        while window.try_wait().ok().flatten().is_none() && Instant::now() < until {
+            pause(250);
+        }
+        if window.try_wait().ok().flatten().is_none() {
+            println!("warning: the settings window didn't close, so it didn't write its profile");
+            let _ = window.kill();
+        }
+    }
+    pms(&["bump", "metal", "TV 3"]);
+    // 210 s: the first set back to the console. Then everyday running, for the rest of the time asked for.
+    until(210);
     poke(&["press", "TV", "game"]);
-    // Then everyday running, for the rest of the time asked for.
     until(seconds);
 
     println!("writing the profiles");
@@ -825,6 +902,57 @@ fn pgo_train(seconds: u64) -> Result {
         quietly(&cli, &["detach"]);
     }
     Ok(())
+}
+
+/// What Number One's server would answer, with the urine tank at `urine` percent: the rest of what a look asks for (tlcp.rs's
+/// ITEMS) as it was once, the station's clock with its signal, and a position and velocity a station could have, all stamped
+/// now (the hours of the year, from 24 on the first of January, in UTC), so that the sky over it is worked out too.
+fn staged_iss(urine: f64) -> String {
+    staged_iss_at(urine, std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) as i64)
+}
+
+/// The station's stamp for `now` (seconds since 1970): the hours of the year, from 24 on the first of January, in UTC.
+fn iss_stamp(now: i64) -> f64 {
+    let days = now.div_euclid(86_400);
+    // The year it is (the days from 1970 to a date, the other way about: Howard Hinnant's civil_from_days).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let year = yoe + era * 400 + i64::from(mp >= 10);
+    // And the days from 1970 to its first of January (days_from_civil).
+    let y = year - 1;
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + 306;
+    let first = era * 146_097 + doe - 719_468;
+    24.0 + (now - first * 86_400) as f64 / 3600.0
+}
+
+/// `staged_iss`, as of `now`.
+fn staged_iss_at(urine: f64, now: i64) -> String {
+    let stamp = iss_stamp(now);
+    let items: [String; 11] = [
+        format!("{urine}"),
+        "32".into(),
+        "81.42".into(),
+        "66.69".into(),
+        "27789650398".into(),
+        "-4500.0".into(),
+        "3500.0".into(),
+        "3000.0".into(),
+        "5478.0".into(),
+        "3913.0".into(),
+        "3652.0".into(),
+    ];
+    let mut out = String::from("CONOK,Spgotraining,50000,0,*\r\nSERVNAME,Lightstreamer HTTP Server\r\nCLIENTIP,203.0.113.7\r\nCONS,unlimited\r\nSUBOK,1,11,3\r\nCONF,1,unlimited,filtered\r\n");
+    for (i, value) in items.iter().enumerate() {
+        out.push_str(&format!("U,1,{},{value}|{stamp}|24\r\n", i + 1));
+    }
+    out.push_str("LOOP,15000\r\n");
+    out
 }
 
 /// The running daemon's exe, if one runs (to start the same one again after the training).
@@ -904,7 +1032,16 @@ fn pgo(seconds: u64) -> Result {
 
 #[cfg(test)]
 mod tests {
-    use super::{handlers, launches};
+    use super::{handlers, iss_stamp, launches, staged_iss_at};
+
+    #[test]
+    fn the_staged_telemetry_is_stamped_as_the_station_stamps() {
+        // A real look's, 2026-11-17 at 15:20 GMT: its clock said 7719.347 (tlcp.rs's FIXTURE).
+        assert!((iss_stamp(1_794_928_800) - 7719.333).abs() < 0.01, "{}", iss_stamp(1_794_928_800));
+        assert_eq!(iss_stamp(1_767_225_600), 24.0, "the first of January 2026, at midnight");
+        let staged = staged_iss_at(46.0, 1_794_928_800);
+        assert!(staged.contains("\r\nU,1,1,46|7719.33") && staged.contains("\r\nU,1,11,3652.0|") && staged.ends_with("LOOP,15000\r\n"), "{staged}");
+    }
 
     #[test]
     fn what_starts_a_program_another_way_than_pms_spawn_is_found() {

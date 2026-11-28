@@ -1,10 +1,14 @@
 # What PGO training (cargo xtask pgo) runs PimpMyShell with: the defaults, plus everything they leave off or rarely show, so
-# that the profile covers what people use. Nothing here goes on the network: no update checks, and no Twatch TV.
+# that the profile covers what people use. Nothing the daemon does here goes on the network: no update checks, no Twatch TV
+# (no favorites), no speed demos, and Number One reads a file the training writes (PMS_ISS_SOURCE) instead of NASA's
+# telemetry. The one thing fetched is Freedoom, by pgo_poke, the way your own settings fetch it.
 config_version = 2
 
 update_check = false
 console_autostart = true
 tv_intro = true
+# On by default, and they'd go online: the console plays the demos its game has instead.
+console_demos = false
 
 # The helpers out of their sandboxes, for the training alone: a sandboxed one can't write what it recorded into
 # target\pgo-profiles, so POOM, pms-fetch and Twatch TV's player would go untrained. (People have them sandboxed.)
@@ -65,7 +69,13 @@ unit  = "bytes"
 time_axis = "linear"
 history_seconds = 60
 
-# A second set, which the training sets shuffling while the first stays on the console.
+# More sets. Every set comes up in Smart-o-Matic after its run through the channels: the first leaves it for the channels,
+# THC's box crashing and the console; the second stays in it, so a news flash and a flush cut it to Number One; the third
+# plays PTV's shows.
 [[meter]]
 label = "TV 2"
+style = "screen"
+
+[[meter]]
+label = "TV 3"
 style = "screen"

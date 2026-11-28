@@ -247,7 +247,14 @@ fn start(sandboxed: bool, proxied: bool) -> Result<Running, String> {
     // Without windows or drawing only when sandboxed: switched off, the sandbox is all of it, so that a PC whose security software
     // won't have that still has a switch that brings fetching back.
     let mitigations = if sandboxed { pms_spawn::mitigate::USUAL | pms_spawn::mitigate::NO_WIN32K } else { pms_spawn::mitigate::USUAL };
-    let command = pms_spawn::Command::new(exe).stdin(pms_spawn::Stdio::Piped).stdout(pms_spawn::Stdio::Piped).mitigations(mitigations).power(crate::efficiency::flags(crate::efficiency::Part::Helpers));
+    // An instrumented build (PGO training) lets it end by itself, as its input closes with whatever started it: killed with it, it
+    // would never write what it recorded.
+    let command = pms_spawn::Command::new(exe)
+        .stdin(pms_spawn::Stdio::Piped)
+        .stdout(pms_spawn::Stdio::Piped)
+        .mitigations(mitigations)
+        .power(crate::efficiency::flags(crate::efficiency::Part::Helpers))
+        .ends_with_parent(!cfg!(pms_pgo));
     let mut child = match container {
         Some(c) => command.container(c),
         None => command,

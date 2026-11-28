@@ -378,7 +378,7 @@ cargo xtask check        clippy with warnings as errors, then every test
 cargo xtask installer    build, then pack target\installer\pms-setup-VERSION.exe with Inno Setup 6
                          (--no-build packs what's built, --pgo packs the PGO build, --install installs it silently)
 cargo xtask art          render the icons and the installer's pictures from art\ (the results are checked in)
-cargo xtask pgo [SECS]   profile-guided build: instrument, train on this very taskbar (default 180 s), merge, build
+cargo xtask pgo [SECS]   profile-guided build: instrument, train on this very taskbar (default 240 s), merge, build
 cargo xtask sweep        remove what Cargo left in target that nothing uses any more (the builds above do it after themselves)
 cargo xtask help         the full list, including the separate pgo-* steps
 ```
@@ -386,10 +386,13 @@ cargo xtask help         the full list, including the separate pgo-* steps
 Everyday builds skip LTO entirely, so a change rebuilds in seconds. Only release builds take fat LTO (the PGO build, or the release
 workflow's when there's no profile).
 
-PGO training runs on your own taskbar with `pgo/train.toml`, which turns on what the defaults leave off: every meter style, two
+PGO training runs on your own taskbar with `pgo/train.toml`, which turns on what the defaults leave off: every meter style, three
 TVs, the backdrop and glows. Then it does what people do, on a timetable: the TVs surf, the microphone is held, notifications
-arrive (from `toast_lab`), the mic's label moves, Freedoom is fetched and played in the PIMPBOX's window, and the remotes change channels.
-After that it just runs, for the rest of the time. Leave the PC alone meanwhile: a game window opens, and notifications pop up.
+arrive (from `toast_lab`), the mic's label moves, Freedoom is fetched (through your proxy, as your settings say) and played in the
+PIMPBOX's window, the remotes change channels, THC's box crashes, PTV plays its shows, a staged tank rises and flushes (the alarm,
+the news flash and PTV's cards), every kind of card is sent, and the settings window opens and closes. After that it just runs, for
+the rest of the time. Nothing else goes online: Number One reads the training's own file. Leave the PC alone meanwhile: a game
+window and the settings window open, and notifications pop up.
 The training's files, its game among them, stay in `target\pgo-train`, so your config, TVs and games are left alone. The PIMPBOX's
 profile is kept with its source, in `pms-pimpbox\pgo`.
 
