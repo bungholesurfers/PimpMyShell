@@ -1919,6 +1919,7 @@ impl Settings {
         if iss.online {
             rows.push(row("iss.bumps", iss.bumps != usual.bumps, Some(act(cx, |s| s.m.iss().bumps = pms::config::Iss::default().bumps)), choice(cx, &iss.bumps, &copy::ISS_BUMPS, |s, v| s.m.iss().bumps = v)));
             rows.push(row("iss.notify_flush", iss.notify_flush != usual.notify_flush, Some(act(cx, |s| s.m.iss().notify_flush = pms::config::Iss::default().notify_flush)), toggle(cx, iss.notify_flush, |s, v| s.m.iss().notify_flush = v)));
+            rows.push(row("iss.notify_went", iss.notify_went != usual.notify_went, Some(act(cx, |s| s.m.iss().notify_went = pms::config::Iss::default().notify_went)), toggle(cx, iss.notify_went, |s, v| s.m.iss().notify_went = v)));
             rows.push(row("iss.always_live", iss.always_live != usual.always_live, Some(act(cx, |s| s.m.iss().always_live = pms::config::Iss::default().always_live)), toggle(cx, iss.always_live, |s, v| s.m.iss().always_live = v)));
         }
         rows

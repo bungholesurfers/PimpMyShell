@@ -516,6 +516,31 @@ pub(crate) fn ptv_logo_file() -> Result<PathBuf, String> {
     Ok(logo)
 }
 
+/// The pictures in PTV's own cards (the TAP's scene.rs: the planets and the ball, as pms-art's space.rs drew them), by the
+/// names the TAP knows them by.
+pub(crate) const PTV_ART: [(&str, &[u8]); 5] = [
+    ("ptv-saturn.png", include_bytes!("../../assets/toast/ptv-saturn.png")),
+    ("ptv-eight.png", include_bytes!("../../assets/toast/ptv-eight.png")),
+    ("ptv-rock.png", include_bytes!("../../assets/toast/ptv-rock.png")),
+    ("ptv-ice.png", include_bytes!("../../assets/toast/ptv-ice.png")),
+    ("ptv-ball.png", include_bytes!("../../assets/toast/ptv-ball.png")),
+];
+
+/// Puts those pictures in %LOCALAPPDATA%\PimpMyShell, where the TAP shows them from: each only if it isn't there as it
+/// should be. A card that's short of one is still a card, without it.
+pub(crate) fn ptv_art() {
+    let dir = pms_tap::data_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    for (name, bytes) in PTV_ART {
+        let file = dir.join(name);
+        if std::fs::read(&file).ok().as_deref() != Some(bytes)
+            && let Err(e) = std::fs::write(&file, bytes)
+        {
+            crate::log(format!("{}: {e}", file.display()));
+        }
+    }
+}
+
 pub(crate) fn toast(title: &str, text: &str) -> Result<(), String> {
     use windows::Data::Xml::Dom::XmlDocument;
     use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};

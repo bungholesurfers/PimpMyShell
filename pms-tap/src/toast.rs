@@ -120,6 +120,9 @@ const SHEEN_MS: i64 = 3800;
 /// leant or not.
 const SHEEN_LEAN: f32 = 0.34;
 const SHEEN_TALL: f32 = 260.0;
+/// Words on PTV's scene (scene.rs).
+const SPACE_TEXT: Color = Color { A: 0xFF, R: 0xFF, G: 0xFF, B: 0xFF };
+const SPACE_FAINT: Color = Color { A: 0xFF, R: 0xB8, G: 0xC8, B: 0xFF };
 /// The light off it: what the sheens, the gloss and the glints are made of.
 const SHINE: Color = Color { A: 0xFF, R: 0xFF, G: 0xF4, B: 0xD0 };
 /// Where a pimped card glints: how far across and down it (of its width and height), how long the glint's arms are in
@@ -147,6 +150,8 @@ struct Content {
     progress: Option<f64>,
     /// `style=pimped`: gold, with a sheen sweeping across.
     pimped: bool,
+    /// `style=ptv-fill` or `style=ptv-drain`: PTV's own, a window on space with a sea in it (scene.rs).
+    scene: Option<crate::scene::Kind>,
     /// What to ask before each thing that can be clicked (`ask=`).
     asks: Vec<Ask>,
 }
@@ -262,6 +267,8 @@ struct Card {
     want: f32,
     /// The logo's color, for the ripple.
     color: Option<Color>,
+    /// PTV's scene, going: its sea rises or falls with the countdown.
+    scene: Option<crate::scene::Scene>,
     /// Its fill in front, and behind the others.
     fill: Color,
     fill_back: Color,
@@ -407,7 +414,7 @@ pub fn command(ctx: &Ctx, args: &[String]) -> R<String> {
                     "image" => c.image = path(),
                     "b" => c.buttons.push(v.into()),
                     "progress" => c.progress = v.parse().ok(),
-                    "style" => c.pimped = v == "pimped",
+                    "style" => (c.pimped, c.scene) = (v == "pimped", crate::scene::Kind::of(v)),
                     "ask" => {
                         let mut parts = v.splitn(3, '\u{1f}').map(String::from);
                         if let (Some(what), Some(question), Some(detail)) = (parts.next(), parts.next(), parts.next()) {
@@ -583,7 +590,7 @@ thread_local! {
 }
 
 #[derive(Clone, Copy)]
-enum Clip {
+pub(crate) enum Clip {
     None,
     Circle,
     Rounded(f32),
@@ -592,7 +599,7 @@ enum Clip {
 /// A fixed-size element showing an image file, optionally clipped to a circle or rounded rect. `px` is pixels per DIP. XAML draws
 /// it, a Border's picture brush, as XAML frees it: a sprite of ours hung on the element, with its brush and surface, stayed in
 /// Explorer for good, Close() or not (2026-11-16, ~12 KB each card with an icon).
-fn picture(path: &str, width: f64, height: f64, clip: Clip, px: f64) -> R<Border> {
+pub(crate) fn picture(path: &str, width: f64, height: f64, clip: Clip, px: f64) -> R<Border> {
     // A file that isn't there leaves its column out (the picture itself comes later).
     let meta = std::fs::metadata(path).map_err(|e| format!("{path}: {e}"))?;
     if !meta.is_file() {
@@ -626,6 +633,17 @@ fn picture(path: &str, width: f64, height: f64, clip: Clip, px: f64) -> R<Border
     b.SetBackground(&brush).map_err(w)?;
     fill_later(brush, path.to_owned(), pw, ph, fit, Some(key));
     Ok(b)
+}
+
+/// Words over PTV's scene, and their shadow, a DIP down and to the right: they're read over stars, and over a sea that's
+/// nearly as light as they are.
+fn shadowed(s: &str, size: f64, line: f64, weight: u16, color: Color) -> R<UIElement> {
+    let both = crate::stage::grid()?;
+    let shadow = text(s, size, line, weight, Color { A: 0xE0, R: 0x10, G: 0x08, B: 0x00 })?;
+    shadow.SetMargin(Thickness { Left: 1.0, Top: 1.0, Right: -1.0, Bottom: -1.0 }).map_err(w)?;
+    both.Children().map_err(w)?.Append(&ui(&shadow)?).map_err(w)?;
+    both.Children().map_err(w)?.Append(&ui(&text(s, size, line, weight, color)?)?).map_err(w)?;
+    ui(&both)
 }
 
 fn text(s: &str, size: f64, line: f64, weight: u16, color: Color) -> R<TextBlock> {
@@ -818,6 +836,8 @@ fn button(label: &str) -> R<Border> {
 /// What build_card makes: the card, its insides, its countdown bar, the width it wants, and the color its logo
 /// glows in (None without a logo).
 struct Built {
+    /// PTV's scene, if the card has one: its elements, to be set going once the card's visual is there.
+    scene: Option<crate::scene::Parts>,
     fill: Color,
     fill_back: Color,
     card: Border,
@@ -830,14 +850,32 @@ struct Built {
 }
 
 fn build_card(id: u32, c: &Content, px: f64) -> R<Built> {
-    let (fill, fill_hover, fill_back) = if c.pimped { (GOLD_CARD, GOLD_HOVER, GOLD_BACK) } else { (CARD, CARD_HOVER, CARD_BACK) };
+    let (fill, fill_hover, fill_back) = match (c.scene.is_some(), c.pimped) {
+        (true, _) => (crate::scene::SPACE, crate::scene::SPACE_HOVER, crate::scene::SPACE),
+        (false, true) => (GOLD_CARD, GOLD_HOVER, GOLD_BACK),
+        (false, false) => (CARD, CARD_HOVER, CARD_BACK),
+    };
     let card = Border::new().map_err(w)?;
     card.SetCornerRadius(radius(6.0)).map_err(w)?;
     card.SetBackground(&brush(fill)?).map_err(w)?;
-    if c.pimped {
+    if c.scene.is_some() {
+        card.SetBorderBrush(&brush(crate::scene::RIM)?).map_err(w)?;
+        card.SetBorderThickness(Thickness { Left: 1.0, Top: 1.0, Right: 1.0, Bottom: 1.0 }).map_err(w)?;
+    } else if c.pimped {
         card.SetBorderBrush(&gold_rim()?).map_err(w)?;
         card.SetBorderThickness(Thickness { Left: 1.5, Top: 1.5, Right: 1.5, Bottom: 1.5 }).map_err(w)?;
     }
+    // PTV's scene: what there is of it, or none if it couldn't be made (the card's still a card).
+    let scene = match c.scene.map(|kind| crate::scene::parts(kind, px)) {
+        Some(Ok(parts)) => Some(parts),
+        Some(Err(e)) => {
+            crate::log(format!("toast scene: {e}"));
+            None
+        }
+        None => None,
+    };
+    // Its words are read over stars, and over a yellow sea: white, with a shadow under them.
+    let spaced = scene.is_some();
     card.SetMargin(Thickness { Left: 0.0, Top: 2.0, Right: 0.0, Bottom: 2.0 }).map_err(w)?;
     card.SetPadding(Thickness { Left: 8.0, Top: 0.0, Right: 6.0, Bottom: 0.0 }).map_err(w)?;
     let card_el = ui(&card)?;
@@ -899,16 +937,22 @@ fn build_card(id: u32, c: &Content, px: f64) -> R<Built> {
         (false, false) => format!("{} · {}", c.app, c.attribution),
     };
     if !caption.is_empty() {
-        header.Children().map_err(w)?.Append(&ui(&text(&caption, 10.5, 12.0, 400, if c.pimped { GOLD_DIM } else { TEXT_FAINT })?)?).map_err(w)?;
+        let small = if spaced { shadowed(&caption, 10.5, 12.0, 600, SPACE_FAINT)? } else { ui(&text(&caption, 10.5, 12.0, 400, if c.pimped { GOLD_DIM } else { TEXT_FAINT })?)? };
+        header.Children().map_err(w)?.Append(&small).map_err(w)?;
         lines.Children().map_err(w)?.Append(&ui(&header)?).map_err(w)?;
     }
-    let title = text(&c.title, 12.0, 14.5, 600, if c.pimped { GOLD } else { TEXT })?;
-    if c.pimped {
-        title.SetForeground(&gold_letters()?).map_err(w)?;
+    if spaced {
+        lines.Children().map_err(w)?.Append(&shadowed(&c.title, 12.0, 14.5, 700, SPACE_TEXT)?).map_err(w)?;
+    } else {
+        let title = text(&c.title, 12.0, 14.5, 600, if c.pimped { GOLD } else { TEXT })?;
+        if c.pimped {
+            title.SetForeground(&gold_letters()?).map_err(w)?;
+        }
+        lines.Children().map_err(w)?.Append(&ui(&title)?).map_err(w)?;
     }
-    lines.Children().map_err(w)?.Append(&ui(&title)?).map_err(w)?;
     if !c.body.is_empty() {
-        lines.Children().map_err(w)?.Append(&ui(&text(&c.body, 11.5, 13.5, 400, TEXT_DIM)?)?).map_err(w)?;
+        let body = if spaced { shadowed(&c.body, 11.5, 13.5, 600, SPACE_TEXT)? } else { ui(&text(&c.body, 11.5, 13.5, 400, TEXT_DIM)?)? };
+        lines.Children().map_err(w)?.Append(&body).map_err(w)?;
     }
     put(&grid, &ui(&lines)?, 1)?;
 
@@ -977,6 +1021,12 @@ fn build_card(id: u32, c: &Content, px: f64) -> R<Built> {
     countdown.SetRadiusY(1.0).map_err(w)?;
 
     let outer = crate::stage::grid()?;
+    // The scene's layers under the card's own insides; out to the card's edges, which its padding keeps its insides from.
+    for layer in scene.iter().flat_map(|s| &s.layers) {
+        let framed: FrameworkElement = layer.cast().map_err(w)?;
+        framed.SetMargin(Thickness { Left: -8.0, Top: 0.0, Right: -6.0, Bottom: 0.0 }).map_err(w)?;
+        outer.Children().map_err(w)?.Append(layer).map_err(w)?;
+    }
     outer.Children().map_err(w)?.Append(&ui(&grid)?).map_err(w)?;
     if let Some(panel) = &panel {
         outer.Children().map_err(w)?.Append(&ui(panel)?).map_err(w)?;
@@ -985,7 +1035,7 @@ fn build_card(id: u32, c: &Content, px: f64) -> R<Built> {
     card.SetChild(&ui(&outer)?).map_err(w)?;
     // A pimped card's logo glows, and ripples out, in gold.
     let glow = if c.pimped { Some(GOLD) } else { glow };
-    Ok(Built { card, behind, inner: ui(&outer)?, countdown, want, glow, fill, fill_back, asking })
+    Ok(Built { scene, card, behind, inner: ui(&outer)?, countdown, want, glow, fill, fill_back, asking })
 }
 
 /// A card for the deck: the card in its slot, with the logo's glow behind it (rather than in it, where the card's
@@ -1014,6 +1064,15 @@ fn make_card(id: u32, c: &Content, host: &Grid) -> R<Card> {
     if c.pimped {
         bling(&card_el, &card_v)?;
     }
+    // PTV's scene's set going: without it (it couldn't be), the card's a black one with its words on it.
+    let scene = match b.scene.as_ref().map(|parts| crate::scene::animate(parts, &card_v)) {
+        Some(Ok(scene)) => Some(scene),
+        Some(Err(e)) => {
+            crate::log(format!("toast scene: {e}"));
+            None
+        }
+        None => None,
+    };
     draggable(&card_el, host, id)?;
     Ok(Card {
         id,
@@ -1027,6 +1086,7 @@ fn make_card(id: u32, c: &Content, host: &Grid) -> R<Card> {
         progress: c.progress,
         want: b.want,
         color: b.glow,
+        scene,
         fill: b.fill,
         fill_back: b.fill_back,
         _asking: b.asking,
@@ -1276,6 +1336,13 @@ fn ripple(color: Option<Color>) {
 
 /// The bottom bar of the front card: the countdown over `ms_` (none yet: full, waiting), or the progress it shows.
 fn countdown(card: &Card, ms_: Option<i64>) -> R<()> {
+    // PTV's sea rises or falls as the bar runs down, and waits while it waits.
+    if let Some(scene) = &card.scene {
+        match ms_ {
+            Some(n) if n > 0 && card.progress.is_none() => scene.run(n)?,
+            _ => scene.hold()?,
+        }
+    }
     let v = visual(&ui(&card.countdown)?)?;
     let comp = v.Compositor().map_err(w)?;
     match (card.progress, ms_) {

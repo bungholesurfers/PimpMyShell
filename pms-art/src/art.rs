@@ -681,6 +681,12 @@ pub fn write_all(root: &Path, d: &Design) -> Result<String, String> {
     write(icons.join("ptv-64.png"), &smooth_png(PTV, 64, 64)?)?;
     // And for what PTV tells you itself: its notifications' logo.
     write(icons.join("ptv-128.png"), &smooth_png(PTV, 128, 128)?)?;
+    // And what's in its notifications: the planets and the ball (space.rs).
+    let toast = root.join("assets/toast");
+    std::fs::create_dir_all(&toast).map_err(|e| e.to_string())?;
+    for (name, bytes) in crate::space::all()? {
+        write(toast.join(name), &bytes)?;
+    }
     // The PIMPBOX's icon colors, into its source: it draws its icons from them (as it runs, and its program file's as it's built).
     let looks = root.join("pms-pimpbox/boot/src/looks.txt");
     write(looks.clone(), d.pimpbox.looks_txt().as_bytes())?;

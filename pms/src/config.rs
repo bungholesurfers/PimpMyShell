@@ -853,7 +853,7 @@ const CARD_POSITIONS: [&str; 4] = ["clock", "tray", "tv", "mic"];
 const CARD_STYLES: [&str; 2] = ["standard", "pimped"];
 const CONFIRMS: [&str; 3] = ["card", "window", "off"];
 const SOURCES: [&str; 2] = ["windows", "database"];
-const PTV_STYLES: [&str; 2] = ["same", "pimped"];
+const PTV_STYLES: [&str; 3] = ["space", "same", "pimped"];
 const MIC_POSITIONS: [&str; 2] = ["tray", "start"];
 
 /// Whether `s` is a color as the taskbar takes one: #RRGGBB, or #AARRGGBB.
@@ -1391,6 +1391,9 @@ pub struct Iss {
     pub every: Option<String>,
     /// A notification when the station empties its urine tank, once Number One's switched on. On unless you say (the user's call).
     pub notify_flush: bool,
+    /// A notification when somebody on the station's gone (the tank's risen), no more often than every quarter of an hour.
+    /// On unless you say (the owner's call, 2026-11-28).
+    pub notify_went: bool,
     /// Live all the time somebody's at the PC, not only for the last of a drain: a session held with the server, as pISSStream
     /// holds one, so that a rise or a flush is known the second it happens. Off unless you say: it's about 120 requests an
     /// hour, where a look every quarter of an hour is four.
@@ -1403,7 +1406,7 @@ pub struct Iss {
 
 impl Default for Iss {
     fn default() -> Iss {
-        Iss { online: true, every: None, notify_flush: true, always_live: false, bumps: crate::iss::BUMPS[0].into() }
+        Iss { online: true, every: None, notify_flush: true, notify_went: true, always_live: false, bumps: crate::iss::BUMPS[0].into() }
     }
 }
 
@@ -1500,18 +1503,19 @@ pub struct Toasts {
     /// listener again, whatever this says.
     #[serde(default = "default_source", skip_serializing_if = "is_windows")]
     pub source: String,
-    /// How the cards of what PTV tells you look (Number One's news): "same", as `style` has the rest, or "pimped", gold,
-    /// whatever the rest are.
-    #[serde(default = "default_ptv_style", skip_serializing_if = "is_same")]
+    /// How the cards of what PTV tells you look (Number One's news): "space", PTV's own (a window on space, with a sea in it
+    /// that rises when somebody's gone and falls when the tank's flushed); "same", as `style` has the rest; or "pimped",
+    /// gold, whatever the rest are.
+    #[serde(default = "default_ptv_style", skip_serializing_if = "is_space")]
     pub ptv_style: String,
 }
 
 fn default_ptv_style() -> String {
-    "same".to_string()
+    "space".to_string()
 }
 
-fn is_same(style: &String) -> bool {
-    style == "same"
+fn is_space(style: &String) -> bool {
+    style == "space"
 }
 
 fn default_source() -> String {

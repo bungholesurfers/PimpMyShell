@@ -110,6 +110,8 @@ pub struct Incoming {
     package: Option<Package>,
     /// A card of PTV's own (notices.rs): it may have a style of its own (`[toasts] ptv_style`).
     pub ptv: bool,
+    /// And which of PTV's own cards it comes on, if it's one that has one (`Notice::scene`).
+    pub scene: Option<&'static str>,
 }
 
 #[derive(Clone)]
@@ -140,6 +142,7 @@ impl Incoming {
             more: 0,
             package: None,
             ptv: false,
+            scene: None,
         }
     }
 
@@ -151,7 +154,7 @@ impl Incoming {
 
     /// `toast show` arguments for the TAP.
     /// `toast show` for this card, over `ms` (0: it has no time limit).
-    pub fn command(&self, ms: u32, pimped: bool, asks: &[String]) -> String {
+    pub fn command(&self, ms: u32, style: &str, asks: &[String]) -> String {
         let q = crate::quote;
         let path = |p: &Option<PathBuf>| p.as_ref().map_or(String::new(), |p| p.display().to_string());
         // The ones it stands for are said where the app's own small print goes, after it.
@@ -173,7 +176,7 @@ impl Incoming {
             format!("circle={}", self.circle as u8),
         ];
         fields.extend(self.progress.map(|p| format!("progress={p}")));
-        fields.extend(pimped.then(|| "style=pimped".to_string()));
+        fields.extend((!style.is_empty()).then(|| format!("style={style}")));
         fields.extend(asks.iter().map(|a| format!("ask={a}")));
         fields.extend(self.actions.iter().map(|a| format!("b={}", a.label)));
         std::iter::once("toast show".to_string()).chain(fields.iter().map(|f| q(f))).collect::<Vec<_>>().join(" ")
@@ -496,6 +499,7 @@ impl Listener {
             more: 0,
             package,
             ptv: false,
+            scene: None,
         };
         if let Err(err) = self.db.payload(id).and_then(|(xml, data)| t.read_payload(&xml, &data)) {
             crate::log(format!("couldn't read toast {id}'s layout ({err}): showing its app only"));
@@ -557,6 +561,7 @@ impl Listener {
             more: 0,
             package,
             ptv: false,
+            scene: None,
         };
         if let Err(err) = self.db.payload(id).and_then(|(xml, data)| t.read_payload(&xml, &data)) {
             // Text-only fallback straight from the listener.

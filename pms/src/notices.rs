@@ -40,6 +40,9 @@ pub struct Notice {
     /// It's PTV telling you (Number One's news, say), not PimpMyShell: its card has PTV's logo, and PTV's style if the
     /// settings give it one (`[toasts] ptv_style`).
     pub ptv: bool,
+    /// The card of PTV's own that it comes on, if the settings have PTV's cards their own way (`[toasts] ptv_style =
+    /// "space"`): the TAP's `style=`, "ptv-fill" (the sea rises) or "ptv-drain" (it falls). scene.rs there.
+    pub scene: Option<&'static str>,
     /// What a click opens, in place of an explanation: there's nothing to explain.
     pub opens: Option<String>,
     /// A file to show in File Explorer, with a button of its own.
@@ -70,6 +73,7 @@ pub fn favorite_live(handles: &[String]) -> Notice {
         keep_native: false,
         also: None,
         ptv: false,
+        scene: None,
         opens: handles.first().map(|h| format!("https://www.twitch.tv/{h}")),
         reveal: None,
         hint: t::LIVE_HINT.t().into(),
@@ -90,6 +94,7 @@ pub fn console_spared() -> Notice {
         keep_native: false,
         also: None,
         ptv: false,
+        scene: None,
         opens: None,
         reveal: None,
         hint: t::SPARED_BODY.t().into(),
@@ -99,6 +104,28 @@ pub fn console_spared() -> Notice {
 }
 
 /// The ISS has emptied its urine tank, down to `level` percent: Number One saw it (channel 37), and you asked to be told.
+/// Somebody on the station's gone: the tank's up `by`, to `level`.
+pub fn iss_went(level: f32, by: f32) -> Notice {
+    let (level, by) = (level.round() as i64, (by.round() as i64).max(1));
+    Notice {
+        key: "iss went",
+        title: t::ISS_WENT_TITLE.t().into(),
+        body: t::ISS_WENT_BODY.with(&[("by", &by), ("level", &level)]),
+        heading: t::ISS_WENT_HEADING.t().into(),
+        detail: t::ISS_WENT_DETAIL.with(&[("by", &by), ("level", &level)]),
+        fix: None,
+        keep_native: false,
+        also: None,
+        ptv: true,
+        scene: Some("ptv-fill"),
+        opens: None,
+        reveal: None,
+        hint: t::ISS_FLUSHED_HINT.t().into(),
+        again: None,
+        brief: true,
+    }
+}
+
 pub fn iss_flushed(level: f32) -> Notice {
     let level = level.round() as i64;
     Notice {
@@ -111,6 +138,7 @@ pub fn iss_flushed(level: f32) -> Notice {
         keep_native: false,
         also: None,
         ptv: true,
+        scene: Some("ptv-drain"),
         opens: None,
         reveal: None,
         hint: t::ISS_FLUSHED_HINT.t().into(),
@@ -145,6 +173,7 @@ pub fn leak(found: &crate::leaks::Leak) -> Notice {
         keep_native: false,
         also: ours_to_end.then(|| (t::LEAK_ALWAYS.t(), target("always"))),
         ptv: false,
+        scene: None,
         opens: None,
         reveal: None,
         hint: t::LEAK_HINT.t().into(),
@@ -167,6 +196,7 @@ pub fn leak_ended(found: &crate::leaks::Leak) -> Notice {
         keep_native: false,
         also: None,
         ptv: false,
+        scene: None,
         opens: None,
         reveal: None,
         hint: t::LEAK_ENDED_BODY.with(&words),
@@ -189,6 +219,7 @@ pub fn service_busy(busy: &crate::leaks::Busy) -> Notice {
         keep_native: false,
         also: None,
         ptv: false,
+        scene: None,
         opens: None,
         reveal: None,
         hint: t::SERVICE_HINT.t().into(),
@@ -222,6 +253,7 @@ pub fn explorer_heavy(taps: usize, megabytes: u64) -> Notice {
         keep_native: false,
         also: None,
         ptv: false,
+        scene: None,
         opens: None,
         reveal: None,
         hint: t::EXPLORER_HINT.t().into(),
@@ -255,6 +287,7 @@ pub fn watchlist(path: &Path, bad: &[(usize, String)]) -> Notice {
         keep_native: false,
         also: None,
         ptv: false,
+        scene: None,
         opens: None,
         reveal: Some(path.display().to_string()),
         hint: t::FIX_AND_SAVE.with(&[("name", &name)]),
@@ -283,6 +316,7 @@ pub fn settings_issues(path: &Path, issues: &[String]) -> Notice {
         keep_native: false,
         also: None,
         ptv: false,
+        scene: None,
         opens: None,
         reveal: Some(path.display().to_string()),
         hint: t::ISSUES_HINT.t().into(),
@@ -305,6 +339,7 @@ pub fn newer_settings(path: &Path) -> Notice {
         keep_native: false,
         also: None,
         ptv: false,
+        scene: None,
         opens: None,
         reveal: Some(path.display().to_string()),
         hint: t::NEWER_HINT.t().into(),
@@ -328,6 +363,7 @@ pub fn network_settings(path: &Path, error: &str) -> Notice {
         keep_native: false,
         also: None,
         ptv: false,
+        scene: None,
         opens: None,
         reveal: Some(path.display().to_string()),
         hint: t::NETWORK_HINT.with(&[("name", &name)]),
@@ -348,6 +384,7 @@ pub fn notification_access() -> Notice {
         keep_native: true,
         also: None,
         ptv: false,
+        scene: None,
         opens: None,
         reveal: None,
         hint: t::ACCESS_HINT.t().into(),
@@ -373,6 +410,7 @@ pub fn newer_streamlink(version: &str, have: &str) -> Notice {
         keep_native: false,
         also: None,
         ptv: false,
+        scene: None,
         opens: None,
         reveal: None,
         hint: t::NEWER_STREAMLINK_HINT.with(&[("version", &version)]),
@@ -394,6 +432,7 @@ pub fn no_streamlink() -> Notice {
         keep_native: false,
         also: None,
         ptv: false,
+        scene: None,
         opens: None,
         reveal: None,
         hint: t::NO_STREAMLINK_HINT.t().into(),
@@ -417,6 +456,7 @@ pub fn missing_part(file: &'static str) -> Notice {
         keep_native: false,
         also: None,
         ptv: false,
+        scene: None,
         opens: None,
         reveal: crate::parts::path("pmsd.exe").map(|p| p.display().to_string()),
         hint: t::MISSING_HINT.with(with),
@@ -439,6 +479,7 @@ pub fn stopped_unexpectedly(time: &str, cause: Option<&str>) -> Notice {
         keep_native: false,
         also: None,
         ptv: false,
+        scene: None,
         opens: None,
         reveal: None,
         hint: t::CRASHED_HINT.t().into(),
@@ -465,6 +506,7 @@ pub fn problem(what: &str, error: &str) -> Notice {
         keep_native: false,
         also: None,
         ptv: false,
+        scene: None,
         opens: None,
         reveal: None,
         hint: t::PROBLEM_HINT.t().into(),
@@ -531,6 +573,7 @@ pub fn taskbar_replaced(name: Option<&str>) -> Notice {
         keep_native: false,
         also: None,
         ptv: false,
+        scene: None,
         opens: None,
         reveal: None,
         hint: t::REPLACED_HINT.with(&[("way_back", &way_back)]),
@@ -558,6 +601,7 @@ pub fn toasts_refused(error: &str, around: &[&str]) -> Notice {
         keep_native: false,
         also: None,
         ptv: false,
+        scene: None,
         opens: None,
         reveal: None,
         hint: t::REFUSED_HINT.t().into(),
@@ -578,6 +622,7 @@ pub fn toasts_failed(error: &str) -> Notice {
         keep_native: false,
         also: None,
         ptv: false,
+        scene: None,
         opens: None,
         reveal: None,
         hint: t::FAILED_HINT.t().into(),
@@ -603,6 +648,7 @@ pub fn config(path: &Path, error: &str, kept: bool) -> Notice {
         keep_native: false,
         also: None,
         ptv: false,
+        scene: None,
         opens: None,
         reveal: Some(path.display().to_string()),
         hint: t::CONFIG_HINT.with(&[("now", &now), ("name", &name)]),

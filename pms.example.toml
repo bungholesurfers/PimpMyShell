@@ -133,6 +133,8 @@ position  = "tray"    # where the "in use by" label goes: "tray", after the mete
 #   online       = false                       # don't look at the station's telemetry: the channel says it's switched off
 #   always_live  = true                        # live all the time somebody's at the PC, not only for the end of a drain: a rise
 #                                              # or a flush the second it happens, for about 120 requests an hour instead of 4
+#   notify_went  = false                       # no notification when somebody on the station's gone (the tank's risen); they
+#                                              # come no more often than every quarter of an hour
 #   notify_flush = false                       # no notification when the station empties its urine tank (a drain from 30% or
 #                                              # more reaching its bottom); on unless you say, while Number One's switched on
 #   bumps        = "often"                     # PTV's idents and homages on the channel, a few seconds of 3D each: "often" (an ident
@@ -201,7 +203,9 @@ duration_ms = 7000    # each toast in front (one that comes forward again with m
 # style     = "pimped"  # gold cards with a sheen sweeping across (default: "standard")
 # confirm_clicks = "window"  # before a notification opens something, ask in a window with room for every detail
                              # (default: "card", in the notification itself; "off": don't ask)
-# ptv_style = "pimped" # what PTV tells you (Number One's news) comes on gold cards, whatever `style` is (default: "same")
+# ptv_style = "same"   # what PTV tells you (Number One's news) comes on its own cards by default ("space": a window on
+#                      # space, with a yellow sea that rises when somebody's gone and drains when the tank's flushed);
+#                      # "same" has them as `style` has the rest, "pimped" gold whatever the rest are
 # source = "database"  # find arriving notifications in Windows' notification database alone, and ask nothing of Windows'
                        # notification service (default: "windows", which asks its listener when the database changes).
                        # For PCs where that service takes being asked badly. If an update changes the database's

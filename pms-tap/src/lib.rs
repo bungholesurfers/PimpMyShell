@@ -16,6 +16,9 @@ mod layout;
 mod meters;
 mod remote;
 mod remote_modern;
+mod scene;
+/// The pictures PTV's own cards show, by their files' names: for the daemon, which puts them there.
+pub use scene::ART as SCENE_ART;
 mod screen;
 mod pace;
 mod pimpbox;

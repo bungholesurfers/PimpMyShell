@@ -807,6 +807,9 @@ impl Daemon {
         if let Some(level) = crate::iss::take_flushed() {
             self.notices.raise(notices::iss_flushed(level));
         }
+        if let Some((level, by)) = crate::iss::take_went() {
+            self.notices.raise(notices::iss_went(level, by));
+        }
     }
 
     /// Inject our TAP (detaching any other). `swap`: in place of a working one of another build; that, done, doesn't
@@ -1971,7 +1974,7 @@ impl Daemon {
                 // What PTV tells you has PTV's logo on it.
                 let logo = if n.ptv { tray::ptv_logo_file().ok().or_else(|| logo.clone()) } else { logo.clone() };
                 let mut card = Incoming::own(id, &n.title, &n.body, logo);
-                (card.ptv, card.app) = (n.ptv, if n.ptv { "PTV".into() } else { card.app });
+                (card.ptv, card.scene, card.app) = (n.ptv, n.scene, if n.ptv { "PTV".into() } else { card.app });
                 card.long = !n.brief;
                 f.queue.push_back(card);
             }
@@ -1987,7 +1990,17 @@ impl Daemon {
             }
             let ms = front_ms(cfg, &n, 1);
             let asks = if cfg.confirm_clicks == "card" && !Notices::is_ours(n.id) { n.asks() } else { Vec::new() };
-            match send(&n.command(ms, cfg.pimped() || (n.ptv && cfg.ptv_style == "pimped"), &asks)) {
+            // How it looks: PTV's cards their own way (a window on space, where the card has one), or gold, or as the rest.
+            let style = match (n.ptv, cfg.ptv_style.as_str(), n.scene) {
+                (true, "space", Some(scene)) => {
+                    tray::ptv_art();
+                    scene
+                }
+                (true, "pimped", _) => "pimped",
+                _ if cfg.pimped() => "pimped",
+                _ => "",
+            };
+            match send(&n.command(ms, style, &asks)) {
                 Ok(r) if !r.starts_with("error") => {
                     if n.more > 0 {
                         log(format!("toast from {}, standing for {} more", n.app, n.more));

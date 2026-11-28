@@ -210,9 +210,13 @@ struct Feed {
     step: Option<(plan::Step, bool)>,
     /// A flush that's still to be told, for a notification.
     news: bool,
+    /// Somebody going that's still to be told, for a notification: the level it rose to, by how much, and when (seconds
+    /// since 1970); and when the last one that was told was.
+    went: Option<(f32, f32, i64)>,
+    went_told: Option<i64>,
 }
 
-static FEED: Mutex<Feed> = Mutex::new(Feed { now: Now { online: false, reading: None, checked: None, failures: 0, seq: 0, flushed: None, empty_at: None, live: false, flashes: Flashes { due: None, shown: None } }, plan: plan::Plan::new(), step: None, news: false });
+static FEED: Mutex<Feed> = Mutex::new(Feed { now: Now { online: false, reading: None, checked: None, failures: 0, seq: 0, flushed: None, empty_at: None, live: false, flashes: Flashes { due: None, shown: None } }, plan: plan::Plan::new(), step: None, news: false, went: None, went_told: None });
 
 /// What the settings say, and whether it's on battery.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -224,10 +228,12 @@ struct Wanted {
     battery: bool,
     /// Live whenever somebody's there, not only at the end of a drain (`[iss] always_live`).
     always: bool,
+    /// A notification when somebody's gone (`[iss] notify_went`).
+    notify_went: bool,
 }
 
 /// Before the settings are known: off, and quiet.
-const QUIET: Wanted = Wanted { bumps: 2, online: false, notify: false, battery: false, always: false };
+const QUIET: Wanted = Wanted { bumps: 2, online: false, notify: false, battery: false, always: false, notify_went: false };
 static WANTED: Mutex<Wanted> = Mutex::new(QUIET);
 /// Whether the checker's running.
 static RUNNING: AtomicBool = AtomicBool::new(false);
@@ -249,7 +255,7 @@ pub fn follow(config: &crate::config::Config, sets: usize, battery: bool) {
     if let Ok(mut w) = WANTED.lock() {
         // It's on unless the settings say, so it only goes online where there's a TV to show it on: with none on the taskbar,
         // nobody's asked for the station's numbers, and nobody's server is asked for them.
-        *w = Wanted { bumps: BUMPS.iter().position(|b| *b == iss.bumps).unwrap_or(0), online: iss.online && sets > 0, notify: iss.notify_flush, battery, always: iss.always_live };
+        *w = Wanted { bumps: BUMPS.iter().position(|b| *b == iss.bumps).unwrap_or(0), online: iss.online && sets > 0, notify: iss.notify_flush, battery, always: iss.always_live, notify_went: iss.notify_went };
     }
     presence();
     // Switched on, it looks in the background, whatever the TVs show.
@@ -297,6 +303,26 @@ fn aired(rise: Rise) {
 /// How long a flush's notification waits for the TVs, in seconds: the alarm, and the homage on a toilet.
 const NOTICE_AFTER: i64 = 12;
 
+/// Somebody going that's still to be told, if the settings want it told (`[iss] notify_went`): the level the tank rose to,
+/// and by how much. Once; after the TVs have had their news flash (`NOTICE_AFTER`), while somebody'd see that; and not at
+/// all if it's old by the time it could be told (nobody was there).
+pub fn take_went() -> Option<(f32, f32)> {
+    let wanted = WANTED.lock().is_ok_and(|w| w.notify_went);
+    let when = When::now();
+    let mut feed = FEED.lock().ok()?;
+    let (level, by, at) = feed.went?;
+    let since = unix() - at;
+    if when.seen && when.often < 2 && (0..NOTICE_AFTER).contains(&since) {
+        return None;
+    }
+    feed.went = None;
+    if !wanted || since > 5 * 60 {
+        return None;
+    }
+    feed.went_told = Some(at);
+    Some((level, by))
+}
+
 /// A flush that's still to be told, if the settings want it told: once. While somebody'd see it on a TV (as `breaking_flush`
 /// has it), not for `NOTICE_AFTER`: a notification's card has the taskbar's meters make way, the TVs with them, and it came
 /// half a second after the flush, over the very thing it was about.
@@ -332,8 +358,12 @@ fn took(feed: &mut Feed, r: Reading, now: i64, notify: bool) {
             // And not a waver: while it's draining the level goes up one and down again by itself (6, 7, 6, 7, 6 at the bottom
             // on 17 November), and that's nobody going. Up two or more is, even then; and so is any rise while it fills.
             let draining = matches!(feed.step, Some((plan::Step { doing: plan::Doing::Draining(_), .. }, _)));
-            if before.is_some_and(|b| went(b, level, draining)) && fresh {
+            if let Some(b) = before.filter(|b| went(*b, level, draining) && fresh) {
                 feed.now.flashes.rose(Rise { seq: feed.now.seq, at_ms: now * 1000 });
+                // And for a notification, no more often than a news flash comes.
+                if feed.went_told.is_none_or(|told| (now - told) * 1000 >= FLASH_EVERY) {
+                    feed.went = Some((level, level - b, now));
+                }
             }
         }
         if r.signal != Some(false) {
@@ -1612,7 +1642,7 @@ mod tests {
     }
 
     fn feed() -> Feed {
-        Feed { now: Now { online: true, ..Now::default() }, plan: plan::Plan::new(), step: None, news: false }
+        Feed { now: Now { online: true, ..Now::default() }, plan: plan::Plan::new(), step: None, news: false, went: None, went_told: None }
     }
 
     /// Nobody about: no bumps, and nothing moving but what the data says.
@@ -1634,6 +1664,22 @@ mod tests {
         assert_eq!(backoff(0), Duration::ZERO);
         assert_eq!((1..=8).map(mins).collect::<Vec<_>>(), [2, 4, 8, 16, 32, 60, 60, 60]);
         assert_eq!((mins(9), mins(1000)), (360, 360), "gone for good: four times a day, not every hour for ever");
+        // The pictures PTV's cards show are put where the TAP looks for them, under the names it looks for.
+        assert_eq!(crate::tray::PTV_ART.map(|(name, _)| name), pms_tap::SCENE_ART);
+        assert!(crate::tray::PTV_ART.iter().all(|(_, png)| png.starts_with(b"\x89PNG")));
+        // Somebody going is to be told (a notification, if it's wanted): the level, and by how much; and not again for a
+        // quarter of an hour, however many go.
+        let mut f = feed();
+        let reading = |level: f32| Reading { urine: Some(level), signal: Some(true), ..Default::default() };
+        took(&mut f, reading(40.0), 1000, false);
+        assert_eq!(f.went, None, "the first reading has nothing to have risen from");
+        took(&mut f, reading(42.0), 1900, false);
+        assert_eq!(f.went, Some((42.0, 2.0, 1900)));
+        (f.went, f.went_told) = (None, Some(1900));
+        took(&mut f, reading(43.0), 2500, false);
+        assert_eq!(f.went, None, "ten minutes on: not again yet");
+        took(&mut f, reading(45.0), 1900 + 15 * 60, false);
+        assert_eq!(f.went, Some((45.0, 2.0, 1900 + 15 * 60)));
         // The tank going up is somebody going; up one while it drains is the level wavering.
         assert!(went(44.0, 45.0, false) && went(44.0, 46.0, true) && !went(6.0, 7.0, true) && !went(44.0, 44.0, false) && !went(44.0, 43.0, false));
         // The alarm: yellow and black both, the same every time, and moving from one frame to the next.

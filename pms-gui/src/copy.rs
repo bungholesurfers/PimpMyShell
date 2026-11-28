@@ -54,6 +54,7 @@ pub fn setting(id: &str) -> (&str, &str) {
         "iss.online" => (s::ISS_ONLINE.t(), s::ISS_ONLINE_HELP.t()),
         "iss.notify_flush" => (s::ISS_NOTIFY_FLUSH.t(), s::ISS_NOTIFY_FLUSH_HELP.t()),
         "iss.always_live" => (s::ISS_ALWAYS_LIVE.t(), s::ISS_ALWAYS_LIVE_HELP.t()),
+        "iss.notify_went" => (s::ISS_NOTIFY_WENT.t(), s::ISS_NOTIFY_WENT_HELP.t()),
         "iss.bumps" => (s::ISS_BUMPS.t(), s::ISS_BUMPS_HELP.t()),
         "twatch.media_controls" => (s::TWATCH_MEDIA_CONTROLS.t(), s::TWATCH_MEDIA_CONTROLS_HELP.t()),
         "twatch.pictures" => (s::TWATCH_PICTURES.t(), s::TWATCH_PICTURES_HELP.t()),
@@ -302,7 +303,7 @@ pub const TOAST_STYLES: &[(&str, Id)] = &[("standard", s::TOAST_STYLES_STANDARD)
 pub const TOAST_POSITIONS: &[(&str, Id)] = &[("clock", s::TOAST_POSITIONS_CLOCK), ("tray", s::TOAST_POSITIONS_TRAY), ("tv", s::TOAST_POSITIONS_TV), ("mic", s::TOAST_POSITIONS_MIC)];
 pub const CONFIRMS: &[(&str, Id)] = &[("card", s::CONFIRMS_CARD), ("window", s::CONFIRMS_WINDOW), ("off", s::CONFIRMS_OFF)];
 pub const SOURCES: &[(&str, Id)] = &[("windows", s::SOURCES_WINDOWS), ("database", s::SOURCES_DATABASE)];
-pub const PTV_STYLES: &[(&str, Id)] = &[("same", s::PTV_STYLES_SAME), ("pimped", s::PTV_STYLES_PIMPED)];
+pub const PTV_STYLES: &[(&str, Id)] = &[("space", s::PTV_STYLES_SPACE), ("same", s::PTV_STYLES_SAME), ("pimped", s::PTV_STYLES_PIMPED)];
 pub const MIC_POSITIONS: &[(&str, Id)] = &[("tray", s::MIC_POSITIONS_TRAY), ("start", s::MIC_POSITIONS_START)];
 pub const STYLES: &[(&str, Id)] = &[
     ("history", s::STYLES_HISTORY),
