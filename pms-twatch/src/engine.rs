@@ -480,7 +480,9 @@ unsafe fn engine(device: &ID3D11Device, said: &Arc<Said>, mp4: bool, codecs: &st
         } else {
             None
         };
-        let engine = factory.CreateInstance(MF_MEDIA_ENGINE_REAL_TIME_MODE.0 as u32, &attrs).map_err(w)?;
+        // Not in real-time mode (MF_MEDIA_ENGINE_REAL_TIME_MODE, the low-latency one for calls): Twitch is seconds behind live
+        // anyway, and in it ten sets woke the player ~10% more often, and a stream kept falling behind (2026-11-28, pms-notes).
+        let engine = factory.CreateInstance(0, &attrs).map_err(w)?;
         engine.SetMuted(true).map_err(w)?;
         let source = match mse {
             Some(mse) => {
