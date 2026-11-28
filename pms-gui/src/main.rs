@@ -1687,6 +1687,7 @@ fn number_one(ui: &mut egui::Ui, m: &mut model::Model) {
             choice(ui, "iss.bumps", &mut iss.bumps, &copy::ISS_BUMPS);
         });
         ui.checkbox(&mut iss.notify_flush, copy::setting("iss.notify_flush").0).on_hover_text(copy::setting("iss.notify_flush").1);
+        ui.checkbox(&mut iss.always_live, copy::setting("iss.always_live").0).on_hover_text(copy::setting("iss.always_live").1);
     }
 }
 

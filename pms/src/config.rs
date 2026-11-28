@@ -1391,6 +1391,10 @@ pub struct Iss {
     pub every: Option<String>,
     /// A notification when the station empties its urine tank, once Number One's switched on. On unless you say (the user's call).
     pub notify_flush: bool,
+    /// Live all the time somebody's at the PC, not only for the last of a drain: a session held with the server, as pISSStream
+    /// holds one, so that a rise or a flush is known the second it happens. Off unless you say: it's about 120 requests an
+    /// hour, where a look every quarter of an hour is four.
+    pub always_live: bool,
     /// PTV's bumps, its idents and homages, on the channel: "often" (the usual: an ident on the quarter hour and a homage on the
     /// hour, an ident when you're back, a homage when the station flushes, and the showroom when it's first tuned to), "hourly"
     /// (the homage on the hour, and nothing else) or "off".
@@ -1399,7 +1403,7 @@ pub struct Iss {
 
 impl Default for Iss {
     fn default() -> Iss {
-        Iss { online: true, every: None, notify_flush: true, bumps: crate::iss::BUMPS[0].into() }
+        Iss { online: true, every: None, notify_flush: true, always_live: false, bumps: crate::iss::BUMPS[0].into() }
     }
 }
 
@@ -2045,7 +2049,7 @@ prxy = 1
     #[test]
     fn number_one_is_on_unless_you_say_and_its_defaults_are_not_written() {
         let c = parse(HEADER).unwrap();
-        assert!(c.iss.is_none() && Iss::default().online && Iss::default().notify_flush && Iss::default().bumps == "often");
+        assert!(c.iss.is_none() && Iss::default().online && Iss::default().notify_flush && !Iss::default().always_live && Iss::default().bumps == "often");
         // What's on unless you say: Number One, the speed demos, and every helper's sandbox. Said off, each stays off, and is
         // written, so that it's still off the next time.
         assert!(c.console_demos && crate::sandbox::Helper::ALL.iter().all(|h| c.sandboxed(*h)));

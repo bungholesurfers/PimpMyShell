@@ -131,6 +131,8 @@ position  = "tray"    # where the "in use by" label goes: "tray", after the mete
 #
 #   [iss]
 #   online       = false                       # don't look at the station's telemetry: the channel says it's switched off
+#   always_live  = true                        # live all the time somebody's at the PC, not only for the end of a drain: a rise
+#                                              # or a flush the second it happens, for about 120 requests an hour instead of 4
 #   notify_flush = false                       # no notification when the station empties its urine tank (a drain from 30% or
 #                                              # more reaching its bottom); on unless you say, while Number One's switched on
 #   bumps        = "often"                     # PTV's idents and homages on the channel, a few seconds of 3D each: "often" (an ident

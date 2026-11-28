@@ -53,6 +53,7 @@ pub fn setting(id: &str) -> (&str, &str) {
         "tv_intro_to" => (s::TV_INTRO_TO.t(), s::TV_INTRO_TO_HELP.t()),
         "iss.online" => (s::ISS_ONLINE.t(), s::ISS_ONLINE_HELP.t()),
         "iss.notify_flush" => (s::ISS_NOTIFY_FLUSH.t(), s::ISS_NOTIFY_FLUSH_HELP.t()),
+        "iss.always_live" => (s::ISS_ALWAYS_LIVE.t(), s::ISS_ALWAYS_LIVE_HELP.t()),
         "iss.bumps" => (s::ISS_BUMPS.t(), s::ISS_BUMPS_HELP.t()),
         "twatch.media_controls" => (s::TWATCH_MEDIA_CONTROLS.t(), s::TWATCH_MEDIA_CONTROLS_HELP.t()),
         "twatch.pictures" => (s::TWATCH_PICTURES.t(), s::TWATCH_PICTURES_HELP.t()),

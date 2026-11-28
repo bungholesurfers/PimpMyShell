@@ -15,6 +15,10 @@
 //!   little after it starts, by chance; live is short, never asks more than once in `POLL_FLOOR`, and is given up for the
 //!   drain when its sessions keep being lost or it's gone on too long (`LIVE_MOST`); and a server that says no (an HTTP error,
 //!   a session refused) is left alone for longer than one that only couldn't be reached (`failed`, `backoff`).
+//! - **Live all the time**, for whoever asks for it (`[iss] always_live`, off unless you say): while somebody's at the PC and
+//!   it isn't on battery, the session's held whatever the tank's doing, as pISSStream holds one for as long as it runs, so
+//!   that somebody going is news the second it happens. A whole look every quarter of an hour still, for what live doesn't
+//!   ask for (the other tanks).
 //! - **What moves:** the flag rippling for 2 s when a new value comes (the pee sloshing, and a drop falling in if it rose), and
 //!   the flush's whirlpool for 3 s; and, while somebody's at the PC, a little now and then (ambient.rs): the astronaut fidgets,
 //!   the ISS goes over, lower thirds pop on, the bug drips. Between those, nothing is sent: each new picture costs Explorer a
@@ -24,7 +28,8 @@
 //! - **A click** takes the flag round the station's other water, 5 s each: the waste water, then the drinking water, then back.
 //!   Switched off, it opens the settings where it's switched on.
 //! - `PMS_ISS_SOURCE`, for trying it: a file whose text is taken as the server's answer, read again every few seconds and never
-//!   sent anywhere, the channel on whatever the settings say.
+//!   sent anywhere, the channel on whatever the settings say. And `PMS_ISS_HERE`: somebody's taken to be at the PC (what's
+//!   only done or shown while somebody is, a news flash or being live, can be tried on a PC nobody's touching).
 //!
 //! - **PTV's bumps** (bumps.rs, drawn by solid.rs) and **shows** (`SHOWS`) take the picture over for a while, by the programming
 //!   clock (`CLOCK`, local time): a homage on the hour and its video's credit after it, the news at :07 and :37, an ident at :15,
@@ -68,6 +73,8 @@ const LIVE_MOST: Duration = Duration::from_secs(20 * 60);
 /// How long it isn't live again after a stretch that went on too long, or that lost its session `LIVE_LOST` times.
 const NO_LIVE: Duration = Duration::from_secs(30 * 60);
 const LIVE_LOST: u32 = 2;
+/// Live all the time (`[iss] always_live`): how often a whole look's made as well.
+const WHOLE_LOOK: Duration = Duration::from_secs(15 * 60);
 /// How long after it's switched on (PimpMyShell starting, mostly) the first look may come, in seconds: somewhere in here, by
 /// chance, so that everybody who starts their PC on the hour doesn't ask together.
 const FIRST_LOOK: (u64, u64) = (5, 60);
@@ -215,10 +222,12 @@ struct Wanted {
     online: bool,
     notify: bool,
     battery: bool,
+    /// Live whenever somebody's there, not only at the end of a drain (`[iss] always_live`).
+    always: bool,
 }
 
 /// Before the settings are known: off, and quiet.
-const QUIET: Wanted = Wanted { bumps: 2, online: false, notify: false, battery: false };
+const QUIET: Wanted = Wanted { bumps: 2, online: false, notify: false, battery: false, always: false };
 static WANTED: Mutex<Wanted> = Mutex::new(QUIET);
 /// Whether the checker's running.
 static RUNNING: AtomicBool = AtomicBool::new(false);
@@ -240,7 +249,7 @@ pub fn follow(config: &crate::config::Config, sets: usize, battery: bool) {
     if let Ok(mut w) = WANTED.lock() {
         // It's on unless the settings say, so it only goes online where there's a TV to show it on: with none on the taskbar,
         // nobody's asked for the station's numbers, and nobody's server is asked for them.
-        *w = Wanted { bumps: BUMPS.iter().position(|b| *b == iss.bumps).unwrap_or(0), online: iss.online && sets > 0, notify: iss.notify_flush, battery };
+        *w = Wanted { bumps: BUMPS.iter().position(|b| *b == iss.bumps).unwrap_or(0), online: iss.online && sets > 0, notify: iss.notify_flush, battery, always: iss.always_live };
     }
     presence();
     // Switched on, it looks in the background, whatever the TVs show.
@@ -286,6 +295,12 @@ pub fn take_flushed() -> Option<f32> {
     feed.now.reading.as_ref()?.urine
 }
 
+/// Whether the tank going from `before` to `level` is somebody going: it rose; and by two or more, if it's `draining`, where
+/// a rise of one is only the level wavering on its way down.
+fn went(before: f32, level: f32, draining: bool) -> bool {
+    level - before >= if draining { 2.0 } else { 0.5 }
+}
+
 /// An answer's come: what's new in it, a flush if it's one.
 fn took(feed: &mut Feed, r: Reading, now: i64, notify: bool) {
     let before = feed.now.reading.as_ref().and_then(|r| r.urine);
@@ -296,7 +311,10 @@ fn took(feed: &mut Feed, r: Reading, now: i64, notify: bool) {
             // or that it has no signal for, is a tape of something old. A set on the channel sees the rise when it next looks;
             // one on another channel only learns of it from here (Tv::breaking_news).
             let fresh = r.urine_at.is_none_or(|at| now - at < FRESH) && r.signal != Some(false);
-            if before.is_some_and(|b| level > b) && fresh {
+            // And not a waver: while it's draining the level goes up one and down again by itself (6, 7, 6, 7, 6 at the bottom
+            // on 17 November), and that's nobody going. Up two or more is, even then; and so is any rise while it fills.
+            let draining = matches!(feed.step, Some((plan::Step { doing: plan::Doing::Draining(_), .. }, _)));
+            if before.is_some_and(|b| went(b, level, draining)) && fresh {
                 feed.now.flashes.rose(Rise { seq: feed.now.seq, at_ms: now * 1000 });
             }
         }
@@ -420,6 +438,7 @@ fn live(session: &mut Option<Live>) -> bool {
                     }
                     answered(with_last(&known));
                     *session = Some(Live { id, known });
+                    crate::log("Number One: live (a session's held, and asked what's new)");
                     true
                 }
                 Ok((None, _)) => {
@@ -489,19 +508,34 @@ fn checker() {
         });
         let Ok(step) = step else { return };
         let failures = FEED.lock().map(|f| f.now.failures).unwrap_or(0);
-        if step.mode != plan::Mode::Live {
+        // Asked to be live all the time: it is, while somebody's there (and never on battery), whatever the tank's doing.
+        let always = w.always && !away && !trying;
+        let mode = if always { plan::Mode::Live } else { step.mode };
+        if always && let Ok(mut f) = FEED.lock() {
+            f.now.live = true;
+        }
+        if mode != plan::Mode::Live {
             (live_since, live_lost) = (None, 0);
         }
         let live_allowed = no_live_until.is_none_or(|until| Instant::now() >= until);
-        let every = match step.mode {
+        let every = match mode {
             // Live only while the server answers (one that's failing is given time, below), and not for ever: a stretch that's
-            // gone on too long, or keeps losing its session, is given up for a while, for a look a minute.
+            // gone on too long (unless that's what was asked for), or keeps losing its session, is given up for a while, for
+            // a look a minute.
             plan::Mode::Live if !trying && failures < 2 && live_allowed => {
                 let since = *live_since.get_or_insert_with(Instant::now);
+                // All the time: a whole look now and then as well, for the tanks live doesn't ask for. It's a session of its
+                // own, made and gone in a moment; the live one's kept.
+                if always && session.is_some() && LAST_TRY.lock().is_ok_and(|l| l.is_none_or(|at| at.elapsed() >= WHOLE_LOOK)) {
+                    if let Ok(mut l) = LAST_TRY.lock() {
+                        *l = Some(Instant::now());
+                    }
+                    check();
+                }
                 if !live(&mut session) {
                     live_lost += 1;
                 }
-                if live_lost >= LIVE_LOST || since.elapsed() >= LIVE_MOST {
+                if live_lost >= LIVE_LOST || (!always && since.elapsed() >= LIVE_MOST) {
                     crate::log(format!("Number One: no more live for {} minutes ({}): a look a minute instead", NO_LIVE.as_secs() / 60, if live_lost >= LIVE_LOST { "its session was lost twice" } else { "it's gone on too long" }));
                     (no_live_until, live_since, live_lost) = (Some(Instant::now() + NO_LIVE), None, 0);
                     if let Some(s) = session.take() {
@@ -912,7 +946,8 @@ fn idle_ms() -> u64 {
 
 /// Whether anybody's at the PC, and whether they've just come back: every second or so.
 fn presence() {
-    let idle = idle_ms();
+    // Trying it out (`PMS_ISS_HERE`): somebody's taken to be at the PC, whatever the keyboard and the mouse say.
+    let idle = if std::env::var_os("PMS_ISS_HERE").is_some() { 0 } else { idle_ms() };
     IDLE.store(idle >= IDLE_MS, Ordering::Relaxed);
     if idle >= AWAY_MS {
         AWAY.store(true, Ordering::Relaxed);
@@ -1481,6 +1516,8 @@ mod tests {
         assert_eq!(backoff(0), Duration::ZERO);
         assert_eq!((1..=8).map(mins).collect::<Vec<_>>(), [2, 4, 8, 16, 32, 60, 60, 60]);
         assert_eq!((mins(9), mins(1000)), (360, 360), "gone for good: four times a day, not every hour for ever");
+        // The tank going up is somebody going; up one while it drains is the level wavering.
+        assert!(went(44.0, 45.0, false) && went(44.0, 46.0, true) && !went(6.0, 7.0, true) && !went(44.0, 44.0, false) && !went(44.0, 43.0, false));
         // A refusal counts for three: 8 minutes, an hour, then six hours at a time.
         assert_eq!([3, 6, 9].map(mins), [8, 60, 360]);
         // What live doesn't ask for is as the last look had it; a level that's changed has changed now.
