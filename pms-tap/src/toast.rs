@@ -115,7 +115,11 @@ const GOLD_DEEP: Color = Color { A: 0xFF, R: 0xF0, G: 0xA8, B: 0x1C };
 const GOLD_CARD: Color = Color { A: 0x48, R: 0xFF, G: 0xB4, B: 0x28 };
 const GOLD_HOVER: Color = Color { A: 0x62, R: 0xFF, G: 0xB8, B: 0x30 };
 const GOLD_BACK: Color = Color { A: 0x6C, R: 0xFF, G: 0xB8, B: 0x30 };
-const SHEEN_MS: i64 = 3200;
+const SHEEN_MS: i64 = 3800;
+/// How far the shaft of light leans, in radians (its top to the right), and how tall it is, in DIPs: taller than any card,
+/// leant or not.
+const SHEEN_LEAN: f32 = 0.34;
+const SHEEN_TALL: f32 = 260.0;
 /// The light off it: what the sheens, the gloss and the glints are made of.
 const SHINE: Color = Color { A: 0xFF, R: 0xFF, G: 0xF4, B: 0xD0 };
 /// Where a pimped card glints: how far across and down it (of its width and height), how long the glint's arms are in
@@ -1090,26 +1094,51 @@ fn bling(card: &UIElement, v: &Visual) -> R<()> {
     gloss.SetBrush(&fading(&c, Vector2 { X: 0.0, Y: 0.0 }, Vector2 { X: 0.0, Y: 1.0 }, &[(0.0, shine(0x34)), (0.42, shine(0x0E)), (0.5, shine(0x00)), (1.0, shine(0x00))])?).map_err(w)?;
     gloss.SetRelativeSizeAdjustment(Vector2 { X: 1.0, Y: 1.0 }).map_err(w)?;
     on_it.InsertAtTop(&gloss).map_err(w)?;
-    // The sheens: a broad soft band that crosses it and then waits, and a thin bright one a little behind. Each fades to
-    // nothing at both its sides. The broad one's light leans a little, which a band that wide can carry; the thin one's
-    // goes straight across it: leant as far, on a band taller than it's wide, the light ran corner to corner, and the
-    // other two corners stayed half lit, so that a box of light with hard edges crossed the card (seen 2026-11-28).
+    // The sweep: light crossing polished metal, every SHEEN_MS. Not a band laid flat on the card but a shaft of it, leaning
+    // as light off a bevel leans: a broad soft glow, a bright core down its middle, and a hairline of light either side of
+    // the core, as a cut edge throws. The shaft is one layer, turned, far taller than the card, with every bar in it fading
+    // to nothing at both its sides, so that nothing of it ever shows an edge (a band with corners did: a box of light with
+    // hard edges crossed the card, seen 2026-11-28). It gathers speed and eases to rest, as a thing swung past a lamp does,
+    // where it used to slide at one speed.
     let linear = c.CreateLinearEasingFunction().map_err(w)?;
-    for (wide, alpha, sets_off, arrives, leans) in [(0.30f32, 0x58u8, 0.0f32, 0.40f32, 0.25f32), (0.05, 0xA0, 0.10, 0.46, 0.0)] {
-        let band = crate::stage::sprite(&c)?;
-        band.SetBrush(&fading(&c, Vector2 { X: 0.0, Y: 0.0 }, Vector2 { X: 1.0, Y: leans }, &[(0.0, shine(0x00)), (0.5, shine(alpha)), (1.0, shine(0x00))])?).map_err(w)?;
-        band.SetRelativeSizeAdjustment(Vector2 { X: wide, Y: 1.0 }).map_err(w)?;
+    let swung = c.CreateCubicBezierEasingFunction(Vector2 { X: 0.45, Y: 0.0 }, Vector2 { X: 0.2, Y: 1.0 }).map_err(w)?;
+    let straight = |alpha: u8| fading(&c, Vector2 { X: 0.0, Y: 0.0 }, Vector2 { X: 1.0, Y: 0.0 }, &[(0.0, shine(0x00)), (0.5, shine(alpha)), (1.0, shine(0x00))]);
+    // From off its left to off its right, with a wait before it sets off and a long one after: where each thing is, across.
+    let crossing = |lead: f32, down: f32| -> R<Vector3KeyFrameAnimation> {
+        let (off, over) = (Vector3 { X: -0.4 + lead, Y: down, Z: 0.0 }, Vector3 { X: 1.4 + lead, Y: down, Z: 0.0 });
         let across = c.CreateVector3KeyFrameAnimation().map_err(w)?;
-        let (off, over) = (Vector3 { X: -wide, Y: 0.0, Z: 0.0 }, Vector3 { X: 1.0, Y: 0.0, Z: 0.0 });
         across.InsertKeyFrame(0.0, off).map_err(w)?;
-        across.InsertKeyFrameWithEasingFunction(sets_off, off, &linear).map_err(w)?;
-        across.InsertKeyFrameWithEasingFunction(arrives, over, &linear).map_err(w)?;
+        across.InsertKeyFrameWithEasingFunction(0.06, off, &linear).map_err(w)?;
+        across.InsertKeyFrameWithEasingFunction(0.50, over, &swung).map_err(w)?;
         across.InsertKeyFrameWithEasingFunction(1.0, over, &linear).map_err(w)?;
         across.SetDuration(ms(SHEEN_MS)).map_err(w)?;
         across.SetIterationBehavior(AnimationIterationBehavior::Forever).map_err(w)?;
-        band.SetRelativeOffsetAdjustment(off).map_err(w)?;
-        band.StartAnimation(&HSTRING::from("RelativeOffsetAdjustment"), &across).map_err(w)?;
-        on_it.InsertAtTop(&band).map_err(w)?;
+        Ok(across)
+    };
+    let shaft = crate::stage::container(&c)?;
+    shaft.SetRotationAngle(SHEEN_LEAN).map_err(w)?;
+    // Each bar of it: how wide in DIPs, how bright at its middle, and how far from the shaft's own middle.
+    for (wide, alpha, from_middle) in [(130.0f32, 0x34u8, 0.0f32), (18.0, 0xB8, 0.0), (3.0, 0xE8, 19.0), (2.0, 0x98, -14.0)] {
+        let bar = crate::stage::sprite(&c)?;
+        bar.SetBrush(&straight(alpha)?).map_err(w)?;
+        bar.SetSize(Vector2 { X: wide, Y: SHEEN_TALL }).map_err(w)?;
+        bar.SetOffset(Vector3 { X: from_middle - wide / 2.0, Y: -SHEEN_TALL / 2.0, Z: 0.0 }).map_err(w)?;
+        shaft.Children().map_err(w)?.InsertAtTop(&bar).map_err(w)?;
+    }
+    shaft.SetRelativeOffsetAdjustment(Vector3 { X: -0.4, Y: 0.5, Z: 0.0 }).map_err(w)?;
+    shaft.StartAnimation(&HSTRING::from("RelativeOffsetAdjustment"), &crossing(0.0, 0.5)?).map_err(w)?;
+    on_it.InsertAtTop(&shaft).map_err(w)?;
+    // And the rim catches it as it passes: a run of light along the top edge, a little ahead of the shaft (which leans that
+    // way), and one along the bottom, a little behind.
+    const RUN: f32 = 96.0;
+    for (down, lead) in [(0.0f32, 0.035f32), (1.0, -0.035)] {
+        let run = crate::stage::sprite(&c)?;
+        run.SetBrush(&straight(0xFF)?).map_err(w)?;
+        run.SetSize(Vector2 { X: RUN, Y: 1.5 }).map_err(w)?;
+        run.SetOffset(Vector3 { X: -RUN / 2.0, Y: -1.5 * down, Z: 0.0 }).map_err(w)?;
+        run.SetRelativeOffsetAdjustment(Vector3 { X: -0.4 + lead, Y: down, Z: 0.0 }).map_err(w)?;
+        run.StartAnimation(&HSTRING::from("RelativeOffsetAdjustment"), &crossing(lead, down)?).map_err(w)?;
+        on_it.InsertAtTop(&run).map_err(w)?;
     }
     // The glints: four-pointed, each two bars of light crossed on its spot over a soft light, that swell up out of nothing
     // as they turn, and are gone again.
