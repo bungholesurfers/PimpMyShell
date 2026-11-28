@@ -8,10 +8,11 @@
 //!   does. Windows' own registry names what a program loads by them: every Winsock provider, half of all COM servers and some
 //!   of Media Foundation's transforms by `%SystemRoot%`; the folders that are everybody's by `%SystemDrive%`.
 //! - **`PATH`**, of Windows' own two folders: nothing that anybody but an administrator can write to, and none of yours.
-//! - **Where it may keep what it writes** (`FROM_PARENT`): `TEMP`, `TMP` and `LOCALAPPDATA`, the parent's. In a container Windows
-//!   points all three at the container's own folder as the process is made, working that out from the `LOCALAPPDATA` it finds
-//!   here: so that has to be the real one, and a helper that starts another in a container (the console, its game) has to
-//!   have it to hand on.
+//! - **Where it may keep what it writes** (`FROM_PARENT`): `TEMP`, `TMP` and `LOCALAPPDATA`. In a container Windows points all
+//!   three at the container's own folder as the process is made, working that out from the `LOCALAPPDATA` it finds here: so
+//!   that has to be the real one, and a helper that starts another in a container (the console, its game) has to have it to
+//!   hand on. Out of one (its sandbox switched off), `TEMP` and `TMP` are a folder of PimpMyShell's own (`own_temp`), not
+//!   yours: what a helper leaves there is PimpMyShell's to clear, and none of it is mixed in with your other programs'.
 //! - **What it's given** by whoever starts it (`Command::env`), each by name: Streamlink's `APPDATA`, a folder of PimpMyShell's.
 //!
 //! And nothing else: no proxy variable to send it around the proxy the settings chose (or through one they didn't), no `PYTHON*`,
@@ -45,6 +46,16 @@ pub const SYSTEM: [&str; 3] = ["SystemRoot", "SystemDrive", "PATH"];
 /// The variables a helper has from its parent, where the parent has them: the folders it may write in. In a container, Windows
 /// makes them the container's own.
 pub const FROM_PARENT: [&str; 3] = ["TEMP", "TMP", "LOCALAPPDATA"];
+
+/// The folder a helper that isn't in a container keeps its temporary files in: `PimpMyShell\temp` in the parent's
+/// `LOCALAPPDATA` (PimpMyShell's data folder, as pms-tap's `data_dir` has it), made if it isn't there. None if there's no
+/// `LOCALAPPDATA` or the folder can't be made: then it's the parent's `TEMP`, as before.
+pub(crate) fn own_temp(parent: &[(OsString, OsString)]) -> Option<OsString> {
+    let (_, local) = parent.iter().find(|(k, v)| folded(k) == "LOCALAPPDATA" && !v.is_empty())?;
+    let folder = std::path::Path::new(local).join("PimpMyShell").join("temp");
+    std::fs::create_dir_all(&folder).ok()?;
+    Some(folder.into_os_string())
+}
 
 /// Where Windows is: its folder (`C:\Windows`) and its programs' (`C:\Windows\System32`).
 pub(crate) struct Windows {

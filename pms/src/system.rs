@@ -75,16 +75,37 @@ fn text(wide: &[u16]) -> String {
 
 /// The paths of the modules loaded in process `pid`.
 fn modules(pid: u32) -> Vec<String> {
+    sized_modules(pid).into_iter().map(|(path, _)| path).collect()
+}
+
+/// The same, each with how many bytes of the process's memory its image takes.
+fn sized_modules(pid: u32) -> Vec<(String, u64)> {
     let mut out = Vec::new();
     let Ok(snap) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid) }) else { return out };
     let mut e = MODULEENTRY32W { dwSize: size_of::<MODULEENTRY32W>() as u32, ..Default::default() };
     let mut more = unsafe { Module32FirstW(snap, &mut e) }.is_ok();
     while more {
-        out.push(text(&e.szExePath));
+        out.push((text(&e.szExePath), u64::from(e.modBaseSize)));
         more = unsafe { Module32NextW(snap, &mut e) }.is_ok();
     }
     close(snap);
     out
+}
+
+/// The TAPs an Explorer has loaded, as the settings show them beside it: how many, and how much of its memory their images take.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Taps {
+    pub loaded: usize,
+    pub bytes: u64,
+}
+
+/// The TAPs process `pid` has loaded, each one a file `inject` put there (`crate::is_placed_tap`): None if its modules can't be
+/// listed. A walk of every module it has, a few hundred in Explorer, which takes some milliseconds: not for a window's own thread.
+pub fn taps_in(pid: u32) -> Option<Taps> {
+    let all = sized_modules(pid);
+    let data = pms_tap::data_dir();
+    let taps = all.iter().filter(|(path, _)| crate::is_placed_tap(Path::new(path), &data));
+    (!all.is_empty()).then(|| taps.fold(Taps::default(), |sum, (_, bytes)| Taps { loaded: sum.loaded + 1, bytes: sum.bytes + bytes }))
 }
 
 /// The TAPs loaded in process `pid`, which may be several, one of them working: None if that can't be found out.

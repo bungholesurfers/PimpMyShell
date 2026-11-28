@@ -258,11 +258,22 @@ impl Command {
     }
 
     /// Its environment block: what every helper has, and what this one's given (environment.rs). The parent's own is looked
-    /// at only for where a helper may write.
+    /// at only for where a helper may write; and one that isn't in a container writes its temporary files in PimpMyShell's
+    /// folder for them, not the parent's (in one, Windows makes them the container's own whatever this says).
     fn environment(&self) -> Result<Vec<u16>, String> {
         let windows = environment::Windows::here().ok_or("where Windows is")?;
         let parent: Vec<(OsString, OsString)> = std::env::vars_os().collect();
-        environment::block(&windows, &parent, &self.env)
+        let mut given = self.env.clone();
+        if self.container.is_none()
+            && let Some(temp) = environment::own_temp(&parent)
+        {
+            for name in ["TEMP", "TMP"] {
+                if !given.iter().any(|(k, _)| k.eq_ignore_ascii_case(name)) {
+                    given.insert(0, (name.into(), temp.clone()));
+                }
+            }
+        }
+        environment::block(&windows, &parent, &given)
     }
 
     /// Starts it.
@@ -908,6 +919,14 @@ mod tests {
         let path = said.lines().find_map(|line| line.strip_prefix("PATH=")).expect("a PATH");
         let windows = std::env::var("SystemRoot").expect("SystemRoot").to_lowercase();
         assert!(path.split(';').all(|folder| folder.to_lowercase().starts_with(&windows)), "{path}");
+        // Not in a container, its temporary files go in PimpMyShell's folder for them, not the parent's TEMP.
+        if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+            let ours = PathBuf::from(local).join("PimpMyShell").join("temp").to_string_lossy().to_lowercase();
+            for name in ["TEMP=", "TMP="] {
+                let temp = said.lines().find_map(|line| line.get(..name.len()).filter(|n| n.eq_ignore_ascii_case(name)).map(|_| line[name.len()..].to_lowercase())).expect(name);
+                assert_eq!(temp, ours, "{name}");
+            }
+        }
     }
 
     /// A program that needs user32, started without win32k, can't set user32 up: it ends there, saying so in its exit code

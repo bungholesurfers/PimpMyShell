@@ -462,6 +462,31 @@ fn is_tap_copy(path: &str) -> bool {
     name.starts_with("pms_tap-") && name.ends_with(".dll")
 }
 
+/// Whether `path` is a TAP just as `inject` puts it for Explorer to load: `pms_tap-<the moment, in milliseconds>.dll`, in the data
+/// folder's `tap` (`data`), or in the data folder itself, where they went before. Nothing looser, so that what the settings count
+/// in Explorer is only ever what we put there.
+pub fn is_placed_tap(path: &Path, data: &Path) -> bool {
+    let name = path.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    let stamped = name.strip_prefix("pms_tap-").and_then(|rest| rest.strip_suffix(".dll")).is_some_and(|stamp| !stamp.is_empty() && stamp.bytes().all(|b| b.is_ascii_digit()));
+    let same = |a: &Path, b: &Path| a.to_string_lossy().trim_end_matches('\\').eq_ignore_ascii_case(b.to_string_lossy().trim_end_matches('\\'));
+    stamped && path.parent().is_some_and(|folder| same(folder, &data.join("tap")) || same(folder, data))
+}
+
+/// Whether a TAP serves its pipe in this session: asked of the pipes' folder, which says what's there without connecting to
+/// any of them. A connection would hold the one pipe from the daemon meanwhile, and a request would keep a TAP whose daemon's
+/// gone thinking it's still being talked to (pms-tap's `mind_the_daemon`).
+pub fn tap_serving() -> bool {
+    use windows::Win32::Storage::FileSystem::{FindClose, FindFirstFileW, WIN32_FIND_DATAW};
+    let mut found = WIN32_FIND_DATAW::default();
+    match unsafe { FindFirstFileW(&HSTRING::from(pipe_name()), &mut found) } {
+        Ok(search) => {
+            let _ = unsafe { FindClose(search) };
+            true
+        }
+        Err(_) => false,
+    }
+}
+
 fn file_info(path: &Path) -> Option<windows::Win32::Storage::FileSystem::BY_HANDLE_FILE_INFORMATION> {
     use std::os::windows::io::AsRawHandle;
     use windows::Win32::Foundation::HANDLE;
@@ -682,6 +707,24 @@ mod tap_tests {
         assert!(is_tap_copy(r"C:\A\PMS_TAP-1.DLL"));
         assert!(!is_tap_copy(r"C:\Program Files\PimpMyShell\pms_tap.dll"), "the installed one is never one to sweep");
         assert!(!is_tap_copy(r"C:\pms_tap-1.dll\other.dll"));
+    }
+
+    /// What the settings count in Explorer is only what `inject` puts there, where it puts it.
+    #[test]
+    fn a_placed_tap_is_known_by_its_name_and_its_folder() {
+        let data = Path::new(r"C:\Users\x\AppData\Local\PimpMyShell");
+        let placed = |path: &str| is_placed_tap(Path::new(path), data);
+        assert!(placed(r"C:\Users\x\AppData\Local\PimpMyShell\tap\pms_tap-1795856546386.dll"));
+        assert!(placed(r"c:\users\X\appdata\local\pimpmyshell\TAP\PMS_TAP-1795856546386.DLL"), "Windows' names are any case");
+        assert!(placed(r"C:\Users\x\AppData\Local\PimpMyShell\pms_tap-1794.dll"), "where they went before");
+        assert!(!placed(r"C:\Program Files\PimpMyShell\pms_tap.dll"), "the one beside the daemon is never loaded");
+        assert!(!placed(r"C:\Users\x\AppData\Local\PimpMyShell\tap\pms_tap.dll"));
+        assert!(!placed(r"C:\Users\x\AppData\Local\PimpMyShell\tap\pms_tap-.dll"));
+        assert!(!placed(r"C:\Users\x\AppData\Local\PimpMyShell\tap\pms_tap-17x.dll"));
+        assert!(!placed(r"C:\Users\x\AppData\Local\PimpMyShell\tap\my_pms_tap-1.dll"));
+        assert!(!placed(r"C:\Users\x\AppData\Local\PimpMyShell\tap\pms_tap-1.dll.bak"));
+        assert!(!placed(r"C:\Users\x\Downloads\pms_tap-1795856546386.dll"), "a name like ours somewhere else isn't ours");
+        assert!(!placed(r"C:\Users\x\AppData\Local\PimpMyShell\tap\old\pms_tap-1.dll"));
     }
 
     #[test]

@@ -161,6 +161,8 @@ pub struct Running {
     pub gpu: Option<pms::procs::GpuUse>,
     /// What it is, where its name doesn't say enough.
     pub about: &'static str,
+    /// What its name says to whoever points at it, where there's more to say: Explorer's, of PimpMyShell's TAPs in it.
+    pub hint: String,
     /// The sandbox it's in, as its own token says: None where it can't be asked.
     pub sandbox: Option<pms::sandbox::Sandbox>,
     /// How often it's been asking things of Windows, over the last few looks: none unless that's being counted (`counting`).
@@ -220,6 +222,11 @@ pub struct Model {
     pub theirs: Vec<Running>,
     /// How much of the graphics card each process is using: looked at each time the processes are.
     gpus: Option<pms::procs::Gpus>,
+    /// The TAPs the taskbar's Explorer has loaded, as the last look at its modules found them, with that Explorer's pid: a look
+    /// made on a thread of its own each time the processes are looked at, as it walks a few hundred modules (some milliseconds),
+    /// and shown at the next. `looking_at_taps` while one's under way.
+    taps: Arc<Mutex<Option<TapsIn>>>,
+    looking_at_taps: Arc<std::sync::atomic::AtomicBool>,
     /// The processes are on show (the page they're on is): only then are they counted, which isn't free.
     pub watching_procs: bool,
     /// How much dedicated memory the graphics cards have in use in all, in bytes: what's really on them.
@@ -248,6 +255,14 @@ pub struct Model {
     /// question or a notice's *Keep Windows notifications*): `follow_disk` notices.
     disk: Option<String>,
 }
+
+/// What the last look at an Explorer's modules found of PimpMyShell's TAPs (none where they couldn't be listed), and which Explorer.
+type TapsIn = (u32, Option<pms::system::Taps>);
+
+/// How often the windows look in on PimpMyShell: whether it runs, and its processes while they're on show.
+pub const POLL_EVERY: Duration = Duration::from_secs(2);
+/// How long after counting's switched on its first look is taken (`set_counting`).
+const COUNT_AFTER: Duration = Duration::from_millis(800);
 
 const SAVES: s::Id = s::MODEL_SAVES;
 const NOT_SAVING: s::Id = s::MODEL_NOT_SAVING;
@@ -306,6 +321,8 @@ impl Model {
             procs: Vec::new(),
             theirs: Vec::new(),
             gpus: None,
+            taps: Arc::default(),
+            looking_at_taps: Arc::default(),
             watching_procs: true,
             cards_in_use: None,
             procs_before: (Vec::new(), Instant::now()),
@@ -354,7 +371,9 @@ impl Model {
         // One look at what's running serves for all of it: ours, Explorer and the Desktop Window Manager, and what they ask.
         let look = pms::procs::Look::new();
         let now = look.ours();
-        let theirs: Vec<(pms::procs::Proc, &'static str)> = [look.shell().map(|p| (p, "")), look.dwm().map(|p| (p, pms::procs::DWM_IS.t()))].into_iter().flatten().collect();
+        let explorer = look.shell();
+        let shell = explorer.as_ref().map(|p| p.pid);
+        let theirs: Vec<(pms::procs::Proc, &'static str)> = [explorer.map(|p| (p, "")), look.dwm().map(|p| (p, pms::procs::DWM_IS.t()))].into_iter().flatten().collect();
         let activity = if self.counting {
             let all: Vec<&pms::procs::Proc> = now.iter().chain(theirs.iter().map(|(p, _)| p)).collect();
             Some(self.watch.get_or_insert_with(pms::activity::Watch::new).look(&look, &all))
@@ -385,6 +404,7 @@ impl Model {
                 // One that isn't using a card at all is using none of it: which is known, where the counters are.
                 gpu: graphics.as_ref().map(|g| g.get(&p.pid).cloned().unwrap_or_default()),
                 about,
+                hint: String::new(),
                 sandbox: pms::sandbox::of_process(p.pid),
                 // One that's only now there has nothing to say until the next look.
                 activity: activity.as_ref().map(|a| a.procs.get(&p.pid).copied().unwrap_or(pms::activity::Rates::SOON)),
@@ -392,10 +412,40 @@ impl Model {
         };
         self.procs = now.iter().map(|p| running(p, "")).collect();
         self.theirs = theirs.iter().map(|(p, about)| running(p, about)).collect();
+        // Explorer's row says whether PimpMyShell's TAP is in it: the TAP serves its pipe for the daemon that's running, which is
+        // a look at the pipes' folder; and how many Explorer has loaded, as the last look at its modules found (none yet for an
+        // Explorer that hasn't been looked at), with the next look started now.
+        if let Some(shell) = shell {
+            let serving = self.daemon_running && pms::tap_serving();
+            let taps = self.taps.lock().unwrap_or_else(std::sync::PoisonError::into_inner).filter(|(pid, _)| *pid == shell).and_then(|(_, taps)| taps);
+            let (name, hint) = copy::explorer(serving, taps);
+            // Explorer's is the first of theirs, whenever there's a taskbar.
+            if let Some(row) = self.theirs.first_mut() {
+                (row.name, row.hint) = (name, hint);
+            }
+            self.look_at_taps(shell);
+        }
         self.procs_before = (now.iter().chain(theirs.iter().map(|(p, _)| p)).map(|p| (p.pid, p.busy, had_now(p.pid))).collect(), Instant::now());
         self.taskbar = activity.as_ref().and_then(|a| a.taskbar);
         self.pc = activity.map(|a| a.pc);
         self.follow_disk();
+    }
+
+    /// Has the TAPs Explorer `pid` has loaded counted, on a thread of its own, unless that's being done already: for the next look.
+    fn look_at_taps(&self, pid: u32) {
+        use std::sync::atomic::Ordering;
+        if self.looking_at_taps.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let (taps, looking) = (self.taps.clone(), self.looking_at_taps.clone());
+        let started = std::thread::Builder::new().name("taps".into()).spawn(move || {
+            let found = pms::system::taps_in(pid);
+            *taps.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((pid, found));
+            looking.store(false, Ordering::Release);
+        });
+        if started.is_err() {
+            self.looking_at_taps.store(false, Ordering::Release);
+        }
     }
 
     /// What each process asks of Windows is counted from now on, or isn't any more. Its first look comes with the next look
@@ -403,7 +453,9 @@ impl Model {
     pub fn set_counting(&mut self, on: bool) {
         self.counting = on;
         if on {
-            self.polled = Instant::now() - Duration::from_secs(10);
+            // Not quite now: the switch's own animation, and the table coming up, are some frames of the settings' own (a burst at
+            // the display's rate, measured at about 0.4 s), which are what switching it on did, not what's going on to be counted.
+            self.polled = Instant::now() - POLL_EVERY + COUNT_AFTER;
         } else {
             self.forget_activity();
         }

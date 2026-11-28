@@ -344,7 +344,8 @@ if it matters, Windows Firewall or another filter on the Windows Filtering Platf
 same from a console.
 
 **Uninstalling:** Settings > Apps > PimpMyShell. The uninstaller stops the daemon (stock taskbar and banners back),
-removes the Run value and its Task Manager startup mark, the notification registration, `%TEMP%\pms-update`, and the
+removes the Run value and its Task Manager startup mark, the notification registration, the helpers' sandboxes (their
+containers, and those of any other copy of PimpMyShell whose folder is gone, with the permissions given for them), `%TEMP%\pms-update`, and the
 logs, `tree.txt`, `update-checked.txt` and `taskbar-told.txt` (each by its exact name). It keeps `pms.toml` (your config, in
 `%APPDATA%\PimpMyShell`), and `banners.txt` in `%LOCALAPPDATA%\PimpMyShell`, along with small leftovers (`pms-128.png`,
 `tray-pinned.txt`, the `tap` folder). Delete those folders by hand if you want them gone. A TAP stays loaded, inert, in the running explorer until explorer restarts or you sign out: it's a hard link to the installed DLL, not a copy, so it takes no room and no writing, and it lets an update replace that DLL while Explorer still has it open.

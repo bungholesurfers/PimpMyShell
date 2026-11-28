@@ -2351,6 +2351,8 @@ pub fn run(path: &Path) -> Result<(), String> {
 
     watch_display();
     crate::pressure::start();
+    // Containers left behind by copies of PimpMyShell that are gone, taken away once start-up's settled.
+    crate::sandbox::sweep_later();
     let mut dark = false;
     let mut next_status = Instant::now();
     // Since when a window's been covering the taskbar, and whether that's been long enough to count.

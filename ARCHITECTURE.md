@@ -236,6 +236,14 @@ each uses. It all comes from one call a look, every two seconds while that page 
 process and thread (`pms/src/procs.rs`, `Look`), which needs no handle to anything, so it covers `dwm.exe` too. A process
 is opened only to see where its program is, which is how a child is told to be PimpMyShell's.
 
+Explorer's row says what of PimpMyShell's is in it. In use: a daemon runs and a TAP serves its pipe, which is asked of the
+pipes' folder (`FindFirstFileW` on the pipe's name, `pms::tap_serving`), so nothing connects to the pipe the daemon uses. How
+many TAPs Explorer has loaded (`system::taps_in`): the modules of a Toolhelp snapshot of it whose files are just what `inject`
+places, `pms_tap-<milliseconds>.dll` in the data folder's `tap` (or the data folder itself, where they went before), with
+their images' sizes. That walk is some 6 ms for Explorer's 340 or so modules, so it's done on a thread of its own at each look
+and shown at the next. One copy in use is "diddled by PMS TAP"; more than one says how many, and its tooltip why they're
+there and that restarting Explorer clears them; none in use says so, idle copies and all.
+
 A switch on that page, *Count what each process asks of Windows*, adds a second table while it's on
 (`pms/src/activity.rs`): for each process, a second, how often its threads are woken, its time in the kernel, its I/O
 operations, the jobs it queues to the graphics card's scheduler and the frames it presents; for Explorer's taskbar thread,
@@ -251,6 +259,14 @@ a third of a millisecond a look. `D3DKMTQueryStatistics` is documented as reserv
 at run time, and an answer is believed only if the call succeeded, wrote nothing past its structure and left the
 question as asked. The whole graphics card's own totals aren't asked for (that query has the driver report its clocks),
 so the Desktop Window Manager's GPU jobs, which can't be asked of it, aren't shown.
+
+Under the switch, while it's on, a second one holds the settings' own moving background (dollars.rs) still while counting:
+the settings are one of the processes counted, and the background is most of what they ask of the graphics card. It's on
+whenever the settings open, and not kept either. Switched on, the window asks the drawing thread to hold and waits until it
+says it is: its last frame presented and through the graphics card (an event query), and nothing more drawn but on a resize.
+Only then does counting begin, and its first look comes 0.8 s later, after the burst of frames the switch's own animation
+makes. Let go, the background moves on from where it stopped, its clock having left out the time it was held. Held, the
+settings' row reads about 3 GPU jobs and 0.4 frames a second; moving, about 360 and 70. The egui window has no background.
 
 On a PC with both performance and efficiency cores, the CPU column of both tables is two, *P cores* and *E cores*
 (`pms/src/cores.rs`). Which cores are which is each core's efficiency class, from `GetLogicalProcessorInformationEx`:
@@ -428,6 +444,17 @@ crash), Notepad, the browser for a link or a channel's page, whatever opens a no
 update, and PimpMyShell's own windows and daemon (the settings, their questions, the daemon under its supervisor).
 `cargo xtask check` counts those, file by file (`LAUNCHES` in xtask), and fails on one more: a new helper goes through
 `pms-spawn`.
+
+A helper's container (`pms/src/sandbox.rs`) is named for its kind and for the folder PimpMyShell runs from, and Windows
+keeps its profile, and the permissions given to it on the folders every copy shares (the games, the saves, Streamlink's
+settings), until it's deleted: a copy that's moved, deleted, or a new portable one each release would leave four behind
+for good. So each container says which program folder it's for, in `pimpmyshell-folder.txt` beside its own folder under
+`%LOCALAPPDATA%\Packages` (where its helper can't write, and which goes when the profile does), written whenever a helper
+starts in it. A minute after the daemon starts, on a thread, and again at `pms sandbox off` (which uninstalling runs), the
+sweep takes away the containers of other copies whose folder holds neither `pmsd.exe` nor `pms.exe` any more: their
+permissions on the shared folders first, then the profile. It leaves alone this copy's own, one with no record (made before
+there were records: a copy that still exists may be using it), one recorded on a drive that isn't there just now, and any
+kind of container this version has no helper for, a test's among them.
 
 ## The updater
 

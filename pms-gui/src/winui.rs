@@ -140,6 +140,9 @@ pub struct Settings {
     gpu_note_open: bool,
     /// All of what's said about the count of what each process asks of Windows is showing.
     activity_note_open: bool,
+    /// The background's held still while that's counted (`Layer::hold`): a switch under the counting one, on whenever the
+    /// settings open, as this window keeps nothing of its own from one time to the next.
+    still: bool,
     /// The box for editing favorites as text has been up long enough to be given its text (`favorites`).
     box_ready: bool,
     /// The row of the processes the pointer's over.
@@ -197,7 +200,7 @@ impl Component for Settings {
 
     fn create(path: &PathBuf, context: &ComponentContext<Self>) -> Self {
         tick_later(context);
-        Settings { m: Model::open(path.clone()), page: FIRST_PAGE.get().copied().unwrap_or(Page::General), meter: 0, pane_open: true, pane_mode: NavigationViewDisplayMode::Expanded, tv_open: true, confirm: None, confirm_all: false, confirm_shaders: false, gpu_note_open: false, activity_note_open: false, box_ready: false, over_row: None, dollars: Layer::default(), panel: ElementRef::new() }
+        Settings { m: Model::open(path.clone()), page: FIRST_PAGE.get().copied().unwrap_or(Page::General), meter: 0, pane_open: true, pane_mode: NavigationViewDisplayMode::Expanded, tv_open: true, confirm: None, confirm_all: false, confirm_shaders: false, gpu_note_open: false, activity_note_open: false, still: true, box_ready: false, over_row: None, dollars: Layer::default(), panel: ElementRef::new() }
     }
 
     fn update(&mut self, msg: Msg, context: &ComponentContext<Self>) {
@@ -226,7 +229,7 @@ impl Component for Settings {
                 }
             }
             Msg::Tick => {
-                if self.m.polled.elapsed() > Duration::from_secs(2) {
+                if self.m.polled.elapsed() > model::POLL_EVERY {
                     self.m.watching_procs = self.page == Page::General;
                     self.m.poll_daemon();
                 }
@@ -1026,7 +1029,8 @@ impl Settings {
         let over = self.over_row;
         // On a PC with both kinds of core (pms::cores), the share of the processors is two figures, in a column twice as wide.
         let two = m.cores.split().is_some();
-        let line = |at: Option<usize>, cpu: copy::Cpu, cells: [String; 7], fine_print: String, quiet: bool| -> View {
+        // `about` is what the name says to whoever points at it, where there's more to it (Explorer's, of the TAPs it has loaded).
+        let line = |at: Option<usize>, cpu: copy::Cpu, cells: [String; 7], fine_print: String, about: String, quiet: bool| -> View {
             let [name, memory, gpu, engines, video, resident, sandbox] = cells;
             let said = |text: String, _column: i32, right: bool| -> View {
                 // Too long for its column, it goes onto another line: a name, or a heading.
@@ -1074,7 +1078,7 @@ impl Settings {
                 TextBlock::new().text(sandbox).font_size(TABLE_TEXT).vertical_alignment(VerticalAlignment::Center).text_trimming(TextTrimming::CharacterEllipsis).tooltip(fine_print)
             };
             let cells = Grid::new().columns(table_columns(two)).children((
-                cell(said(name, 0, false), 0),
+                cell(if about.is_empty() { said(name, 0, false) } else { said(name, 0, false).tooltip(about) }, 0),
                 cpu,
                 cell(value(memory, 2), 2),
                 cell(value(gpu, 3), 3),
@@ -1095,7 +1099,7 @@ impl Settings {
         let running = |at: usize, p: &model::Running| {
             let (gpu, engines, video, resident) = p.gpu.as_ref().map_or_else(Default::default, |g| (format!("{:.1}%", g.busy), g.engines.join(", "), megabytes(g.memory), megabytes(g.resident)));
             let (sandbox, fine_print) = sandbox_said(p.sandbox.as_ref());
-            line(Some(at), copy::cpu(p.cpu, p.split), [format!("{}{}", "\u{2003}".repeat(p.depth), p.name), megabytes(p.memory), gpu, engines, video, resident, sandbox], fine_print, false)
+            line(Some(at), copy::cpu(p.cpu, p.split), [format!("{}{}", "\u{2003}".repeat(p.depth), p.name), megabytes(p.memory), gpu, engines, video, resident, sandbox], fine_print, p.hint.clone(), false)
         };
         // A frame around the rows, which have the line under each of them themselves.
         let table = |rows: Vec<View>, above: f64| -> View {
@@ -1103,7 +1107,7 @@ impl Settings {
             Border::new().margin(Thickness::new(0.0, above, 0.0, 0.0)).border_brush(Brush::Solid(TABLE_LINE)).border_thickness(Thickness::new(1.0, 1.0, 1.0, 0.0)).content(rows)
         };
         let cpu = if two { copy::Cpu::Two(copy::CORES[0].0.t().into(), copy::CORES[1].0.t().into()) } else { copy::Cpu::One(s::GENERAL_CPU.t().into()) };
-        let mut ours = vec![line(None, cpu, [s::GENERAL_NAME.t(), s::GENERAL_MEMORY.t(), s::GENERAL_GPU.t(), s::GENERAL_GPU_ENGINES.t(), s::GENERAL_DEDI_GPU_MEM_COMMIT.t(), s::GENERAL_GPU_MEM_RESIDENT.t(), s::SANDBOX_COLUMN.t()].map(String::from), String::new(), true)];
+        let mut ours = vec![line(None, cpu, [s::GENERAL_NAME.t(), s::GENERAL_MEMORY.t(), s::GENERAL_GPU.t(), s::GENERAL_GPU_ENGINES.t(), s::GENERAL_DEDI_GPU_MEM_COMMIT.t(), s::GENERAL_GPU_MEM_RESIDENT.t(), s::SANDBOX_COLUMN.t()].map(String::from), String::new(), String::new(), true)];
         ours.extend(m.procs.iter().enumerate().map(|(at, p)| running(at, p)));
         let mut processes = vec![table(ours, 0.0)];
         // And, a little apart, what isn't ours but does our work: the Explorer the taskbar's in, and the Desktop Window Manager.
@@ -1141,10 +1145,18 @@ impl Settings {
         processes.push(
             Grid::new().columns([GridLength::STAR, GridLength::Auto]).column_spacing(16.0).margin(Thickness::new(0.0, 12.0, 0.0, 0.0)).children((
                 children(text_panel().grid_column(0), card_lines(title.t(), help.t(), None)),
-                Border::new().grid_column(1).vertical_alignment(VerticalAlignment::Center).content(switch_named(Some(title.t()), m.counting, edit(cx, |s, on: bool| s.m.set_counting(on)))),
+                Border::new().grid_column(1).vertical_alignment(VerticalAlignment::Center).content(switch_named(Some(title.t()), m.counting, edit(cx, |s, on: bool| s.set_counting(on)))),
             )),
         );
         if m.counting {
+            // And under it, while it's on, whether the background holds still meanwhile.
+            let (title, help) = copy::ACTIVITY_STILL;
+            processes.push(
+                Grid::new().columns([GridLength::STAR, GridLength::Auto]).column_spacing(16.0).margin(Thickness::new(0.0, 6.0, 0.0, 0.0)).children((
+                    children(text_panel().grid_column(0), card_lines(title.t(), help.t(), None)),
+                    Border::new().grid_column(1).vertical_alignment(VerticalAlignment::Center).content(switch_named(Some(title.t()), self.still, edit(cx, |s, on: bool| s.set_still(on)))),
+                )),
+            );
             processes.extend(self.activity(cx));
         }
         let running_now: View = StackPanel::new().spacing(3.0).keyed_children(processes.into_iter().enumerate().map(|(i, v)| KeyedView::new(i.to_string(), v)));
@@ -1253,7 +1265,8 @@ impl Settings {
                 copy::Cpu::Two(performance, efficient) => Some((performance, efficient)),
                 copy::Cpu::One(_) => None,
             };
-            line(Some(at), named(format!("{}{}", "\u{2003}".repeat(p.depth), p.name), false).into(), copy::activity_row(p.cpu, &rates), hints, split)
+            let name = named(format!("{}{}", "\u{2003}".repeat(p.depth), p.name), false);
+            line(Some(at), if p.hint.is_empty() { name.into() } else { name.tooltip(p.hint.clone()) }, copy::activity_row(p.cpu, &rates), hints, split)
         };
         let table = |rows: Vec<View>, above: f64| -> View {
             let rows = StackPanel::new().keyed_children(rows.into_iter().enumerate().map(|(i, v)| KeyedView::new(i.to_string(), v)));
@@ -1276,13 +1289,31 @@ impl Settings {
             parts.push(table(theirs, 6.0));
         }
         parts.push(quiet(copy::ACTIVITY_DASH.t()).into());
-        // The whole PC's, which are everybody's: apart from the table, and said to be.
+        // The whole PC's, which are everybody's: apart from the table, and said to be. A tile for each, its figure first and big,
+        // a few words under it, and the rest of what it is for whoever points at it. The tiles go onto another row where the
+        // window's too narrow for them side by side.
         if let Some(pc) = &m.pc {
             let (title, about) = copy::ACTIVITY_WHOLE_PC;
-            let said = |text: String| TextBlock::new().text(text).font_size(12.0).text_wrapping(TextWrapping::Wrap);
-            let [display, interrupts] = copy::activity_pc(pc);
-            let lines = StackPanel::new().spacing(3.0).children((TextBlock::new().text(title.t()).font_size(12.0).font_weight(FontWeight::SEMI_BOLD), said(display), said(interrupts), quiet(about.t())));
-            parts.push(Border::new().margin(Thickness::new(0.0, 8.0, 0.0, 0.0)).padding(Thickness::xy(10.0, 8.0)).border_brush(Brush::Solid(TABLE_LINE)).border_thickness(Thickness::uniform(1.0)).content(lines));
+            let tile = |stat: copy::Stat| -> View {
+                let figure = StackPanel::new().orientation(Orientation::Horizontal).spacing(5.0).children((
+                    TextBlock::new().text(stat.figure).font_size(PC_FIGURE).font_weight(FontWeight::SEMI_BOLD),
+                    TextBlock::new().text(stat.unit).font_size(12.0).opacity(0.6).vertical_alignment(VerticalAlignment::Bottom).margin(Thickness::new(0.0, 0.0, 0.0, 5.0)),
+                ));
+                let label = TextBlock::new().text(stat.label).font_size(12.0).opacity(0.7).text_trimming(TextTrimming::CharacterEllipsis);
+                Border::new()
+                    .margin(Thickness::new(0.0, 0.0, 8.0, 8.0))
+                    .padding(Thickness::xy(12.0, 6.0))
+                    .corner_radius(CornerRadius::uniform(4.0))
+                    .background(Brush::Solid(TABLE_OTHER))
+                    .border_brush(Brush::Solid(TABLE_LINE))
+                    .border_thickness(Thickness::uniform(1.0))
+                    .content(StackPanel::new().vertical_alignment(VerticalAlignment::Center).children((figure, label)))
+                    .tooltip(stat.help)
+            };
+            let tiles = VariableSizedWrapGrid::new().orientation(Orientation::Horizontal).item_width(PC_TILE.0).item_height(PC_TILE.1).keyed_children(copy::activity_pc(pc).into_iter().enumerate().map(|(i, stat)| KeyedView::new(i.to_string(), tile(stat))));
+            parts.push(TextBlock::new().text(title.t()).font_size(12.0).font_weight(FontWeight::SEMI_BOLD).margin(Thickness::new(0.0, 12.0, 0.0, 4.0)).into());
+            parts.push(tiles);
+            parts.push(quiet(about.t()).into());
         }
         // What the figures are and where they're from, and each column's line for whoever can't point at a heading.
         let more = self.activity_note_open;
@@ -1294,6 +1325,30 @@ impl Settings {
             parts.push(quiet(&format!("{}: {}", copy::ACTIVITY_THREAD.0.t(), copy::ACTIVITY_THREAD.1.t())).into());
         }
         parts
+    }
+
+    /// Counting what each process asks of Windows, or not. With the background to be still while it's counted, that's held
+    /// before the count begins, so that none of its frames are in it (it's the settings' own work for the graphics card,
+    /// mostly); and let go once the count's over, to move on from where it stopped.
+    fn set_counting(&mut self, on: bool) {
+        if on && self.still {
+            self.dollars.hold(true);
+        }
+        self.m.set_counting(on);
+        if !on {
+            self.dollars.hold(false);
+        }
+    }
+
+    /// The background held still while what each process asks is counted, or moving as usual. While it's counting, the count
+    /// starts again, held or let go first: its figures are of the one or the other, never both.
+    fn set_still(&mut self, still: bool) {
+        self.still = still;
+        if self.m.counting {
+            self.dollars.hold(still);
+            self.m.set_counting(false);
+            self.m.set_counting(true);
+        }
     }
 
     fn software_update(&self, cx: &Cx) -> View {
@@ -2634,6 +2689,10 @@ const TABLE_COLUMNS: [GridLength; 8] = [
 ];
 /// The table of what each process asks of Windows: a name, and a column for each of copy.rs's `ACTIVITY_COLUMNS`.
 const ACTIVITY_COLUMNS: [GridLength; 7] = [GridLength::STAR, GridLength::Pixel(CPU_COLUMN), GridLength::Pixel(76.0), GridLength::Pixel(76.0), GridLength::Pixel(76.0), GridLength::Pixel(76.0), GridLength::Pixel(84.0)];
+/// The whole PC's tiles, under the table of what each process asks of Windows: how big a figure is, and how much room a tile has
+/// with the gap after it (DIPs).
+const PC_FIGURE: f64 = 24.0;
+const PC_TILE: (f64, f64) = (172.0, 74.0);
 /// How wide either table's column for a share of the processors is, where it's one figure.
 const CPU_COLUMN: f64 = 62.0;
 

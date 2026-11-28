@@ -224,10 +224,11 @@ impl Look {
 
     /// The Explorer process the taskbar's in, which is the one PimpMyShell's part in the taskbar lives inside: not one of
     /// PimpMyShell's own, and all of it is counted, Explorer's own work and memory with ours, as there's no telling them
-    /// apart from outside. None if there's no taskbar.
+    /// apart from outside. None if there's no taskbar. Named as its program is: whether PimpMyShell's part is in it just now is
+    /// for whoever names it to find out (`system::taps_in`, `tap_serving`).
     pub fn shell(&self) -> Option<Proc> {
         let (pid, _) = taskbar()?;
-        Some(self.proc(self.one(pid)?, crate::lang::procs::EXPLORER.t().into(), 0))
+        Some(self.proc(self.one(pid)?, "explorer.exe".into(), 0))
     }
 
     /// The thread of that Explorer's that draws the taskbar, the one its window belongs to: the nearest thing to our own

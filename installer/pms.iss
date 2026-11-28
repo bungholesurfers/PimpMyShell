@@ -168,6 +168,8 @@ Type: dirifempty; Name: "{localappdata}\PimpMyShell\vidya"
 ; Streamlink, fetched the same way, and the settings folder PimpMyShell gives it (its own, and each run's).
 Type: filesandordirs; Name: "{localappdata}\PimpMyShell\streamlink"
 Type: filesandordirs; Name: "{localappdata}\PimpMyShell\streamlink-home"
+; Where a helper whose sandbox is switched off keeps its temporary files (pms-spawn's environment.rs): nothing but theirs.
+Type: filesandordirs; Name: "{localappdata}\PimpMyShell\temp"
 ; The pictures of Twatch TV's favorites, made from what Twitch has for each (twatch/faces.rs), and the notes of who has none: its
 ; own files by name, and the folder only if that leaves it empty.
 Type: files; Name: "{localappdata}\PimpMyShell\faces\*.png"

@@ -32,6 +32,10 @@ const OK: Color32 = Color32::from_rgb(0x81, 0xC7, 0x84);
 const DIM: Color32 = Color32::from_gray(150);
 /// The config-name column.
 const KEY_WIDTH: f32 = 170.0;
+/// How wide each of the whole PC's tiles is inside, under the table of what each process asks of Windows.
+const PC_TILE: f32 = 132.0;
+/// How wide a process's name is in the table of what each asks of Windows, before it goes onto another line.
+const NAME_WIDTH: f32 = 230.0;
 
 /// `pms-gui [--egui | --winui] [config]`: the WinUI 3 window where the PC has the Windows App Runtime (winui.rs),
 /// else the egui one; `--egui` asks for the egui one, `--winui` for WinUI 3 whatever (failing without the runtime).
@@ -281,7 +285,7 @@ impl eframe::App for Gui {
         // The panels go on the window's own ui; what else wants the context (windows, styles) has it.
         let ctx = &ui.ctx().clone();
         self.speak();
-        if self.polled.elapsed() > Duration::from_secs(2) {
+        if self.polled.elapsed() > model::POLL_EVERY {
             // This window has no table of the processes but the one of what they ask of Windows: so they're looked at only
             // while that's being counted, and its page is the one showing.
             self.m.watching_procs = self.page == Page::General && self.m.counting;
@@ -881,7 +885,15 @@ impl Gui {
             for (at, p) in procs.iter().chain(theirs).enumerate() {
                 let rates = p.activity.unwrap_or(pms::activity::Rates::SOON);
                 let kinds = copy::activity_kinds(&rates).unwrap_or_default();
-                ui.label(format!("{}{}", "    ".repeat(p.depth), p.name));
+                // No wider than a name needs to be, and onto a second line beyond that: Explorer's can say a lot.
+                let named = ui.scope(|ui| {
+                    ui.set_max_width(NAME_WIDTH);
+                    ui.add(egui::Label::new(format!("{}{}", "    ".repeat(p.depth), p.name)).wrap())
+                }).inner;
+                // Explorer's says what of PimpMyShell's is in it, to whoever points.
+                if !p.hint.is_empty() {
+                    named.on_hover_text(&p.hint);
+                }
                 for (i, text) in copy::activity_row(p.cpu, &rates).into_iter().enumerate() {
                     match copy::cpu(p.cpu, p.split) {
                         copy::Cpu::Two(performance, efficient) if i == 0 => halves(ui, (faded(performance), ""), (faded(efficient), "")),
@@ -902,8 +914,10 @@ impl Gui {
             }
         });
         // What's said under it, in lines about as wide as the table: left to themselves they'd run off the window's edge.
+        // As wide as what's on show, at most: the table above may have made the page wider than the window.
+        let room = (ui.clip_rect().right() - ui.cursor().left()).clamp(200.0, 700.0);
         ui.vertical(|ui| {
-            ui.set_width(700.0);
+            ui.set_width(room);
             let said = |ui: &mut egui::Ui, text: RichText| {
                 ui.add(egui::Label::new(text).wrap());
             };
@@ -912,13 +926,39 @@ impl Gui {
             for note in copy::cores_note(self.m.cores) {
                 said(ui, RichText::new(note).small().color(DIM));
             }
-            // The whole PC's, which are everybody's: apart from the table, and said to be.
+            // The whole PC's, which are everybody's: apart from the table, and said to be. A tile for each, its figure first and
+            // big, a few words under it, and the rest of what it is for whoever points at it; onto another row where the window's
+            // too narrow for them side by side.
             if let Some(pc) = &self.m.pc {
                 let (title, about) = copy::ACTIVITY_WHOLE_PC;
                 ui.add_space(8.0);
                 ui.label(RichText::new(title.t()).strong().color(Color32::WHITE));
-                for line in copy::activity_pc(pc) {
-                    said(ui, RichText::new(line));
+                // As many to a row as there's room for, each row's tiles lined up at their tops.
+                const GAP: f32 = 8.0;
+                let wide = PC_TILE + 26.0;
+                let in_a_row = ((room + GAP) / (wide + GAP)).floor().max(1.0) as usize;
+                for row in copy::activity_pc(pc).chunks(in_a_row) {
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = GAP;
+                        for stat in row {
+                            let tile = egui::Frame::new().fill(Color32::from_rgb(0x22, 0x23, 0x28)).stroke(egui::Stroke::new(1.0f32, Color32::from_rgb(0x2C, 0x2D, 0x33))).corner_radius(4).inner_margin(egui::Margin::symmetric(12, 6));
+                            let shown = tile.show(ui, |ui| {
+                                ui.set_width(PC_TILE);
+                                ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 0.0;
+                                    // The figure, and what goes after it small, at its foot.
+                                    let mut line = egui::text::LayoutJob::default();
+                                    let at_foot = |size: f32, color: Color32| egui::TextFormat { font_id: egui::FontId::proportional(size), color, valign: egui::Align::BOTTOM, ..Default::default() };
+                                    line.append(&stat.figure, 0.0, at_foot(22.0, Color32::WHITE));
+                                    line.append(&stat.unit, 5.0, at_foot(11.0, DIM));
+                                    ui.label(line);
+                                    ui.label(RichText::new(stat.label).small().color(DIM));
+                                });
+                            });
+                            shown.response.on_hover_text(&stat.help);
+                        }
+                    });
+                    ui.add_space(GAP);
                 }
                 said(ui, RichText::new(about.t()).small().color(DIM));
             }
