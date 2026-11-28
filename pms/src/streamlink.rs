@@ -191,7 +191,7 @@ pub fn remove() -> Result<(), String> {
 fn read(json: &str) -> Asked {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else { return Asked::Failed("it said something that isn't JSON".into()) };
     if let Some(error) = v["error"].as_str() {
-        return if error.contains("No playable streams") { Asked::Offline } else { Asked::Failed(error.to_string()) };
+        return if error.contains("No playable streams") { Asked::Offline } else { Asked::Failed(without_paths(error)) };
     }
     let Some(streams) = v["streams"].as_object().filter(|s| !s.is_empty()) else { return Asked::Offline };
     let master = streams.values().find_map(|s| s["master"].as_str());
@@ -199,6 +199,27 @@ fn read(json: &str) -> Asked {
     let Some(master) = master.or(best) else { return Asked::Failed("no address for the stream".into()) };
     let text = |key: &str| v["metadata"][key].as_str().unwrap_or_default().to_string();
     Asked::Live(Stream { master: master.to_string(), title: text("title"), category: text("category"), session: None })
+}
+
+/// Streamlink's complaint with every address in it cut to its host: the rest names the channel (`…/hls/<channel>.m3u8`,
+/// `twitch.tv/<channel>`), and what it says goes in the log, which leaves out the favorites.
+fn without_paths(error: &str) -> String {
+    let cut = |word: &str| -> String {
+        // What closes it in the sentence stays, so that "(… for url: https://x/y)" still reads.
+        let close = word.chars().rev().take_while(|c| matches!(c, ')' | ']' | ',' | '.' | ';' | '"' | '\'')).count();
+        let (address, closing) = word.split_at(word.len() - close);
+        let (scheme, rest) = match address.find("://") {
+            Some(at) => address.split_at(at + 3),
+            None if address.contains("twitch.tv/") => ("", address),
+            // A path on its own, as Python's "Max retries exceeded with url: /api/…/<channel>.m3u8?…" has it.
+            None if address.len() > 1 && address.starts_with('/') => return format!("/…{closing}"),
+            None => return word.to_string(),
+        };
+        let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        let after = if rest.len() > host.len() { "/…" } else { "" };
+        format!("{scheme}{host}{after}{closing}")
+    };
+    error.split(' ').map(cut).collect::<Vec<_>>().join(" ")
 }
 
 /// Whether it can reach Twitch, the way it goes: Twitch's own channel, live or not, is an answer either way.
@@ -391,5 +412,20 @@ mod tests {
     fn anything_else_is() {
         assert!(matches!(read(r#"{"error":"Unable to open URL"}"#), Asked::Failed(_)));
         assert!(matches!(read("Traceback"), Asked::Failed(_)));
+    }
+
+    #[test]
+    fn what_it_says_names_no_channel() {
+        let json = r#"{"error":"Unable to open URL: https://usher.ttvnw.net/api/v2/channel/hls/crab.m3u8?platform=web&p=1 (404 Client Error: Not Found for url: https://usher.ttvnw.net/api/v2/channel/hls/crab.m3u8?p=1)"}"#;
+        let Asked::Failed(why) = read(json) else { panic!("not a failure") };
+        assert_eq!(why, "Unable to open URL: https://usher.ttvnw.net/… (404 Client Error: Not Found for url: https://usher.ttvnw.net/…)");
+        assert_eq!(without_paths("No plugin can handle URL: twitch.tv/crab."), "No plugin can handle URL: twitch.tv/….");
+        assert_eq!(without_paths("timed out reaching https://twitch.tv"), "timed out reaching https://twitch.tv");
+        assert_eq!(without_paths("it broke"), "it broke");
+        assert_eq!(
+            without_paths("(HTTPSConnectionPool(host='usher.ttvnw.net', port=443): Max retries exceeded with url: /api/v2/channel/hls/crab.m3u8?p=1 (Caused by"),
+            "(HTTPSConnectionPool(host='usher.ttvnw.net', port=443): Max retries exceeded with url: /… (Caused by"
+        );
+        assert_eq!(without_paths("a / b"), "a / b");
     }
 }
