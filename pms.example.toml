@@ -65,11 +65,11 @@ language = "auto"
 #
 #   [demos]
 #   when            = "console"   # only while the console's on (the default), or "always": whenever PimpMyShell runs
-#   every_hours     = 6           # hours from one look to the next, at least, 1 to 168
-#   at_once         = 10          # demos fetched and checked in a look, 1 to 50
-#   gap_seconds     = 5           # seconds from one download to the next, 1 to 60
-#   most            = 40          # demos fetched for a game in all, 1 to 500: after that, no more are
-#   list_days       = 7           # days from asking the archive what it has to asking again, 1 to 90 (twice as long each
+#   every_hours     = 24          # hours from one look to the next, at least, 3 to 168
+#   at_once         = 4           # demos fetched and checked in a look, 1 to 20
+#   gap_seconds     = 5           # seconds from one download to the next, 3 to 60
+#   most            = 69          # demos fetched for a game in all, 1 to 200: after that, no more are
+#   list_days       = 7           # days from asking the archive what it has to asking again, 7 to 90 (twice as long each
 #                                 # time there's nothing new, up to eight times)
 #   fired_at_least  = 10          # only runs where the player fires at least this often are shown, 0 to 1000
 

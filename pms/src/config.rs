@@ -909,11 +909,11 @@ fn not_usable(c: &Config) -> Option<String> {
     if let Some(d) = &c.demos {
         found.extend([
             choice("demos.when", &d.when, &DEMOS_WHEN),
-            range("demos.every_hours", d.every_hours, 1, 168),
-            range("demos.at_once", d.at_once, 1, 50),
-            range("demos.gap_seconds", d.gap_seconds, 1, 60),
-            range("demos.most", d.most, 1, 500),
-            range("demos.list_days", d.list_days, 1, 90),
+            range("demos.every_hours", d.every_hours, DEMOS_EVERY_HOURS.0, DEMOS_EVERY_HOURS.1),
+            range("demos.at_once", d.at_once, DEMOS_AT_ONCE.0, DEMOS_AT_ONCE.1),
+            range("demos.gap_seconds", d.gap_seconds, DEMOS_GAP_SECONDS.0, DEMOS_GAP_SECONDS.1),
+            range("demos.most", d.most, DEMOS_MOST.0, DEMOS_MOST.1),
+            range("demos.list_days", d.list_days, DEMOS_LIST_DAYS.0, DEMOS_LIST_DAYS.1),
             range("demos.fired_at_least", d.fired_at_least, 0, 1000),
         ]);
     }
@@ -1348,15 +1348,15 @@ pub struct Demos {
     /// When demos are fetched and checked: "console" (only while the console's on, the usual: the archive's only asked where
     /// somebody might be watching), or "always" (while PimpMyShell runs).
     pub when: String,
-    /// Hours from one go to the next, 1 to 168.
+    /// Hours from one go to the next, 3 to 168.
     pub every_hours: u32,
-    /// How many demos are fetched and checked in a go, 1 to 50.
+    /// How many demos are fetched and checked in a go, 1 to 20.
     pub at_once: u32,
-    /// Seconds from one download to the next, 1 to 60.
+    /// Seconds from one download to the next, 3 to 60.
     pub gap_seconds: u32,
-    /// How many demos are fetched for a game in all, 1 to 500: once that many have been, no more are.
+    /// How many demos are fetched for a game in all, 1 to 200: once that many have been, no more are.
     pub most: u32,
-    /// Days from asking the archive what it has to asking again, 1 to 90.
+    /// Days from asking the archive what it has to asking again, 7 to 90.
     pub list_days: u32,
     /// How many times the player has to fire a weapon in a demo for it to be shown, 0 to 1000: a run that never engages
     /// anything is a dull one to watch. 0, any that plays.
@@ -1365,9 +1365,19 @@ pub struct Demos {
 
 impl Default for Demos {
     fn default() -> Demos {
-        Demos { when: DEMOS_WHEN[0].into(), every_hours: 6, at_once: 10, gap_seconds: 5, most: 40, list_days: 7, fired_at_least: 10 }
+        // Four a day, sixty-nine in all (the owner's numbers, 2026-11-27): a little at a time, of somebody else's site.
+        Demos { when: DEMOS_WHEN[0].into(), every_hours: 24, at_once: 4, gap_seconds: 5, most: 69, list_days: 7, fired_at_least: 10 }
     }
 }
+
+/// How little and how much each of the speed demos' numbers may be: for the settings windows, for what's read from the file
+/// (anything outside goes back to the usual), and for demos.rs. Nobody's settings have the archive asked every hour, or for
+/// fifty at a time a second apart.
+pub const DEMOS_EVERY_HOURS: (u32, u32) = (3, 168);
+pub const DEMOS_AT_ONCE: (u32, u32) = (1, 20);
+pub const DEMOS_GAP_SECONDS: (u32, u32) = (3, 60);
+pub const DEMOS_MOST: (u32, u32) = (1, 200);
+pub const DEMOS_LIST_DAYS: (u32, u32) = (7, 90);
 
 /// Channel 37, Number One: the ISS's urine tank, from NASA's telemetry.
 #[derive(Deserialize, Serialize, Clone, PartialEq, Debug)]

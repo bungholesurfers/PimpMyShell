@@ -1866,11 +1866,11 @@ fn pimpbox(ui: &mut egui::Ui, m: &mut model::Model) {
                 choice(ui, "demos.when", &mut d.when, copy::DEMOS_WHEN);
             });
             for (id, value, least, most, suffix) in [
-                ("demos.every_hours", &mut d.every_hours, 1, 168, " h"),
-                ("demos.at_once", &mut d.at_once, 1, 50, ""),
-                ("demos.gap_seconds", &mut d.gap_seconds, 1, 60, " s"),
-                ("demos.most", &mut d.most, 1, 500, ""),
-                ("demos.list_days", &mut d.list_days, 1, 90, ""),
+                ("demos.every_hours", &mut d.every_hours, pms::config::DEMOS_EVERY_HOURS.0, pms::config::DEMOS_EVERY_HOURS.1, " h"),
+                ("demos.at_once", &mut d.at_once, pms::config::DEMOS_AT_ONCE.0, pms::config::DEMOS_AT_ONCE.1, ""),
+                ("demos.gap_seconds", &mut d.gap_seconds, pms::config::DEMOS_GAP_SECONDS.0, pms::config::DEMOS_GAP_SECONDS.1, " s"),
+                ("demos.most", &mut d.most, pms::config::DEMOS_MOST.0, pms::config::DEMOS_MOST.1, ""),
+                ("demos.list_days", &mut d.list_days, pms::config::DEMOS_LIST_DAYS.0, pms::config::DEMOS_LIST_DAYS.1, ""),
                 ("demos.fired_at_least", &mut d.fired_at_least, 0, 1000, ""),
             ] {
                 ui.horizontal(|ui| {

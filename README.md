@@ -221,7 +221,7 @@ game's sandbox, and shown only if it leaves its level at the very tic the archiv
 that isn't quite the one it was recorded on, and that one's never shown. A check takes about a tenth of a second. How much the
 archive is asked of, and when, is up to you: whenever PimpMyShell runs or only while the console's on, how many hours between
 looks, how many demos a look, how many seconds between downloads, how many demos a game in all, and how often its list is
-asked for. By default, only while the console's on, a look every six hours, ten demos at most, five seconds apart, forty in
+asked for. By default, only while the console's on, a look a day, four demos at most, five seconds apart, sixty-nine in
 all, and then no more. It's somebody else's site, so PimpMyShell keeps out of its way: the first look comes up to half an hour
 after starting, starting again isn't another look, the list is asked for once, and when the archive can't be reached or says no
 it's left alone for a day, then a week, then a month at a time.

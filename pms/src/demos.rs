@@ -420,7 +420,7 @@ pub fn keep_up(config: &crate::config::Config, console_on: bool) {
         _ => {}
     }
     // Until the go says when the next one's due (the record knows): the usual time from now.
-    let every = Duration::from_secs(u64::from(how.every_hours.clamp(1, 168)) * 3600);
+    let every = Duration::from_secs(u64::from(within(how.every_hours, crate::config::DEMOS_EVERY_HOURS)) * 3600);
     *next = Some((Instant::now() + every, iwad.clone()));
     drop(next);
     BUSY.store(true, Ordering::Release);
@@ -441,6 +441,11 @@ pub fn keep_up(config: &crate::config::Config, console_on: bool) {
     }
 }
 
+/// `n`, no less and no more than `limits` allow (config.rs has them).
+fn within(n: u32, limits: (u32, u32)) -> u32 {
+    n.clamp(limits.0, limits.1)
+}
+
 fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
@@ -456,8 +461,8 @@ fn not_yet(game: &Game, every: u64, now: u64) -> Option<u64> {
 /// One go, for the game in `iwad`, as much as `how` says: or none, if it isn't time for one. How long until the next is due, in
 /// seconds, if that's known. An error is something wrong here, before the archive's been asked anything.
 fn go(iwad: &Path, how: &crate::config::Demos) -> Result<Option<u64>, String> {
-    let gap = Duration::from_secs(u64::from(how.gap_seconds.clamp(1, 60)));
-    let every = u64::from(how.every_hours.clamp(1, 168)) * 3600;
+    let gap = Duration::from_secs(u64::from(within(how.gap_seconds, crate::config::DEMOS_GAP_SECONDS)));
+    let every = u64::from(within(how.every_hours, crate::config::DEMOS_EVERY_HOURS)) * 3600;
     let sha = sha256(iwad).ok_or("the game couldn't be read")?;
     let mut record = load_for_go()?;
     let at = match record.game.iter().position(|g| g.sha256 == sha) {
@@ -483,13 +488,13 @@ fn go(iwad: &Path, how: &crate::config::Demos) -> Result<Option<u64>, String> {
     let Some(wad) = settle_on(&mut record.game[at], &names) else { return Ok(None) };
     let trying = record.game[at].wad.is_empty();
     let maps = record.game[at].maps.clone();
-    let most = how.most.clamp(1, 500) as usize;
+    let most = within(how.most, crate::config::DEMOS_MOST) as usize;
     // As many as are wanted in all are kept from the one list, even of a name that's only being tried (of which only `TRY` are
     // fetched, to find out): the list isn't asked for a second time for the rest.
     let wanted = most;
     let of_it = |g: &Game| g.demo.iter().filter(|d| d.wad == wad).count();
     // Asked, and nothing new: the wait's twice as long each time, up to eight times.
-    let list_every = (u64::from(how.list_days.clamp(1, 90)) * DAY) << record.game[at].dry.min(DRY_MOST);
+    let list_every = (u64::from(within(how.list_days, crate::config::DEMOS_LIST_DAYS)) * DAY) << record.game[at].dry.min(DRY_MOST);
     // What went wrong at the archive, if anything did: that's the end of the asking, this go.
     let mut trouble: Option<Trouble> = None;
     if of_it(&record.game[at]) < wanted && now().saturating_sub(record.game[at].listed) >= list_every {
@@ -555,10 +560,11 @@ fn go(iwad: &Path, how: &crate::config::Demos) -> Result<Option<u64>, String> {
         crate::log(format!("demos: checked {again} again, for what's found out about them now (analysis {ANALYSIS})"));
         save(&record)?;
     }
-    let at_once = how.at_once.clamp(1, 50) as usize;
-    // Of a name that's only being tried, no more than it takes to know: most of them are no use if it's the wrong one.
+    let at_once = within(how.at_once, crate::config::DEMOS_AT_ONCE) as usize;
+    // Of a name that's only being tried, as many as it takes to know, and no more: most of them are no use if it's the wrong
+    // one, and until it's known which game this is there's nothing to show.
     let tried = record.game[at].demo.iter().filter(|d| d.wad == wad && d.checked).count();
-    let batch = if trying { at_once.min(TRY.saturating_sub(tried)) } else { at_once };
+    let batch = if trying { TRY.saturating_sub(tried) } else { at_once };
     let waiting: Vec<usize> = (0..record.game[at].demo.len()).filter(|i| !record.game[at].demo[*i].checked && record.game[at].demo[*i].wad == wad).take(batch).collect();
     let (mut plays, mut doesnt) = (0, 0);
     for i in waiting {

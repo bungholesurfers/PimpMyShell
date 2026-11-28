@@ -106,13 +106,14 @@ fn asked<'a>(words: &mut impl Iterator<Item = &'a str>, how: &How, progress: &dy
     let patience = Duration::from_secs(patience.parse().map_err(|_| "how long")?);
     let redirects: u32 = redirects.parse().map_err(|_| "how many redirects")?;
     let most: u64 = most.parse().map_err(|_| "how many bytes")?;
-    let agent = agent(patience, redirects, how, (proxy != "-").then_some(proxy))?;
-    let response = match kind {
-        "head" => agent.head(url).call(),
-        "get" | "jpeg" | "download" | "lmp" => agent.get(url).call(),
+    let agent = agent(how, (proxy != "-").then_some(proxy))?;
+    // How long it may take and how far it may be sent on are this fetch's own; the connection may be one from before.
+    let request = match kind {
+        "head" => agent.head(url),
+        "get" | "jpeg" | "download" | "lmp" => agent.get(url),
         other => return Err(format!("{other}: not something it does")),
-    }
-    .map_err(|e| e.to_string())?;
+    };
+    let response = request.config().max_redirects(redirects).timeout_connect(Some(Duration::from_secs(20).min(patience))).timeout_global(Some(patience)).build().call().map_err(|e| e.to_string())?;
     let status = response.status().as_u16();
     // A redirect it wasn't to follow: where to, for whoever asked to follow it (or not) themselves.
     if (300..400).contains(&status) {
@@ -136,31 +137,53 @@ fn asked<'a>(words: &mut impl Iterator<Item = &'a str>, how: &How, progress: &dy
     Ok(Got { status, body: rgb, size })
 }
 
+/// The agents made so far, each with the way it goes (the proxy, its login and all, or none; and as whom): what's fetched the
+/// same way again soon goes over the connection that's there, instead of a new one each time. A speed demo every few seconds
+/// from the one archive is then one connection and one TLS handshake for the lot, which is less for its server to do.
+/// Another way (another proxy, or another login on it, which is how Tor tells streams apart) is another agent, so nothing
+/// ever shares a connection across them.
+static AGENTS: Mutex<Vec<(Option<String>, String, ureq::Agent)>> = Mutex::new(Vec::new());
+/// The most that are kept: every stream's login is a way of its own, and they come and go. Past this, all are let go.
+const MOST_AGENTS: usize = 16;
+/// How long a connection nothing's using is kept for the next fetch: longer than the wait between two demos can be.
+const IDLE: Duration = Duration::from_secs(75);
+
 /// What fetches: HTTPS only, nobody's certificates but its own, through `proxy` if there's one and never any other. Brokered,
-/// through the proxy, its connections are the daemon's sockets (broker.rs), and names are never looked up here.
-fn agent(patience: Duration, redirects: u32, how: &How, proxy: Option<&str>) -> Result<ureq::Agent, String> {
+/// through the proxy, its connections are the daemon's sockets (broker.rs), and names are never looked up here. The one that
+/// went this way before, if there's one (`AGENTS`).
+fn agent(how: &How, proxy: Option<&str>) -> Result<ureq::Agent, String> {
+    let same = |(way, as_whom, _): &&(Option<String>, String, ureq::Agent)| way.as_deref() == proxy && *as_whom == how.user_agent;
+    if let Some((.., agent)) = AGENTS.lock().ok().as_ref().and_then(|agents| agents.iter().find(same)) {
+        return Ok(agent.clone());
+    }
+    let way = proxy.map(str::to_string);
     let tls = ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::WebPki).build();
     let proxy = proxy.map(|p| ureq::Proxy::new(p).map_err(|e| format!("the proxy: {e}"))).transpose()?;
     let brokered = how.brokered.clone().filter(|_| proxy.is_some());
     let config = ureq::Agent::config_builder()
         .https_only(true)
         .tls_config(tls)
-        .max_redirects(redirects)
         .max_redirects_will_error(false)
         .http_status_as_error(false)
         .user_agent(&how.user_agent)
-        .timeout_connect(Some(Duration::from_secs(20).min(patience)))
-        .timeout_global(Some(patience))
+        .max_idle_age(IDLE)
         .proxy(proxy)
         .build();
-    Ok(match brokered {
+    let agent: ureq::Agent = match brokered {
         Some(out) => {
             use ureq::unversioned::transport::Connector;
             let connector = broker::Brokered { out }.chain(ureq::unversioned::transport::RustlsConnector::default());
             ureq::Agent::with_parts(config, connector, ureq::unversioned::resolver::DefaultResolver::default())
         }
         None => config.into(),
-    })
+    };
+    if let Ok(mut agents) = AGENTS.lock() {
+        if agents.len() >= MOST_AGENTS {
+            agents.clear();
+        }
+        agents.push((way, how.user_agent.clone(), agent.clone()));
+    }
+    Ok(agent)
 }
 
 /// What `reader` has, `most` bytes at most, saying how much has come every quarter of a megabyte.

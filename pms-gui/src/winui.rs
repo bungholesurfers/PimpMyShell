@@ -1992,11 +1992,11 @@ impl Settings {
             let (d, usual) = (self.m.config.demos(), pms::config::Demos::default());
             let mut cards = vec![
                 row("demos.when", d.when != usual.when, Some(act(cx, |s| s.m.demos().when = pms::config::Demos::default().when)), choice(cx, &d.when, copy::DEMOS_WHEN, |s, v| s.m.demos().when = v)),
-                row("demos.every_hours", d.every_hours != usual.every_hours, Some(act(cx, move |s| s.m.demos().every_hours = usual.every_hours)), number(cx, f64::from(d.every_hours), 1.0, 168.0, "h", |s, v| s.m.demos().every_hours = v as u32)),
-                row("demos.at_once", d.at_once != usual.at_once, Some(act(cx, move |s| s.m.demos().at_once = usual.at_once)), number(cx, f64::from(d.at_once), 1.0, 50.0, "", |s, v| s.m.demos().at_once = v as u32)),
-                row("demos.gap_seconds", d.gap_seconds != usual.gap_seconds, Some(act(cx, move |s| s.m.demos().gap_seconds = usual.gap_seconds)), number(cx, f64::from(d.gap_seconds), 1.0, 60.0, "s", |s, v| s.m.demos().gap_seconds = v as u32)),
-                row("demos.most", d.most != usual.most, Some(act(cx, move |s| s.m.demos().most = usual.most)), number(cx, f64::from(d.most), 1.0, 500.0, "", |s, v| s.m.demos().most = v as u32)),
-                row("demos.list_days", d.list_days != usual.list_days, Some(act(cx, move |s| s.m.demos().list_days = usual.list_days)), number(cx, f64::from(d.list_days), 1.0, 90.0, "", |s, v| s.m.demos().list_days = v as u32)),
+                row("demos.every_hours", d.every_hours != usual.every_hours, Some(act(cx, move |s| s.m.demos().every_hours = usual.every_hours)), number(cx, f64::from(d.every_hours), f64::from(pms::config::DEMOS_EVERY_HOURS.0), f64::from(pms::config::DEMOS_EVERY_HOURS.1), "h", |s, v| s.m.demos().every_hours = v as u32)),
+                row("demos.at_once", d.at_once != usual.at_once, Some(act(cx, move |s| s.m.demos().at_once = usual.at_once)), number(cx, f64::from(d.at_once), f64::from(pms::config::DEMOS_AT_ONCE.0), f64::from(pms::config::DEMOS_AT_ONCE.1), "", |s, v| s.m.demos().at_once = v as u32)),
+                row("demos.gap_seconds", d.gap_seconds != usual.gap_seconds, Some(act(cx, move |s| s.m.demos().gap_seconds = usual.gap_seconds)), number(cx, f64::from(d.gap_seconds), f64::from(pms::config::DEMOS_GAP_SECONDS.0), f64::from(pms::config::DEMOS_GAP_SECONDS.1), "s", |s, v| s.m.demos().gap_seconds = v as u32)),
+                row("demos.most", d.most != usual.most, Some(act(cx, move |s| s.m.demos().most = usual.most)), number(cx, f64::from(d.most), f64::from(pms::config::DEMOS_MOST.0), f64::from(pms::config::DEMOS_MOST.1), "", |s, v| s.m.demos().most = v as u32)),
+                row("demos.list_days", d.list_days != usual.list_days, Some(act(cx, move |s| s.m.demos().list_days = usual.list_days)), number(cx, f64::from(d.list_days), f64::from(pms::config::DEMOS_LIST_DAYS.0), f64::from(pms::config::DEMOS_LIST_DAYS.1), "", |s, v| s.m.demos().list_days = v as u32)),
                 row("demos.fired_at_least", d.fired_at_least != usual.fired_at_least, Some(act(cx, move |s| s.m.demos().fired_at_least = usual.fired_at_least)), number(cx, f64::from(d.fired_at_least), 0.0, 1000.0, "", |s, v| s.m.demos().fired_at_least = v as u32)),
             ];
             cards.extend(demo_cards(d.fired_at_least));
