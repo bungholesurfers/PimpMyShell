@@ -1090,11 +1090,14 @@ fn bling(card: &UIElement, v: &Visual) -> R<()> {
     gloss.SetBrush(&fading(&c, Vector2 { X: 0.0, Y: 0.0 }, Vector2 { X: 0.0, Y: 1.0 }, &[(0.0, shine(0x34)), (0.42, shine(0x0E)), (0.5, shine(0x00)), (1.0, shine(0x00))])?).map_err(w)?;
     gloss.SetRelativeSizeAdjustment(Vector2 { X: 1.0, Y: 1.0 }).map_err(w)?;
     on_it.InsertAtTop(&gloss).map_err(w)?;
-    // The sheens: a broad soft band that crosses it and then waits, and a thin bright one a little behind.
+    // The sheens: a broad soft band that crosses it and then waits, and a thin bright one a little behind. Each fades to
+    // nothing at both its sides. The broad one's light leans a little, which a band that wide can carry; the thin one's
+    // goes straight across it: leant as far, on a band taller than it's wide, the light ran corner to corner, and the
+    // other two corners stayed half lit, so that a box of light with hard edges crossed the card (seen 2026-11-28).
     let linear = c.CreateLinearEasingFunction().map_err(w)?;
-    for (wide, alpha, sets_off, arrives) in [(0.30f32, 0x58u8, 0.0f32, 0.40f32), (0.05, 0xA0, 0.10, 0.46)] {
+    for (wide, alpha, sets_off, arrives, leans) in [(0.30f32, 0x58u8, 0.0f32, 0.40f32, 0.25f32), (0.05, 0xA0, 0.10, 0.46, 0.0)] {
         let band = crate::stage::sprite(&c)?;
-        band.SetBrush(&fading(&c, Vector2 { X: 0.0, Y: 0.0 }, Vector2 { X: 1.0, Y: 0.25 }, &[(0.0, shine(0x00)), (0.5, shine(alpha)), (1.0, shine(0x00))])?).map_err(w)?;
+        band.SetBrush(&fading(&c, Vector2 { X: 0.0, Y: 0.0 }, Vector2 { X: 1.0, Y: leans }, &[(0.0, shine(0x00)), (0.5, shine(alpha)), (1.0, shine(0x00))])?).map_err(w)?;
         band.SetRelativeSizeAdjustment(Vector2 { X: wide, Y: 1.0 }).map_err(w)?;
         let across = c.CreateVector3KeyFrameAnimation().map_err(w)?;
         let (off, over) = (Vector3 { X: -wide, Y: 0.0, Z: 0.0 }, Vector3 { X: 1.0, Y: 0.0, Z: 0.0 });

@@ -279,6 +279,14 @@ pub fn breaking() -> Option<Rise> {
     (rise.news(when.now_ms as i64) && when.seen && when.often < 2 && on_air("news-flash").is_some()).then_some(rise)
 }
 
+/// The flush that a set showing another channel in Smart-o-Matic cuts to Number One for, if there's one: when it was (seconds
+/// since 1970). One that's only just happened (its homage has `FLUSH_GRACE` to start in), while somebody'd see it.
+pub fn breaking_flush() -> Option<i64> {
+    let flushed = FEED.lock().ok()?.now.flushed?;
+    let when = When::now();
+    (unix() - flushed < FLUSH_GRACE / 2 && when.seen && when.often < 2).then_some(flushed)
+}
+
 /// `rise`'s flash is on a set: another rise isn't news again for a while, on any set.
 fn aired(rise: Rise) {
     if let Ok(mut feed) = FEED.lock() {
@@ -286,12 +294,22 @@ fn aired(rise: Rise) {
     }
 }
 
-/// A flush that's still to be told, if the settings want it told: once.
+/// How long a flush's notification waits for the TVs, in seconds: the alarm, and the homage on a toilet.
+const NOTICE_AFTER: i64 = 12;
+
+/// A flush that's still to be told, if the settings want it told: once. While somebody'd see it on a TV (as `breaking_flush`
+/// has it), not for `NOTICE_AFTER`: a notification's card has the taskbar's meters make way, the TVs with them, and it came
+/// half a second after the flush, over the very thing it was about.
 pub fn take_flushed() -> Option<f32> {
+    let when = When::now();
     let mut feed = FEED.lock().ok()?;
-    if !std::mem::take(&mut feed.news) {
+    if !feed.news {
         return None;
     }
+    if when.seen && when.often < 2 && feed.now.flushed.is_some_and(|f| (0..NOTICE_AFTER).contains(&(unix() - f))) {
+        return None;
+    }
+    feed.news = false;
     feed.now.reading.as_ref()?.urine
 }
 
@@ -730,6 +748,95 @@ impl Bump for Playing {
     }
 }
 
+/// What the tank's just done that PTV breaks in for: somebody went (it rose), or it's been flushed.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Alert {
+    Went,
+    Flushed,
+}
+
+impl Alert {
+    /// What the alarm says, in the TV's letters.
+    fn words(self) -> &'static str {
+        match self {
+            Alert::Went => crate::lang::ptv_news::ALERT_WENT.t(),
+            Alert::Flushed => crate::lang::ptv_news::ALERT_FLUSHED.t(),
+        }
+    }
+}
+
+/// The alarm, ahead of the news it's for: for a second and a bit the whole picture is hazard stripes, yellow and black, racing
+/// across it, with what's happened on a black plate in the middle, its letters going from yellow to white and back. It's
+/// there to be seen out of the corner of an eye, on a picture the size of a postage stamp: hard edges, the two colors
+/// furthest apart, and all of it moving. Nothing in it is left to chance; and nothing in it changes more than three times a
+/// second at any one spot (the stripes pass a spot two and a half times a second, the letters change as often), which is as
+/// often as anything on a screen should flash.
+struct Alarm {
+    words: &'static str,
+    ms: i64,
+    drawn: Option<i64>,
+    then: Box<dyn Bump>,
+}
+
+const ALARM_MS: i64 = 1200;
+const ALARM_FPS: i64 = 20;
+const HAZARD: [u8; 3] = [255, 212, 0];
+
+/// The alarm's frame `f`, for a picture `w` by `h`.
+fn alarm(words: &str, f: i64, w: usize, h: usize) -> bumps::Rows {
+    let d = bumps::Sc::new(w, h).dot;
+    let (w, h) = (w as i64, h as i64);
+    let black = [0, 0, 0];
+    // The stripes: at 45 degrees, a quarter of the picture's height each, on by a quarter of one a frame.
+    let stripe = (h / 4).max(4 * d);
+    let on = f * stripe / 4;
+    let mut rows = bumps::Rows { px: vec![black; (w * h) as usize], w, h };
+    for y in 0..h {
+        for x in 0..w {
+            if (x + y + on).div_euclid(stripe).rem_euclid(2) == 0 {
+                rows.set(x, y, HAZARD);
+            }
+        }
+    }
+    // The plate: black, ruled in yellow, as wide as its words want; they're yellow, then white, four frames each.
+    let wide = ((words.chars().count() as i64 * 4 - 1).max(0) * d + 6 * d).min(w);
+    let (tall, left) = (11 * d, (w - wide) / 2);
+    let top = (h - tall) / 2;
+    for y in top..top + tall {
+        for x in left..left + wide {
+            let rule = y < top + d || y >= top + tall - d || x < left + d || x >= left + wide - d;
+            rows.set(x, y, if rule { HAZARD } else { black });
+        }
+    }
+    rows.text(words, top + 3 * d, if (f / 4) % 2 == 0 { HAZARD } else { [255, 255, 255] }, d, None, None);
+    rows
+}
+
+impl Bump for Alarm {
+    fn frame(&mut self, ms: i64, c: &mut Canvas) -> Option<bool> {
+        let before = self.ms;
+        self.ms += ms.max(0);
+        if self.ms < ALARM_MS {
+            let f = self.ms * ALARM_FPS / 1000;
+            if self.drawn == Some(f) {
+                return Some(false);
+            }
+            self.drawn = Some(f);
+            let rows = alarm(self.words, f, c.w.max(1), c.h.max(1));
+            for (px, rgb) in c.px.as_chunks_mut::<4>().0.iter_mut().zip(rows.px) {
+                px.copy_from_slice(&[rgb[2], rgb[1], rgb[0], 255]);
+            }
+            return Some(true);
+        }
+        let given = if before < ALARM_MS { self.ms - ALARM_MS } else { ms };
+        self.then.frame(given, c)
+    }
+
+    fn due(&self) -> i64 {
+        if self.ms < ALARM_MS { next_frame(self.ms, ALARM_FPS) } else { self.then.due() }
+    }
+}
+
 /// Going into a bump: the main program's last picture, its tape's tracking gone for two frames; then the bump.
 struct Glitch {
     still: Vec<u8>,
@@ -1094,6 +1201,8 @@ pub struct NumberOne {
     flush_bumped: Option<i64>,
     /// When the tank's last rise is due its news flash (news.rs), once the drop's fallen in, in ms since 1970; and the rise.
     flash_at: Option<(i64, Rise)>,
+    /// What the next bump played is the news of, if it's the tank's news: it gets the alarm first.
+    alert: Option<Alert>,
     /// When its last bump ended, in ms since 1970: those that come of something happening wait a while after another.
     ended: Option<u64>,
     /// Since when (ms since 1970) the heavy rotation's credit has been up, and the signal's been lost.
@@ -1130,6 +1239,11 @@ impl NumberOne {
         };
         let Some(bump) = bump else { return };
         self.playing = Some(due);
+        // The tank's news has the alarm ahead of it.
+        let bump: Box<dyn Bump> = match self.alert.take() {
+            Some(alert) => Box::new(Alarm { words: alert.words(), ms: 0, drawn: None, then: bump }),
+            None => bump,
+        };
         self.bump = Some(if self.still.is_empty() { bump } else { Box::new(Glitch { still: std::mem::take(&mut self.still), ms: 0, drawn: None, then: bump }) });
     }
 
@@ -1143,6 +1257,7 @@ impl NumberOne {
     pub fn break_in(&mut self, rise: Rise) {
         let Some(i) = on_air("news-flash") else { return };
         aired(rise);
+        self.alert = Some(Alert::Went);
         self.play(Due::Show(i), &now());
     }
 
@@ -1176,6 +1291,7 @@ impl NumberOne {
             self.flash_at = None;
             if (when.now_ms as i64) - t < FLASH_STALE && let Some(i) = on_air("news-flash") {
                 aired(rise);
+                self.alert = Some(Alert::Went);
                 return Some(Due::Show(i));
             }
         }
@@ -1186,11 +1302,13 @@ impl NumberOne {
         {
             return Some(due);
         }
+        // The flush is what the channel's for: its alarm and its homage don't wait their turn behind whatever's just played.
+        if often && let Some(f) = flushed {
+            self.alert = Some(Alert::Flushed);
+            return Some(Due::Bump(deal(&Kind::TOILETS, when.day, f, 4)));
+        }
         if !often || self.ended.is_some_and(|e| when.now_ms.saturating_sub(e) < BETWEEN) {
             return None;
-        }
-        if let Some(f) = flushed {
-            return Some(Due::Bump(deal(&Kind::TOILETS, when.day, f, 4)));
         }
         if back.is_some_and(|b| b != when.back.0) && when.now_ms.saturating_sub(when.back.1) < BACK_GRACE {
             return Some(Due::Bump(deal(&Kind::IDENTS, when.day, when.back.0 as i64, 3)));
@@ -1518,6 +1636,13 @@ mod tests {
         assert_eq!((mins(9), mins(1000)), (360, 360), "gone for good: four times a day, not every hour for ever");
         // The tank going up is somebody going; up one while it drains is the level wavering.
         assert!(went(44.0, 45.0, false) && went(44.0, 46.0, true) && !went(6.0, 7.0, true) && !went(44.0, 44.0, false) && !went(44.0, 43.0, false));
+        // The alarm: yellow and black both, the same every time, and moving from one frame to the next.
+        let (a, b) = (alarm("FLUSH ALERT", 0, 128, 96), alarm("FLUSH ALERT", 1, 128, 96));
+        assert_eq!(a.px, alarm("FLUSH ALERT", 0, 128, 96).px);
+        assert_ne!(a.px, b.px);
+        let yellow = a.px.iter().filter(|p| **p == HAZARD).count();
+        assert!(yellow > a.px.len() / 4 && yellow < a.px.len() * 3 / 4, "{yellow} of {}", a.px.len());
+        assert_eq!(alarm("X", 3, 1, 1).px.len(), 1, "however small the picture");
         // A refusal counts for three: 8 minutes, an hour, then six hours at a time.
         assert_eq!([3, 6, 9].map(mins), [8, 60, 360]);
         // What live doesn't ask for is as the last look had it; a level that's changed has changed now.

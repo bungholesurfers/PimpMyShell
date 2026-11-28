@@ -556,6 +556,9 @@ pub struct Tv {
     /// done with, by its `seq`: cut to Number One for, or seen there.
     news: Option<crate::iss::Rise>,
     news_seen: Option<u64>,
+    /// The flush Smart-o-Matic may cut to Number One for now, if there's one (iss::breaking_flush), and the last it has.
+    flush: Option<i64>,
+    flush_seen: Option<i64>,
     /// The time on the clock, in milliseconds; and when Smart-o-Matic will have seen enough of this channel, once it's made up
     /// its mind.
     now: u64,
@@ -600,6 +603,8 @@ impl Tv {
             iss_ready: false,
             news: None,
             news_seen: None,
+            flush: None,
+            flush_seen: None,
             now: 0,
             moves_at: None,
         };
@@ -658,6 +663,11 @@ impl Tv {
         self.news = rise;
     }
 
+    /// The flush that's just happened, if one has (iss::breaking_flush).
+    pub fn set_flush(&mut self, flushed: Option<i64>) {
+        self.flush = flushed;
+    }
+
     /// Whether it's showing Number One, past the run through the channels.
     pub fn on_iss(&self) -> bool {
         self.on && !self.in_intro && CHANNELS[self.channel] == ISS
@@ -710,7 +720,7 @@ impl Tv {
     fn think(&mut self) {
         if !self.on || self.in_intro || !self.shuffle {
             self.moves_at = None;
-        } else if self.breaking_news() {
+        } else if self.breaking_news() || self.breaking_flush() {
             // On Number One for the news, which counts as where it landed: it stays as long as it would have.
         } else if self.seen_enough() && !(CHANNELS[self.channel] == ISS && self.iss.flashing()) {
             self.wander();
@@ -730,6 +740,18 @@ impl Tv {
         crate::log(format!("Number One: the tank went up, and a set in Smart-o-Matic cuts from channel {} to the news flash", CHANNELS[self.channel]));
         self.tune(ISS);
         self.iss.break_in(rise);
+        true
+    }
+
+    /// The tank's just been flushed: a set in Smart-o-Matic on another channel cuts to Number One, where the alarm goes and
+    /// the homage on a toilet plays (Number One's own doing, as for a set that was there). Each flush once.
+    fn breaking_flush(&mut self) -> bool {
+        let Some(flushed) = self.flush.filter(|f| self.iss_ready && self.flush_seen != Some(*f)) else { return false };
+        self.flush_seen = Some(flushed);
+        if CHANNELS[self.channel] != ISS {
+            crate::log(format!("Number One: the tank's been flushed, and a set in Smart-o-Matic cuts from channel {} to it", CHANNELS[self.channel]));
+            self.tune(ISS);
+        }
         true
     }
 
@@ -1397,6 +1419,7 @@ fn run(name: &str, stop: &AtomicBool, shared: &Shared) {
         tv.set_game(has_game, has_game && (game_on || autostart));
         tv.set_iss(crate::iss::switched_on());
         tv.set_news(crate::iss::breaking());
+        tv.set_flush(crate::iss::breaking_flush());
         tv.evicted = shared.console_evicted.lock().ok().and_then(|e| *e);
         let mut changed = false;
         // The console's been asked for by name, as opposed to come across: with no game, that's the way to the games.
@@ -2498,6 +2521,29 @@ mod tests {
         assert!(!tv.iss.bumping(), "which is over");
         let next = watched(&mut tv, &mut at, 50 * SECOND);
         assert!(next.first().is_some_and(|(t, to)| *to != ISS && (landed + 37 * SECOND..=landed + 56 * SECOND + 100).contains(t)), "{next:?}");
+    }
+
+    #[test]
+    fn a_flush_cuts_a_shuffling_set_to_number_one_once_and_leaves_a_held_one_alone() {
+        let mut tv = shuffling(5);
+        tv.set_iss(true);
+        let mut at = 1_000_000;
+        assert_eq!(watched(&mut tv, &mut at, SECOND), [], "on the test card");
+        tv.set_flush(Some(777));
+        let went = watched(&mut tv, &mut at, 100);
+        assert_eq!(went.iter().map(|w| w.1).collect::<Vec<_>>(), [ISS], "straight to Number One");
+        assert!(tv.shuffle, "still in Smart-o-Matic");
+        // The same flush, still said: it isn't cut to again once Smart-o-Matic's moved on.
+        tv.tune(2);
+        assert_eq!(moves(&mut tv, at, 2 * SECOND), [], "each flush once");
+        // Held on a channel somebody chose, or with Number One switched off: it stays.
+        let mut held = on(2, false);
+        held.set_iss(true);
+        held.set_flush(Some(777));
+        assert_eq!(moves(&mut held, at, 2 * SECOND), []);
+        let mut not_on = shuffling(5);
+        not_on.set_flush(Some(777));
+        assert_eq!(moves(&mut not_on, at, 2 * SECOND), []);
     }
 
     #[test]
