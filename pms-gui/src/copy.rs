@@ -216,6 +216,77 @@ pub fn log_contents() -> String {
     LOG_CONTENTS.iter().map(|(file, lines)| format!("{}\n{}", file.t(), lines.iter().map(|l| format!("  •  {}", l.t())).collect::<Vec<_>>().join("\n"))).collect::<Vec<_>>().join("\n\n")
 }
 
+/// The count of what each process asks of Windows (pms::activity), on the General page. Its switch, and what the switch does.
+pub const ACTIVITY: (Id, Id) = (s::ACTIVITY_SWITCH, s::ACTIVITY_SWITCH_HELP);
+/// Its table's columns after the name, in order: each one's heading, and the line that says what it counts and why that
+/// costs, for whoever points at it or asks for more.
+pub const ACTIVITY_COLUMNS: [(Id, Id); 6] = [
+    (s::GENERAL_CPU, s::ACTIVITY_CPU_HELP),
+    (s::ACTIVITY_WAKEUPS, s::ACTIVITY_WAKEUPS_HELP),
+    (s::ACTIVITY_KERNEL, s::ACTIVITY_KERNEL_HELP),
+    (s::ACTIVITY_IO, s::ACTIVITY_IO_HELP),
+    (s::ACTIVITY_GPU_JOBS, s::ACTIVITY_GPU_JOBS_HELP),
+    (s::ACTIVITY_GPU_FRAMES, s::ACTIVITY_GPU_FRAMES_HELP),
+];
+/// Which of those is the GPU jobs, whose figure says what kinds they were to whoever points at it (`activity_kinds`).
+pub const ACTIVITY_GPU_JOBS: usize = 4;
+/// The row under Explorer's for the thread of it that draws the taskbar: its name, and what it is.
+pub const ACTIVITY_THREAD: (Id, Id) = (s::ACTIVITY_TASKBAR_THREAD, s::ACTIVITY_TASKBAR_THREAD_HELP);
+/// Over the table, what its figures are; under it, what a dash is, the whole PC's heading and what to make of its lines, and
+/// the rest for whoever asks.
+pub const ACTIVITY_CAPTION: Id = s::ACTIVITY_CAPTION;
+pub const ACTIVITY_DASH: Id = s::ACTIVITY_DASH;
+pub const ACTIVITY_WHOLE_PC: (Id, Id) = (s::ACTIVITY_WHOLE_PC, s::ACTIVITY_WHOLE_PC_HELP);
+pub const ACTIVITY_ABOUT: Id = s::ACTIVITY_ABOUT;
+
+/// What stands for a figure Windows wouldn't give: a dash, and never a nought.
+pub const NO_SAYING: &str = "\u{2013}";
+
+/// A figure of the activity table as it's shown, with `unit` after it: to one decimal place, which over its ten seconds is
+/// every one that was counted. A dash for what Windows wouldn't say, and nothing at all for what isn't known yet.
+fn figure(rate: pms::activity::Rate, decimals: usize, unit: &str) -> String {
+    match rate {
+        pms::activity::Rate::Soon => String::new(),
+        pms::activity::Rate::Unknown => NO_SAYING.to_string(),
+        pms::activity::Rate::Is(n) => format!("{n:.decimals$}{unit}"),
+    }
+}
+
+/// The same within a sentence, where there's no leaving a place empty: what isn't known yet is a dash too.
+fn told(rate: pms::activity::Rate, decimals: usize) -> String {
+    Some(figure(rate, decimals, "")).filter(|said| !said.is_empty()).unwrap_or_else(|| NO_SAYING.to_string())
+}
+
+/// A process's figures, for `ACTIVITY_COLUMNS`: its share of the processors as the processes' table has it (`cpu`), then what
+/// it's been asking of Windows.
+pub fn activity_row(cpu: Option<f32>, rates: &pms::activity::Rates) -> [String; 6] {
+    let cpu = cpu.map_or_else(String::new, |cpu| format!("{cpu:.2}%"));
+    [cpu, figure(rates.woken, 1, ""), figure(rates.kernel, 2, "%"), figure(rates.asked, 1, ""), figure(rates.jobs, 1, ""), figure(rates.frames, 1, "")]
+}
+
+/// The taskbar thread's: its share of the processors and how often it's woken, which is all there is to know of a thread
+/// from outside. The other places are left empty: they aren't figures that are missing.
+pub fn activity_thread_row(rates: &pms::activity::ThreadRates) -> [String; 6] {
+    [figure(rates.cpu, 2, "%"), figure(rates.woken, 1, ""), String::new(), String::new(), String::new(), String::new()]
+}
+
+/// What kinds a process's GPU jobs were, for whoever points at their figure. None where there are none to speak of.
+pub fn activity_kinds(rates: &pms::activity::Rates) -> Option<String> {
+    let kinds = || s::ACTIVITY_GPU_SPLIT.with(&[("drawing", &told(rates.drawing, 1)), ("waits", &told(rates.waits, 1)), ("frames", &told(rates.frames, 1))]);
+    matches!(rates.jobs, pms::activity::Rate::Is(jobs) if jobs > 0.0).then(kinds)
+}
+
+/// The whole PC's lines: the frames the compositor put on the display, with how often the display shows one where Windows
+/// says; and the interrupts.
+pub fn activity_pc(pc: &pms::activity::PcRates) -> [String; 2] {
+    let frames = told(pc.frames, 1);
+    let display = match pc.refresh {
+        Some(refresh) => s::ACTIVITY_DISPLAY_FRAMES_OF.with(&[("frames", &frames), ("refresh", &format!("{refresh:.0}"))]),
+        None => s::ACTIVITY_DISPLAY_FRAMES.with(&[("frames", &frames)]),
+    };
+    [display, s::ACTIVITY_INTERRUPTS.with(&[("interrupts", &told(pc.interrupts, 0)), ("deferred", &told(pc.deferred, 0)), ("percent", &told(pc.in_them, 1))])]
+}
+
 /// The small print for what floats behind the settings window (dollars.rs).
 pub const LEGAL: &str = include_str!("legal.txt");
 
@@ -475,6 +546,33 @@ mod tests {
         for said in [&none, &one, &three] {
             assert!(!said.contains('{') && !said.ends_with('.'), "{said}");
         }
+    }
+
+    #[test]
+    fn a_figure_windows_would_not_give_is_a_dash() {
+        use pms::activity::{PcRates, Rate, Rates, ThreadRates};
+        let rates = Rates { woken: Rate::Is(1423.74), kernel: Rate::Soon, asked: Rate::Is(0.0), jobs: Rate::Unknown, drawing: Rate::Unknown, waits: Rate::Unknown, frames: Rate::Unknown };
+        // Known, not yet known (nothing), nought (which is a figure), and what Windows wouldn't say: never a nought for that.
+        assert_eq!(activity_row(Some(1.5), &rates), ["1.50%", "1423.7", "", "0.0", NO_SAYING, NO_SAYING]);
+        assert_eq!(activity_row(None, &Rates::SOON), ["", "", "", "", "", ""]);
+        assert_eq!(activity_kinds(&rates), None);
+        let busy = Rates { jobs: Rate::Is(1400.0), drawing: Rate::Is(670.5), waits: Rate::Is(700.0), frames: Rate::Is(30.04), kernel: Rate::Is(0.256), ..rates };
+        assert_eq!(activity_row(Some(1.5), &busy)[2..], ["0.26%", "0.0", "1400.0", "30.0"]);
+        let kinds = activity_kinds(&busy).expect("kinds");
+        assert!(kinds.contains("670.5") && kinds.contains("700.0") && kinds.contains("30.0") && !kinds.contains('{'), "{kinds}");
+        assert_eq!(activity_kinds(&Rates { jobs: Rate::Is(0.0), ..busy }), None, "nothing to split");
+        assert_eq!(activity_thread_row(&ThreadRates { woken: Rate::Is(80.0), cpu: Rate::Unknown }), [NO_SAYING, "80.0", "", "", "", ""]);
+        // In a sentence there's a dash for each figure there isn't, and the display's rate only where Windows says it.
+        let [display, interrupts] = activity_pc(&PcRates { frames: Rate::Is(117.04), refresh: Some(239.76), interrupts: Rate::Is(16_300.4), deferred: Rate::Unknown, in_them: Rate::Soon });
+        assert!(display.contains("117.0") && display.contains("240") && !display.contains('{'), "{display}");
+        assert!(interrupts.contains("16300") && interrupts.matches(NO_SAYING).count() == 2 && !interrupts.contains('{'), "{interrupts}");
+        let [display, _] = activity_pc(&PcRates { frames: Rate::Unknown, refresh: None, interrupts: Rate::Soon, deferred: Rate::Soon, in_them: Rate::Soon });
+        assert!(display.contains(NO_SAYING) && !display.contains('{') && !display.contains("240"), "{display}");
+        // Every column has a heading and a line of its own, which says what it is in a sentence or more.
+        for (heading, help) in ACTIVITY_COLUMNS {
+            assert!(!heading.t().is_empty() && !heading.t().ends_with('.') && help.t().ends_with('.') && help.t().len() > 40, "{}", heading.t());
+        }
+        assert!(ACTIVITY_COLUMNS[ACTIVITY_GPU_JOBS].0 == s::ACTIVITY_GPU_JOBS);
     }
 
     #[test]

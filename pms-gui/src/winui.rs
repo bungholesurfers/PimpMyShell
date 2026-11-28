@@ -138,6 +138,8 @@ pub struct Settings {
     confirm_shaders: bool,
     /// All of what's said about the graphics figures is showing, not only its first line.
     gpu_note_open: bool,
+    /// All of what's said about the count of what each process asks of Windows is showing.
+    activity_note_open: bool,
     /// The box for editing favorites as text has been up long enough to be given its text (`favorites`).
     box_ready: bool,
     /// The row of the processes the pointer's over.
@@ -195,7 +197,7 @@ impl Component for Settings {
 
     fn create(path: &PathBuf, context: &ComponentContext<Self>) -> Self {
         tick_later(context);
-        Settings { m: Model::open(path.clone()), page: FIRST_PAGE.get().copied().unwrap_or(Page::General), meter: 0, pane_open: true, pane_mode: NavigationViewDisplayMode::Expanded, tv_open: true, confirm: None, confirm_all: false, confirm_shaders: false, gpu_note_open: false, box_ready: false, over_row: None, dollars: Layer::default(), panel: ElementRef::new() }
+        Settings { m: Model::open(path.clone()), page: FIRST_PAGE.get().copied().unwrap_or(Page::General), meter: 0, pane_open: true, pane_mode: NavigationViewDisplayMode::Expanded, tv_open: true, confirm: None, confirm_all: false, confirm_shaders: false, gpu_note_open: false, activity_note_open: false, box_ready: false, over_row: None, dollars: Layer::default(), panel: ElementRef::new() }
     }
 
     fn update(&mut self, msg: Msg, context: &ComponentContext<Self>) {
@@ -610,11 +612,17 @@ fn switch_card(glyph: &str, title: &str, help: &str, on: bool, set: Callback<boo
 
 /// A switch as the Settings app has it: its On or Off to the left, so that switches line up on the right.
 fn switch(on: bool, set: Callback<bool>) -> View {
-    let toggle = ToggleSwitch::new()
-        .is_on(on)
-        .min_width(0.0)
-        .on_toggled(set)
-        .slots([SlotView::new(ToggleSwitchSlot::OnContent, TextBlock::new()), SlotView::new(ToggleSwitchSlot::OffContent, TextBlock::new())]);
+    switch_named(None, on, set)
+}
+
+/// The same, with what it switches said to whoever can't see what's beside it (a screen reader), where there's a name for that.
+fn switch_named(name: Option<&str>, on: bool, set: Callback<bool>) -> View {
+    let toggle = ToggleSwitch::new().is_on(on).min_width(0.0).on_toggled(set);
+    let toggle = match name {
+        Some(name) => toggle.automation_name(name),
+        None => toggle,
+    };
+    let toggle = toggle.slots([SlotView::new(ToggleSwitchSlot::OnContent, TextBlock::new()), SlotView::new(ToggleSwitchSlot::OffContent, TextBlock::new())]);
     StackPanel::new()
         .orientation(Orientation::Horizontal)
         .spacing(12.0)
@@ -1024,25 +1032,9 @@ impl Settings {
                 if right { t.horizontal_alignment(HorizontalAlignment::Right).into() } else { t.into() }
             };
             // A figure: each of its digits in a place as wide as any other's, so that figures line up under each other and
-            // don't shift about as they change; its unit after it, in a place of its own. Nothing at all is said quietly.
-            let figure = |text: String, column: i32| -> View {
-                let figures = text.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(text.len());
-                let (figures, unit) = text.split_at(figures);
-                if figures.is_empty() {
-                    return said(text.clone(), column, true);
-                }
-                // Not how busy a processor's been, though: none at all, to the last place shown, isn't none.
-                let nothing = column != 1 && figures.chars().all(|c| c == '0' || c == '.');
-                let place = |c: String, wide: f64| -> View { Border::new().width(wide).content(TextBlock::new().text(c).font_size(TABLE_TEXT).horizontal_alignment(HorizontalAlignment::Center)) };
-                let mut places: Vec<View> = figures.chars().map(|c| place(c.to_string(), if c == '.' { 3.0 } else { 6.5 })).collect();
-                places.push(place(unit.trim().to_string(), if unit.trim() == "%" { 11.0 } else { 22.0 }));
-                StackPanel::new()
-                    .orientation(Orientation::Horizontal)
-                    .horizontal_alignment(HorizontalAlignment::Right)
-                    .vertical_alignment(VerticalAlignment::Center)
-                    .opacity(if nothing { 0.32 } else { 1.0 })
-                    .keyed_children(places.into_iter().enumerate().map(|(i, v)| KeyedView::new(i.to_string(), v)))
-            };
+            // don't shift about as they change; its unit after it, in a place of its own. Nothing at all is said quietly: and
+            // that's how busy a processor's been, too, when it's none to the last place shown.
+            let figure = |text: String, column: i32| -> View { places(&text).unwrap_or_else(|| said(text.clone(), column, true)) };
             let value = |text: String, column: i32| if quiet { said(text, column, true) } else { figure(text, column) };
             // The engines: as many as fit, and all of them for whoever points at them.
             let kinds: View = if quiet || engines.is_empty() {
@@ -1139,6 +1131,18 @@ impl Settings {
                 processes.push(quiet(pms::procs::GPU_MEMORY_IS.t().to_string()).into());
             }
         }
+        // What each process asks of Windows, for whoever wants it counted: a switch that nothing saves, and while it's on a
+        // second table under it, with the same rows. Off, there's no table, and nothing's asked of Windows for one.
+        let (title, help) = copy::ACTIVITY;
+        processes.push(
+            Grid::new().columns([GridLength::STAR, GridLength::Auto]).column_spacing(16.0).margin(Thickness::new(0.0, 12.0, 0.0, 0.0)).children((
+                children(text_panel().grid_column(0), card_lines(title.t(), help.t(), None)),
+                Border::new().grid_column(1).vertical_alignment(VerticalAlignment::Center).content(switch_named(Some(title.t()), m.counting, edit(cx, |s, on: bool| s.m.set_counting(on)))),
+            )),
+        );
+        if m.counting {
+            processes.extend(self.activity(cx));
+        }
         let running_now: View = StackPanel::new().spacing(3.0).keyed_children(processes.into_iter().enumerate().map(|(i, v)| KeyedView::new(i.to_string(), v)));
         let header = card(StackPanel::new().spacing(12.0).children((top, running_now)));
         let speaks = group(s::LANGUAGE.t(), vec![row("language", c.language != b.language, top!(language), language_choice(cx, &c.language))]);
@@ -1193,6 +1197,84 @@ impl Settings {
         );
         let legal = group(s::GENERAL_LEGAL.t(), vec![card(TextBlock::new().text(copy::LEGAL).text_wrapping(TextWrapping::Wrap).font_size(11.0).opacity(0.7))]);
         StackPanel::new().spacing(4.0).children((heading(copy::GENERAL), header, speaks, files, startup, self.software_update(cx), taskbar, window, legal))
+    }
+
+    /// What each process has been asking of Windows (pms::activity), while that's counted: a table with the processes' rows
+    /// and one more under Explorer's for its taskbar thread, each figure so many a second; then, apart, what's the whole PC's
+    /// and nobody's in particular; and what it all is, for whoever asks.
+    fn activity(&self, cx: &Cx) -> Vec<View> {
+        let m = &self.m;
+        let quiet = |text: &str| TextBlock::new().text(text).font_size(11.0).opacity(0.6).text_wrapping(TextWrapping::Wrap);
+        // A row: a name, and a figure for each column. `hints` is what each says to whoever points at it: a heading's, what its
+        // column counts and why that costs; the GPU jobs', what kinds they were. `at` is its place, and none for the headings.
+        let line = |at: Option<usize>, name: View, figures: [String; 6], hints: [String; 6]| -> View {
+            let cell = |content: View, column: i32| -> View {
+                Border::new().grid_column(column).padding(Thickness::xy(6.0, 4.0)).border_brush(Brush::Solid(TABLE_LINE)).border_thickness(Thickness::new(if column == 0 { 0.0 } else { 1.0 }, 0.0, 0.0, 0.0)).content(content)
+            };
+            let mut cells = vec![cell(name, 0)];
+            for (i, (text, hint)) in figures.into_iter().zip(hints).enumerate() {
+                let said = || -> View {
+                    let t = TextBlock::new().text(text.clone()).font_size(TABLE_TEXT).opacity(if at.is_none() { 0.6 } else { 1.0 }).text_wrapping(TextWrapping::Wrap).vertical_alignment(VerticalAlignment::Center);
+                    t.horizontal_alignment(HorizontalAlignment::Right).into()
+                };
+                // A heading's said as it is; a figure has a place for each digit, and none of something is said quietly, as
+                // in the table above.
+                let shown = if at.is_none() { said() } else { places(&text).unwrap_or_else(said) };
+                cells.push(cell(if hint.is_empty() { shown } else { shown.tooltip(hint) }, i as i32 + 1));
+            }
+            let shade = if at.is_some_and(|at| at % 2 == 1) { TABLE_OTHER } else { TABLE_CLEAR };
+            Border::new()
+                .background(Brush::Solid(shade))
+                .border_brush(Brush::Solid(TABLE_LINE))
+                .border_thickness(Thickness::new(0.0, 0.0, 0.0, 1.0))
+                .content(Grid::new().columns(ACTIVITY_COLUMNS).keyed_children(cells.into_iter().enumerate().map(|(i, v)| KeyedView::new(i.to_string(), v))))
+        };
+        let named = |name: String, quiet: bool| TextBlock::new().text(name).font_size(TABLE_TEXT).opacity(if quiet { 0.6 } else { 1.0 }).vertical_alignment(VerticalAlignment::Center).text_wrapping(TextWrapping::Wrap);
+        let none = || [const { String::new() }; 6];
+        let running = |at: usize, p: &model::Running| {
+            let rates = p.activity.unwrap_or(pms::activity::Rates::SOON);
+            let mut hints = none();
+            hints[copy::ACTIVITY_GPU_JOBS] = copy::activity_kinds(&rates).unwrap_or_default();
+            line(Some(at), named(format!("{}{}", "\u{2003}".repeat(p.depth), p.name), false).into(), copy::activity_row(p.cpu, &rates), hints)
+        };
+        let table = |rows: Vec<View>, above: f64| -> View {
+            let rows = StackPanel::new().keyed_children(rows.into_iter().enumerate().map(|(i, v)| KeyedView::new(i.to_string(), v)));
+            Border::new().margin(Thickness::new(0.0, above, 0.0, 0.0)).border_brush(Brush::Solid(TABLE_LINE)).border_thickness(Thickness::new(1.0, 1.0, 1.0, 0.0)).content(rows)
+        };
+        let mut ours = vec![line(None, named(s::GENERAL_NAME.t().to_string(), true).into(), copy::ACTIVITY_COLUMNS.map(|(heading, _)| heading.t().to_string()), copy::ACTIVITY_COLUMNS.map(|(_, help)| help.t().to_string()))];
+        ours.extend(m.procs.iter().enumerate().map(|(at, p)| running(at, p)));
+        let mut parts: Vec<View> = vec![quiet(copy::ACTIVITY_CAPTION.t()).margin(Thickness::new(0.0, 4.0, 0.0, 0.0)).into(), table(ours, 0.0)];
+        if !m.theirs.is_empty() {
+            let mut theirs: Vec<View> = Vec::new();
+            for p in &m.theirs {
+                theirs.push(running(m.procs.len() + theirs.len(), p));
+                // Under Explorer's row, which is the first whenever there's a taskbar to have a thread: the thread that draws it.
+                if let Some(thread) = m.taskbar.as_ref().filter(|_| theirs.len() == 1) {
+                    let (name, about) = copy::ACTIVITY_THREAD;
+                    theirs.push(line(Some(m.procs.len() + 1), named(format!("\u{2003}{}", name.t()), false).tooltip(about.t()), copy::activity_thread_row(thread), none()));
+                }
+            }
+            parts.push(table(theirs, 6.0));
+        }
+        parts.push(quiet(copy::ACTIVITY_DASH.t()).into());
+        // The whole PC's, which are everybody's: apart from the table, and said to be.
+        if let Some(pc) = &m.pc {
+            let (title, about) = copy::ACTIVITY_WHOLE_PC;
+            let said = |text: String| TextBlock::new().text(text).font_size(12.0).text_wrapping(TextWrapping::Wrap);
+            let [display, interrupts] = copy::activity_pc(pc);
+            let lines = StackPanel::new().spacing(3.0).children((TextBlock::new().text(title.t()).font_size(12.0).font_weight(FontWeight::SEMI_BOLD), said(display), said(interrupts), quiet(about.t())));
+            parts.push(Border::new().margin(Thickness::new(0.0, 8.0, 0.0, 0.0)).padding(Thickness::xy(10.0, 8.0)).border_brush(Brush::Solid(TABLE_LINE)).border_thickness(Thickness::uniform(1.0)).content(lines));
+        }
+        // What the figures are and where they're from, and each column's line for whoever can't point at a heading.
+        let more = self.activity_note_open;
+        let ask = Button::new().on_click(act(cx, move |s| s.activity_note_open = !more)).content(TextBlock::new().text(if more { s::GENERAL_SHOW_LESS.t() } else { s::GENERAL_SHOW_MORE.t() }).font_size(11.0));
+        parts.push(Border::new().margin(Thickness::new(0.0, 4.0, 0.0, 0.0)).horizontal_alignment(HorizontalAlignment::Right).content(ask));
+        if more {
+            parts.push(quiet(copy::ACTIVITY_ABOUT.t()).into());
+            parts.extend(copy::ACTIVITY_COLUMNS.iter().skip(1).map(|(heading, help)| quiet(&format!("{}: {}", heading.t(), help.t())).into()));
+            parts.push(quiet(&format!("{}: {}", copy::ACTIVITY_THREAD.0.t(), copy::ACTIVITY_THREAD.1.t())).into());
+        }
+        parts
     }
 
     fn software_update(&self, cx: &Cx) -> View {
@@ -2531,6 +2613,34 @@ const TABLE_COLUMNS: [GridLength; 8] = [
     GridLength::Pixel(80.0),
     GridLength::Pixel(92.0),
 ];
+/// The table of what each process asks of Windows: a name, and a column for each of copy.rs's `ACTIVITY_COLUMNS`.
+const ACTIVITY_COLUMNS: [GridLength; 7] = [GridLength::STAR, GridLength::Pixel(62.0), GridLength::Pixel(76.0), GridLength::Pixel(76.0), GridLength::Pixel(76.0), GridLength::Pixel(76.0), GridLength::Pixel(84.0)];
+
+/// A figure of a table: each of its digits in a place as wide as any other's, so that figures line up under each other and
+/// don't shift about as they change; its unit after it, in a place of its own, where it has one. None of something, to the
+/// last place shown, is said quietly: 0.00% of a processor like 0.0 MB. None for a text that doesn't begin with a figure.
+fn places(text: &str) -> Option<View> {
+    let figures = text.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(text.len());
+    let (figures, unit) = (&text[..figures], text[figures..].trim());
+    if figures.is_empty() {
+        return None;
+    }
+    let nothing = figures.chars().all(|c| c == '0' || c == '.');
+    let place = |c: String, wide: f64| -> View { Border::new().width(wide).content(TextBlock::new().text(c).font_size(TABLE_TEXT).horizontal_alignment(HorizontalAlignment::Center)) };
+    let mut places: Vec<View> = figures.chars().map(|c| place(c.to_string(), if c == '.' { 3.0 } else { 6.5 })).collect();
+    if !unit.is_empty() {
+        places.push(place(unit.to_string(), if unit == "%" { 11.0 } else { 22.0 }));
+    }
+    Some(
+        StackPanel::new()
+            .orientation(Orientation::Horizontal)
+            .horizontal_alignment(HorizontalAlignment::Right)
+            .vertical_alignment(VerticalAlignment::Center)
+            .opacity(if nothing { 0.32 } else { 1.0 })
+            .keyed_children(places.into_iter().enumerate().map(|(i, v)| KeyedView::new(i.to_string(), v))),
+    )
+}
+
 /// The processes' table's column of what's resident on the cards, after the commit's.
 const RESIDENT: i32 = 6;
 /// The size of the processes' table's text.

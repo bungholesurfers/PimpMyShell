@@ -1939,8 +1939,9 @@ impl Screens {
             self.falls.retain(|t| now.duration_since(*t) < Duration::from_secs(120));
             self.falls.push(now);
         }
-        // Looked for only with a TV to play it on: it's a listing of the folder and a read of a file, every second.
-        let wad = (self.falls.len() < 3 && !names.is_empty()).then(crate::wads::chosen).flatten();
+        // Looked for only with a TV to play it on: it's a listing of the folder and a read of a file, once a second at the most
+        // (this runs every turn of the daemon's loop).
+        let wad = (self.falls.len() < 3 && !names.is_empty()).then(crate::wads::chosen_lately).flatten();
         self.shared.has_game.store(wad.is_some(), Ordering::Relaxed);
         let title = wad.as_ref().and_then(|w| w.file_name()).map(|n| crate::wads::title(&n.to_string_lossy())).unwrap_or_default();
         if let Ok(mut known) = self.shared.game_title.lock()

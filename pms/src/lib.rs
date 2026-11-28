@@ -1,6 +1,7 @@
 //! Client side of PimpMyShell: talking to the TAP inside explorer, injecting it, and the pieces the
 //! daemon is built from (config, perf-counter sampler, microphone watcher).
 
+pub mod activity;
 pub mod config;
 mod layers;
 pub mod crash;

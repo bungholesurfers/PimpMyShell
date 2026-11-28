@@ -61,9 +61,13 @@ pub struct Notice {
     pub brief: bool,
 }
 
+/// What the news of favorites going live is known by.
+pub const FAVORITE_LIVE: &str = "favorite live";
+
 /// Favorites that have just gone live, best first. There's nothing to do about it, so a click goes to the first one's channel.
 /// `face`: the first one's own picture, if there's one to show.
 pub fn favorite_live(handles: &[String], face: Option<std::path::PathBuf>) -> Notice {
+    debug_assert!(!handles.is_empty());
     let title = match handles {
         [one] => t::LIVE_ONE.with(&[("one", one)]),
         [one, two] => t::LIVE_TWO.with(&[("one", one), ("two", two)]),
@@ -71,7 +75,7 @@ pub fn favorite_live(handles: &[String], face: Option<std::path::PathBuf>) -> No
         [] => String::new(),
     };
     Notice {
-        key: "favorite live",
+        key: FAVORITE_LIVE,
         title,
         body: t::LIVE_BODY.t().into(),
         heading: String::new(),
@@ -763,7 +767,8 @@ struct Raised {
 }
 
 impl Notices {
-    /// Raise `n`: on screen at once, unless the same notice is already up (then it keeps its turn).
+    /// Raise `n`: on screen at once, unless the same notice is already up (then it keeps its turn). News (`brief`: a favorite's
+    /// gone live, the tank's been flushed) is never the same notice twice: it's told every time it's raised.
     pub fn raise(&mut self, n: Notice) {
         self.raise_in(n, Duration::ZERO);
     }
@@ -773,7 +778,9 @@ impl Notices {
     pub fn raise_in(&mut self, n: Notice, delay: Duration) {
         let due = Some(Instant::now() + delay);
         if let Some(r) = self.list.iter_mut().find(|r| r.notice.key == n.key) {
-            if r.notice.detail != n.detail {
+            // News has no explanation to tell one from the next by, so the second favorite to go live in a run of the daemon was
+            // taken for the first one again, and never told.
+            if n.brief || r.notice.detail != n.detail {
                 r.notice = n;
                 r.due = due;
             }
@@ -787,6 +794,12 @@ impl Notices {
     /// It's over (the config loaded, access was given).
     pub fn clear(&mut self, key: &str) {
         self.list.retain(|r| r.notice.key != key);
+    }
+
+    /// Whether the notice about `key` is still to come on screen: raised, and not shown yet (Windows is holding notifications
+    /// back, or the loop hasn't got to it).
+    pub fn is_waiting(&self, key: &str) -> bool {
+        self.list.iter().any(|r| r.notice.key == key && r.due.is_some())
     }
 
     pub fn is_raised(&self, key: &str) -> bool {
@@ -1015,6 +1028,33 @@ mod tests {
         n.clear("config");
         assert!(!n.is_raised("config"));
         assert!(n.by_card(due[0].0).is_some());
+    }
+
+    #[test]
+    fn news_is_told_every_time_and_what_waits_is_known_to() {
+        let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let mut n = Notices::default();
+        let now = Instant::now();
+        n.raise(favorite_live(&names(&["crab"]), None));
+        assert!(n.is_waiting(FAVORITE_LIVE), "raised, and not on screen yet");
+        let first = n.due(now + Duration::from_secs(1));
+        assert_eq!(first.len(), 1);
+        assert!(!n.is_waiting(FAVORITE_LIVE) && n.is_raised(FAVORITE_LIVE), "shown: it doesn't come again by itself");
+        assert!(n.due(now + Duration::from_secs(3600)).is_empty());
+        // Another favorite, later in the same run: told too (it was taken for the first one's news again, and dropped), on the
+        // same card's id, so it takes the place of the old one if that's still up.
+        n.raise(favorite_live(&names(&["lobster"]), None));
+        let second = n.due(now + Duration::from_secs(3601));
+        assert_eq!(second.len(), 1);
+        assert!(second[0].1.title.contains("lobster") && second[0].0 == first[0].0, "{}", second[0].1.title);
+        // And the same one again, off and back on: news again.
+        n.raise(favorite_live(&names(&["lobster"]), None));
+        assert_eq!(n.due(now + Duration::from_secs(7200)).len(), 1);
+        // What isn't news keeps its turn, as ever.
+        n.raise(notification_access());
+        assert_eq!(n.due(now + Duration::from_secs(7200)).len(), 1);
+        n.raise(notification_access());
+        assert!(n.due(now + Duration::from_secs(7201)).is_empty());
     }
 
 }

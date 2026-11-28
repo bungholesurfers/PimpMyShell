@@ -282,6 +282,9 @@ impl eframe::App for Gui {
         let ctx = &ui.ctx().clone();
         self.speak();
         if self.polled.elapsed() > Duration::from_secs(2) {
+            // This window has no table of the processes but the one of what they ask of Windows: so they're looked at only
+            // while that's being counted, and its page is the one showing.
+            self.m.watching_procs = self.page == Page::General && self.m.counting;
             self.poll_daemon();
             if let Some(page) = model::page_asked().as_deref().and_then(page_tagged) {
                 self.page = page;
@@ -782,6 +785,8 @@ impl Gui {
             ui.end_row();
         });
 
+        self.activity(ui);
+
         let c = &mut self.config;
         section(ui, s::GENERAL_TASKBAR.t(), |ui| {
             row(ui, "theme", &mut c.theme, "auto".into(), |ui, v| choice(ui, "theme", v, copy::THEMES));
@@ -807,6 +812,90 @@ impl Gui {
         self.software_update(ui);
         reset_line(ui, &mut ask, Section::Updates);
         self.confirm = ask.or(self.confirm);
+    }
+
+    /// What each process asks of Windows (pms::activity): a switch that nothing saves, and while it's on, a table of
+    /// PimpMyShell's processes, Explorer with its taskbar thread and the Desktop Window Manager, each figure so many a second;
+    /// then, apart, what's the whole PC's. Pointing at a heading says what it counts and why that costs.
+    fn activity(&mut self, ui: &mut egui::Ui) {
+        let (title, help) = copy::ACTIVITY;
+        let mut on = self.counting;
+        if ui.checkbox(&mut on, RichText::new(title.t()).size(14.0)).on_hover_text(help.t()).changed() {
+            self.set_counting(on);
+        }
+        if !self.counting {
+            ui.add_space(6.0);
+            return;
+        }
+        ui.label(RichText::new(copy::ACTIVITY_CAPTION.t()).small().color(DIM));
+        // A figure, at the right of its column, with what it says to whoever points at it. Each column is as wide as its
+        // heading wants: a grid's last column has no width of its own for anything to be at the right of.
+        const WIDE: [f32; 6] = [52.0, 72.0, 92.0, 88.0, 72.0, 124.0];
+        let figure = |ui: &mut egui::Ui, column: usize, text: RichText, hint: &str| {
+            ui.allocate_ui_with_layout(egui::vec2(WIDE[column], ui.spacing().interact_size.y), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let said = ui.label(text);
+                if !hint.is_empty() {
+                    said.on_hover_text(hint);
+                }
+            });
+        };
+        // None of something, to the last place shown, is said quietly, as the other window's tables say it.
+        let faded = |text: String| {
+            let nothing = text.starts_with(|c: char| c.is_ascii_digit()) && text.chars().all(|c| matches!(c, '0' | '.' | '%'));
+            let said = RichText::new(text).monospace();
+            if nothing { said.color(Color32::from_gray(95)) } else { said }
+        };
+        egui::Grid::new("activity").num_columns(7).striped(true).spacing([16.0, 5.0]).show(ui, |ui| {
+            ui.label(RichText::new(s::GENERAL_NAME.t()).color(DIM));
+            for (i, (heading, help)) in copy::ACTIVITY_COLUMNS.into_iter().enumerate() {
+                figure(ui, i, RichText::new(heading.t()).color(DIM), help.t());
+            }
+            ui.end_row();
+            let (procs, theirs) = (&self.m.procs, &self.m.theirs);
+            for (at, p) in procs.iter().chain(theirs).enumerate() {
+                let rates = p.activity.unwrap_or(pms::activity::Rates::SOON);
+                let kinds = copy::activity_kinds(&rates).unwrap_or_default();
+                ui.label(format!("{}{}", "    ".repeat(p.depth), p.name));
+                for (i, text) in copy::activity_row(p.cpu, &rates).into_iter().enumerate() {
+                    figure(ui, i, faded(text), if i == copy::ACTIVITY_GPU_JOBS { &kinds } else { "" });
+                }
+                ui.end_row();
+                // Under Explorer's row, which is the first of what isn't ours whenever there's a taskbar: the thread that draws it.
+                if let Some(thread) = self.m.taskbar.as_ref().filter(|_| at == procs.len()) {
+                    let (name, about) = copy::ACTIVITY_THREAD;
+                    ui.label(format!("    {}", name.t())).on_hover_text(about.t());
+                    for (i, text) in copy::activity_thread_row(thread).into_iter().enumerate() {
+                        figure(ui, i, faded(text), "");
+                    }
+                    ui.end_row();
+                }
+            }
+        });
+        // What's said under it, in lines about as wide as the table: left to themselves they'd run off the window's edge.
+        ui.vertical(|ui| {
+            ui.set_width(700.0);
+            let said = |ui: &mut egui::Ui, text: RichText| {
+                ui.add(egui::Label::new(text).wrap());
+            };
+            said(ui, RichText::new(copy::ACTIVITY_DASH.t()).small().color(DIM));
+            // The whole PC's, which are everybody's: apart from the table, and said to be.
+            if let Some(pc) = &self.m.pc {
+                let (title, about) = copy::ACTIVITY_WHOLE_PC;
+                ui.add_space(8.0);
+                ui.label(RichText::new(title.t()).strong().color(Color32::WHITE));
+                for line in copy::activity_pc(pc) {
+                    said(ui, RichText::new(line));
+                }
+                said(ui, RichText::new(about.t()).small().color(DIM));
+            }
+            egui::CollapsingHeader::new(RichText::new(s::GENERAL_SHOW_MORE.t()).small()).id_salt("activity-more").show(ui, |ui| {
+                said(ui, RichText::new(copy::ACTIVITY_ABOUT.t()).color(DIM));
+                for (heading, help) in copy::ACTIVITY_COLUMNS.iter().skip(1).chain(&[copy::ACTIVITY_THREAD]) {
+                    said(ui, RichText::new(format!("{}: {}", heading.t(), help.t())).color(DIM));
+                }
+            });
+        });
+        ui.add_space(8.0);
     }
 
     fn software_update(&mut self, ui: &mut egui::Ui) {

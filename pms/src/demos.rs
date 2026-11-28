@@ -407,7 +407,8 @@ pub fn keep_up(config: &crate::config::Config, console_on: bool) {
     if !on || BUSY.load(Ordering::Acquire) || (how.when != "always" && !console_on) {
         return;
     }
-    let Some(iwad) = crate::wads::chosen() else { return };
+    // As it was found within the last second: this runs every turn of the daemon's loop.
+    let Some(iwad) = crate::wads::chosen_lately() else { return };
     let Ok(mut next) = NEXT.lock() else { return };
     // Switched on by hand, in this run: that's one person, now, and not everybody at once.
     let by_hand = was != u64::MAX && was >> 32 == 0;

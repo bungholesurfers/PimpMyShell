@@ -12,16 +12,18 @@
 //! machine of a dozen processors, one tick is a twentieth of a percent, and a process that works in bursts shorter than a
 //! tick can do a good deal and be charged nothing. Cycles don't miss it.
 //!
+//! All of that is in the list the system keeps of every process and thread, which one call gives (`Look`): who started
+//! whom, each one's cycles, times and memory, and what it's asked of files and devices, and for each thread how often it's
+//! been woken. A process is opened only to see where its program is (`belongs`). The same list is what the settings' count of
+//! what each process asks of Windows starts from (activity.rs).
+//!
 //! And how much of the graphics card each is using, and how much of its memory (`Gpus`): from the counters Windows keeps
 //! for every process and every card, which are what Task Manager's GPU columns show. The card Windows makes up out of the
 //! processor, for when there's none (the Microsoft Basic Render Driver, WARP), isn't counted: work on that is processor
 //! work, and is in the processor's column already.
 
-use windows::Win32::Foundation::{CloseHandle, FILETIME};
-use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
-use windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX2};
-use windows::Win32::System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
-use windows::Win32::System::WindowsProgramming::QueryProcessCycleTime;
+use windows::Win32::Foundation::CloseHandle;
+use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
 
 /// The programs that are PimpMyShell's, whoever started them.
 const OURS: [&str; 7] = ["pmsd.exe", "pms-gui.exe", "pms.exe", crate::parts::PIMPBOX, crate::parts::POOM, "pms-twatch.exe", crate::fetch::FETCH];
@@ -38,6 +40,32 @@ pub struct Proc {
     pub busy: u64,
     /// Its private working set, in bytes.
     pub private: u64,
+    /// When it started, as Windows counts time: what tells it from another process that's been given its number since.
+    pub started: u64,
+    /// How long Windows has worked on its behalf, in the kernel, in 100-nanosecond steps. By the clock's ticks: see above.
+    pub kernel: u64,
+    /// How many times it's asked something of a file, a pipe or a device: its reads, its writes and everything else,
+    /// which Windows counts apart and are added up here. (What it asks of the graphics card isn't among them: activity.rs.)
+    pub asked: u64,
+}
+
+/// A thread of a process, as the system's list has it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Thread {
+    pub tid: u32,
+    /// When it started: a thread's number, too, is given out again.
+    pub started: u64,
+    /// How many times it's been given a processor, having been without one: its context switches, which Windows counts
+    /// exactly, in 32 bits that go around.
+    pub switches: u32,
+}
+
+/// The thread of Explorer's that draws the taskbar, as of a look (`Look::taskbar`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TaskbarThread {
+    pub thread: Thread,
+    /// The cycles it's had of a processor: None if Windows won't say.
+    pub cycles: Option<u64>,
 }
 
 /// How many processors there are: what a process's share of them is out of.
@@ -45,26 +73,252 @@ pub fn processors() -> u32 {
     std::thread::available_parallelism().map_or(1, |n| n.get() as u32)
 }
 
-/// Every process there is: which, started by which, running what.
-fn all() -> Vec<(u32, u32, String)> {
-    let mut found = Vec::new();
-    unsafe {
-        let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return found };
-        let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
-        let mut more = Process32FirstW(snapshot, &mut entry).is_ok();
-        while more {
-            let name = &entry.szExeFile[..entry.szExeFile.iter().position(|c| *c == 0).unwrap_or(entry.szExeFile.len())];
-            found.push((entry.th32ProcessID, entry.th32ParentProcessID, String::from_utf16_lossy(name)));
-            more = Process32NextW(snapshot, &mut entry).is_ok();
-        }
-        let _ = CloseHandle(snapshot);
+/// SYSTEM_PROCESS_INFORMATION, all of it (winternl.h's leaves most out): an entry of the list the system keeps of every
+/// process, which is what Task Manager reads. The 64-bit layout, which is the only Windows this runs on. Its threads come
+/// right after it, `threads` of them.
+#[repr(C)]
+struct RawProcess {
+    next: u32,
+    threads: u32,
+    working_set_private: i64,
+    hard_faults: u32,
+    threads_high: u32,
+    cycles: u64,
+    create: i64,
+    user: i64,
+    kernel: i64,
+    image_length: u16,
+    image_maximum: u16,
+    image: usize,
+    base_priority: i32,
+    pid: usize,
+    parent: usize,
+    handles: u32,
+    session: u32,
+    key: usize,
+    peak_virtual: usize,
+    virtual_size: usize,
+    page_faults: u32,
+    peak_working_set: usize,
+    working_set: usize,
+    pools: [usize; 4],
+    pagefile: usize,
+    peak_pagefile: usize,
+    private: usize,
+    /// How many reads, writes and other operations, and then how many bytes of each.
+    io: [i64; 6],
+}
+const _: () = assert!(size_of::<RawProcess>() == 256 && std::mem::offset_of!(RawProcess, pid) == 80 && std::mem::offset_of!(RawProcess, io) == 208);
+
+/// SYSTEM_THREAD_INFORMATION: a thread of the process before it in the list.
+#[repr(C)]
+struct RawThread {
+    kernel: i64,
+    user: i64,
+    create: i64,
+    wait_time: u32,
+    start: usize,
+    pid: usize,
+    tid: usize,
+    priority: i32,
+    base_priority: i32,
+    context_switches: u32,
+    state: u32,
+    wait_reason: u32,
+}
+const _: () = assert!(size_of::<RawThread>() == 80 && std::mem::offset_of!(RawThread, tid) == 48 && std::mem::offset_of!(RawThread, context_switches) == 64);
+
+/// A process, as the system's list has it.
+#[derive(Clone, Debug, PartialEq)]
+struct Listed {
+    /// Where its entry is in the list, for its threads.
+    at: usize,
+    pid: u32,
+    parent: u32,
+    session: u32,
+    name: String,
+    started: u64,
+    cycles: u64,
+    /// In user mode and in the kernel, in 100-nanosecond steps.
+    times: (u64, u64),
+    private: u64,
+    asked: u64,
+}
+
+/// A look at every process there is: the list the system keeps, with every thread of each, which Windows hands over in one
+/// call (a millisecond or so, for a couple of hundred processes) and without opening any of them. So it says as much of a
+/// process this user isn't let open (the Desktop Window Manager) as of his own.
+pub struct Look {
+    /// The list as Windows wrote it: in 64-bit words, for the alignment its entries want.
+    room: Vec<u64>,
+    /// How many bytes of that Windows filled.
+    filled: usize,
+    all: Vec<Listed>,
+}
+
+impl Default for Look {
+    fn default() -> Look {
+        Look::new()
     }
-    found
+}
+
+impl Look {
+    /// The processes there are now. None at all if Windows won't say, which it always has.
+    pub fn new() -> Look {
+        #[link(name = "ntdll")]
+        unsafe extern "system" {
+            fn NtQuerySystemInformation(class: i32, to: *mut core::ffi::c_void, room: u32, needed: *mut u32) -> i32;
+        }
+        const PROCESSES: i32 = 5;
+        let mut room = vec![0u64; 1 << 16];
+        for _ in 0..6 {
+            let mut needed = 0u32;
+            let status = unsafe { NtQuerySystemInformation(PROCESSES, room.as_mut_ptr().cast(), (room.len() * 8) as u32, &mut needed) };
+            if status == 0 {
+                // What it says it filled, where it says: and never more than there's room for.
+                let filled = if needed == 0 { room.len() * 8 } else { (needed as usize).min(room.len() * 8) };
+                let all = listed(bytes_of(&room, filled), room.as_ptr() as usize);
+                return Look { room, filled, all };
+            }
+            // Not enough room: as much as it says, and some over, as the list grows while it's asked for.
+            room = vec![0u64; (needed as usize).max(room.len() * 8).div_ceil(8) + 8192];
+        }
+        Look { room: Vec::new(), filled: 0, all: Vec::new() }
+    }
+
+    fn one(&self, pid: u32) -> Option<&Listed> {
+        self.all.iter().find(|p| p.pid == pid)
+    }
+
+    fn proc(&self, p: &Listed, name: String, depth: usize) -> Proc {
+        // Its cycles, which are exact, where there's a rate to turn them into time by; its times, which are by the tick,
+        // where there isn't.
+        let busy = time_of(p.cycles).unwrap_or(p.times.0 + p.times.1);
+        Proc { pid: p.pid, name, depth, busy, private: p.private, started: p.started, kernel: p.times.1, asked: p.asked }
+    }
+
+    /// The threads a process had, at this look. None for a process that isn't there.
+    pub fn threads(&self, pid: u32) -> Vec<Thread> {
+        self.one(pid).map_or_else(Vec::new, |p| threads(bytes_of(&self.room, self.filled), p.at))
+    }
+
+    /// PimpMyShell's processes: each of its own programs, with what it started under it that's PimpMyShell's too
+    /// (`belongs`), in that order.
+    pub fn ours(&self) -> Vec<Proc> {
+        let folders = folders();
+        let is_ours = |name: &str| OURS.iter().any(|o| o.eq_ignore_ascii_case(name));
+        let mut found: Vec<Proc> = Vec::new();
+        // From each of ours that none of ours started, down through whatever it started.
+        let mut todo: Vec<(u32, usize)> = self.all.iter().filter(|p| is_ours(&p.name) && !self.all.iter().any(|other| other.pid == p.parent && is_ours(&other.name))).map(|p| (p.pid, 0)).rev().collect();
+        while let Some((pid, depth)) = todo.pop() {
+            if found.iter().any(|p| p.pid == pid) || found.len() >= 64 {
+                continue;
+            }
+            let Some(p) = self.one(pid) else { continue };
+            found.push(self.proc(p, p.name.clone(), depth));
+            let mine = |child: &Listed| program(child.pid).is_some_and(|program| belongs(&program, child.started, p.started, &folders));
+            todo.extend(self.all.iter().filter(|child| child.parent == pid && child.pid != pid && mine(child)).map(|child| (child.pid, depth + 1)).rev());
+        }
+        found
+    }
+
+    /// The Explorer process the taskbar's in, which is the one PimpMyShell's part in the taskbar lives inside: not one of
+    /// PimpMyShell's own, and all of it is counted, Explorer's own work and memory with ours, as there's no telling them
+    /// apart from outside. None if there's no taskbar.
+    pub fn shell(&self) -> Option<Proc> {
+        let (pid, _) = taskbar()?;
+        Some(self.proc(self.one(pid)?, crate::lang::procs::EXPLORER.t().into(), 0))
+    }
+
+    /// The thread of that Explorer's that draws the taskbar, the one its window belongs to: the nearest thing to our own
+    /// share of Explorer that can be told from outside, though Explorer's own work on the taskbar is on it with ours. Its
+    /// cycles are asked of the thread itself, which Windows lets this user's programs do. None if there's no taskbar.
+    pub fn taskbar(&self) -> Option<TaskbarThread> {
+        use windows::Win32::System::Threading::{OpenThread, THREAD_QUERY_LIMITED_INFORMATION};
+        use windows::Win32::System::WindowsProgramming::QueryThreadCycleTime;
+        let (pid, tid) = taskbar()?;
+        let thread = self.threads(pid).into_iter().find(|t| t.tid == tid)?;
+        let cycles = unsafe {
+            OpenThread(THREAD_QUERY_LIMITED_INFORMATION, false, tid).ok().and_then(|opened| {
+                let mut cycles = 0u64;
+                let asked = QueryThreadCycleTime(opened, &mut cycles).is_ok();
+                let _ = CloseHandle(opened);
+                asked.then_some(cycles)
+            })
+        };
+        Some(TaskbarThread { thread, cycles })
+    }
+
+    /// The Desktop Window Manager of this session, `dwm.exe`: not PimpMyShell's, but where a good part of what it puts on
+    /// the taskbar is actually drawn (see `DWM_IS`). None if it can't be found.
+    pub fn dwm(&self) -> Option<Proc> {
+        let ours = self.one(std::process::id()).map(|p| p.session);
+        let is = |p: &&Listed| p.name.eq_ignore_ascii_case("dwm.exe");
+        let p = self.all.iter().filter(is).find(|p| Some(p.session) == ours).or_else(|| self.all.iter().find(is))?;
+        Some(self.proc(p, "dwm.exe".into(), 0))
+    }
+}
+
+/// The first `filled` bytes of the list.
+fn bytes_of(room: &[u64], filled: usize) -> &[u8] {
+    unsafe { std::slice::from_raw_parts(room.as_ptr().cast::<u8>(), filled.min(room.len() * 8)) }
+}
+
+/// An entry of the list at `at`, if all of it is inside what Windows filled.
+fn raw<T>(bytes: &[u8], at: usize) -> Option<T> {
+    (at.checked_add(size_of::<T>())? <= bytes.len()).then(|| unsafe { bytes.as_ptr().add(at).cast::<T>().read_unaligned() })
+}
+
+/// Every process in the list. `base` is where the list is in memory: each name in it is given as an address, which is
+/// inside the list itself.
+fn listed(bytes: &[u8], base: usize) -> Vec<Listed> {
+    let mut all = Vec::new();
+    let mut at = 0usize;
+    while let Some(p) = raw::<RawProcess>(bytes, at) {
+        let name = p.image.checked_sub(base).and_then(|from| bytes.get(from..from.checked_add(p.image_length as usize)?));
+        let name = name.map(|name| String::from_utf16_lossy(&name.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect::<Vec<u16>>())).unwrap_or_default();
+        all.push(Listed {
+            at,
+            pid: p.pid as u32,
+            parent: p.parent as u32,
+            session: p.session,
+            name,
+            started: p.create.max(0) as u64,
+            cycles: p.cycles,
+            times: (p.user.max(0) as u64, p.kernel.max(0) as u64),
+            private: p.working_set_private.max(0) as u64,
+            asked: p.io[..3].iter().map(|n| (*n).max(0) as u64).sum(),
+        });
+        // Each says how far the next is: nothing, for the last. More than Windows could have is a list gone wrong.
+        if p.next == 0 || all.len() >= 1 << 16 {
+            break;
+        }
+        at += p.next as usize;
+    }
+    all
+}
+
+/// The threads of the process whose entry is at `at`.
+fn threads(bytes: &[u8], at: usize) -> Vec<Thread> {
+    let Some(p) = raw::<RawProcess>(bytes, at) else { return Vec::new() };
+    let thread = |i: usize| raw::<RawThread>(bytes, at + size_of::<RawProcess>() + i * size_of::<RawThread>());
+    (0..p.threads as usize).map_while(thread).map(|t| Thread { tid: t.tid as u32, started: t.create.max(0) as u64, switches: t.context_switches }).collect()
+}
+
+/// The Explorer the taskbar's in, and the thread of it the taskbar's window belongs to.
+fn taskbar() -> Option<(u32, u32)> {
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetWindowThreadProcessId};
+    let mut pid = 0;
+    let tid = unsafe {
+        let taskbar = FindWindowW(windows_core::w!("Shell_TrayWnd"), windows_core::PCWSTR::null()).ok()?;
+        GetWindowThreadProcessId(taskbar, Some(&mut pid))
+    };
+    (pid != 0 && tid != 0).then_some((pid, tid))
 }
 
 /// How many cycles a processor does in a second, as Windows has it (the rate its cycle counter runs at, whatever speed the
 /// processor's really going at just then): for turning cycles into time. None if it doesn't say.
-fn cycles_a_second() -> Option<f64> {
+pub(crate) fn cycles_a_second() -> Option<f64> {
     use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW};
     static RATE: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
     *RATE.get_or_init(|| {
@@ -79,37 +333,15 @@ fn time_of(cycles: u64) -> Option<u64> {
     cycles_a_second().filter(|_| cycles > 0).map(|rate| (cycles as f64 / rate * 1e7) as u64)
 }
 
-/// How long a process has had a processor, and how much memory is its alone. None if it can't be asked (it's gone).
-fn measured(pid: u32) -> Option<(u64, u64)> {
-    unsafe {
-        // One that's another user's can't be opened to be asked: the system's own list of processes says the same of it.
-        let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return listed(pid) };
-        let (mut made, mut left, mut kernel, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
-        let timed = GetProcessTimes(process, &mut made, &mut left, &mut kernel, &mut user).is_ok();
-        let since = |t: FILETIME| u64::from(t.dwHighDateTime) << 32 | u64::from(t.dwLowDateTime);
-        // Its cycles, which are exact, where they can be had; its times, which are by the tick, where they can't.
-        let mut cycles = 0u64;
-        let exact = QueryProcessCycleTime(process, &mut cycles).ok().and_then(|()| time_of(cycles));
-        // The newer counters have the private working set. Where Windows hasn't those, what it's committed is the nearest.
-        let mut memory = PROCESS_MEMORY_COUNTERS_EX2::default();
-        let asked = K32GetProcessMemoryInfo(process, (&raw mut memory).cast::<PROCESS_MEMORY_COUNTERS>(), size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32).as_bool();
-        let _ = CloseHandle(process);
-        let private = if asked && memory.PrivateWorkingSetSize > 0 { memory.PrivateWorkingSetSize } else { memory.PrivateUsage };
-        timed.then(|| (exact.unwrap_or(since(kernel) + since(user)), private as u64))
-    }
-}
-
-/// Where the program a process runs is, and when the process was started (as Windows counts time). None if it can't be asked.
-fn where_and_when(pid: u32) -> Option<(std::path::PathBuf, u64)> {
+/// Where the program a process runs is. None if it can't be asked.
+fn program(pid: u32) -> Option<std::path::PathBuf> {
     use windows::Win32::System::Threading::{PROCESS_NAME_WIN32, QueryFullProcessImageNameW};
     unsafe {
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
         let (mut name, mut size) = ([0u16; 1024], 1024u32);
         let named = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, windows_core::PWSTR(name.as_mut_ptr()), &mut size).is_ok();
-        let (mut made, mut left, mut kernel, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
-        let timed = GetProcessTimes(process, &mut made, &mut left, &mut kernel, &mut user).is_ok();
         let _ = CloseHandle(process);
-        (named && timed).then(|| (String::from_utf16_lossy(&name[..size as usize]).into(), u64::from(made.dwHighDateTime) << 32 | u64::from(made.dwLowDateTime)))
+        named.then(|| String::from_utf16_lossy(&name[..size as usize]).into())
     }
 }
 
@@ -131,103 +363,9 @@ fn folders() -> Vec<std::path::PathBuf> {
     own.into_iter().chain([pms_tap::data_dir()]).collect()
 }
 
-/// PimpMyShell's processes: each of its own programs, with what it started under it that's PimpMyShell's too (`belongs`), in
-/// that order.
+/// PimpMyShell's processes, as of a look of its own at what's running (`Look::ours`).
 pub fn ours() -> Vec<Proc> {
-    let everything = all();
-    let folders = folders();
-    let is_ours = |name: &str| OURS.iter().any(|o| o.eq_ignore_ascii_case(name));
-    let mut found: Vec<Proc> = Vec::new();
-    // From each of ours that none of ours started, down through whatever it started.
-    let mut todo: Vec<(u32, usize)> = everything
-        .iter()
-        .filter(|(_, parent, name)| is_ours(name) && !everything.iter().any(|(pid, _, other)| pid == parent && is_ours(other)))
-        .map(|(pid, ..)| (*pid, 0))
-        .rev()
-        .collect();
-    while let Some((pid, depth)) = todo.pop() {
-        if found.iter().any(|p| p.pid == pid) || found.len() >= 64 {
-            continue;
-        }
-        let Some((_, _, name)) = everything.iter().find(|(p, ..)| *p == pid) else { continue };
-        let Some((busy, private)) = measured(pid) else { continue };
-        found.push(Proc { pid, name: name.clone(), depth, busy, private });
-        let parent_started = where_and_when(pid).map_or(0, |(_, started)| started);
-        let mine = |child: &u32| where_and_when(*child).is_some_and(|(program, started)| belongs(&program, started, parent_started, &folders));
-        todo.extend(everything.iter().filter(|(child, parent, _)| *parent == pid && *child != pid && mine(child)).map(|(child, ..)| (*child, depth + 1)).rev());
-    }
-    found
-}
-
-/// The Explorer process the taskbar's in, which is the one PimpMyShell's part in the taskbar lives inside: not one of
-/// PimpMyShell's own, and all of it is counted, Explorer's own work and memory with ours, as there's no telling them apart
-/// from outside. None if there's no taskbar.
-pub fn shell() -> Option<Proc> {
-    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetWindowThreadProcessId};
-    let mut pid = 0;
-    unsafe {
-        let taskbar = FindWindowW(windows_core::w!("Shell_TrayWnd"), windows_core::PCWSTR::null()).ok()?;
-        GetWindowThreadProcessId(taskbar, Some(&mut pid));
-    }
-    let (busy, private) = measured(pid)?;
-    Some(Proc { pid, name: crate::lang::procs::EXPLORER.t().into(), depth: 0, busy, private })
-}
-
-/// How long a process has had a processor, and how much memory is its alone, from the list the system keeps of every
-/// process (what Task Manager reads): for one this user isn't let open. Its layout is the 64-bit one, which is the only
-/// Windows this runs on.
-fn listed(pid: u32) -> Option<(u64, u64)> {
-    #[link(name = "ntdll")]
-    unsafe extern "system" {
-        fn NtQuerySystemInformation(class: i32, to: *mut core::ffi::c_void, room: u32, needed: *mut u32) -> i32;
-    }
-    const PROCESSES: i32 = 5;
-    let mut room = vec![0u64; 1 << 17];
-    for _ in 0..4 {
-        let mut needed = 0u32;
-        let status = unsafe { NtQuerySystemInformation(PROCESSES, room.as_mut_ptr().cast(), (room.len() * 8) as u32, &mut needed) };
-        if status == 0 {
-            break;
-        }
-        // Not enough room: as much as it says, and some over, as the list grows while it's asked for.
-        room = vec![0u64; (needed as usize).div_ceil(8) + 4096];
-    }
-    let bytes = unsafe { std::slice::from_raw_parts(room.as_ptr().cast::<u8>(), room.len() * 8) };
-    let number = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap_or_default());
-    let mut at = 0;
-    loop {
-        // Each entry: how far to the next, at its start; its private working set at 8; its cycles at 24; its times in user
-        // and kernel at 40 and 48; and which process it is at 80.
-        if at + 88 > bytes.len() {
-            return None;
-        }
-        if number(at + 80) == u64::from(pid) {
-            return Some((time_of(number(at + 24)).unwrap_or(number(at + 40) + number(at + 48)), number(at + 8)));
-        }
-        let next = (number(at) & 0xFFFF_FFFF) as usize;
-        if next == 0 {
-            return None;
-        }
-        at += next;
-    }
-}
-
-/// The Desktop Window Manager of this session, `dwm.exe`: not PimpMyShell's, but where a good part of what it puts on the
-/// taskbar is actually drawn (see `DWM_IS`). None if it can't be found.
-pub fn dwm() -> Option<Proc> {
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn ProcessIdToSessionId(process: u32, session: *mut u32) -> i32;
-    }
-    let session = |pid: u32| {
-        let mut session = u32::MAX;
-        (unsafe { ProcessIdToSessionId(pid, &mut session) } != 0).then_some(session)
-    };
-    let ours = session(std::process::id());
-    let everything = all();
-    let (pid, ..) = everything.iter().find(|(pid, _, name)| name.eq_ignore_ascii_case("dwm.exe") && session(*pid) == ours).or_else(|| everything.iter().find(|(_, _, name)| name.eq_ignore_ascii_case("dwm.exe")))?;
-    let (busy, private) = measured(*pid)?;
-    Some(Proc { pid: *pid, name: "dwm.exe".into(), depth: 0, busy, private })
+    Look::new().ours()
 }
 
 /// What the Desktop Window Manager has to do with PimpMyShell, for whoever's reading its row.
@@ -253,22 +391,28 @@ pub struct Gpus {
 // It's handles to a query of its own, used by one thread at a time.
 unsafe impl Send for Gpus {}
 
+/// The graphics cards there are: each by the number Windows knows it by (its LUID, low half and high), and whether it's
+/// one Windows makes up out of the processor.
+pub(crate) fn cards() -> Vec<((u32, i32), bool)> {
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIFactory1};
+    let mut cards = Vec::new();
+    if let Ok(factory) = unsafe { CreateDXGIFactory1::<IDXGIFactory1>() } {
+        for i in 0.. {
+            let Ok(adapter) = (unsafe { factory.EnumAdapters1(i) }) else { break };
+            let Ok(d) = (unsafe { adapter.GetDesc1() }) else { continue };
+            // Software, by its flag; and by who it says made it, which is Microsoft's own basic renderer.
+            let made_up = d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 || (d.VendorId, d.DeviceId) == (0x1414, 0x8c);
+            cards.push(((d.AdapterLuid.LowPart, d.AdapterLuid.HighPart), made_up));
+        }
+    }
+    cards
+}
+
 impl Gpus {
     /// None if Windows hasn't those counters.
     pub fn new() -> Option<Gpus> {
-        use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIFactory1};
         use windows::Win32::System::Performance::{PDH_HCOUNTER, PDH_HQUERY, PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhOpenQueryW};
-        let mut made_up = Vec::new();
-        if let Ok(factory) = unsafe { CreateDXGIFactory1::<IDXGIFactory1>() } {
-            for i in 0.. {
-                let Ok(adapter) = (unsafe { factory.EnumAdapters1(i) }) else { break };
-                let Ok(d) = (unsafe { adapter.GetDesc1() }) else { continue };
-                // Software, by its flag; and by who it says made it, which is Microsoft's own basic renderer.
-                if d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 || (d.VendorId, d.DeviceId) == (0x1414, 0x8c) {
-                    made_up.push(format!("0x{:08x}_0x{:08x}", d.AdapterLuid.HighPart as u32, d.AdapterLuid.LowPart));
-                }
-            }
-        }
+        let made_up = cards().into_iter().filter(|(_, made_up)| *made_up).map(|((low, high), _)| format!("0x{:08x}_0x{low:08x}", high as u32)).collect();
         unsafe {
             let mut query = PDH_HQUERY::default();
             if PdhOpenQueryW(None, 0, &mut query) != 0 {
@@ -406,19 +550,78 @@ mod tests {
 
     #[test]
     fn this_process_can_be_measured() {
-        let (busy, private) = measured(std::process::id()).expect("ourselves");
-        assert!(private > 100_000, "{private} bytes of our own");
-        let _ = busy;
-        assert!(all().iter().any(|(pid, ..)| *pid == std::process::id()));
-        // The system's own list says much the same of us as we do when asked: and it's all there is for another user's.
-        let (_, listed_private) = listed(std::process::id()).expect("ourselves, in the system's list");
-        assert!(listed_private > 100_000 && listed_private < private * 4 + 50_000_000, "{listed_private} against {private}");
-        let dwm = dwm().expect("a desktop window manager");
-        assert!(dwm.private > 1_000_000, "{}", dwm.private);
+        let look = Look::new();
+        let us = look.one(std::process::id()).expect("ourselves, in the system's list").clone();
+        assert!(us.private > 100_000, "{} bytes of our own", us.private);
+        assert!(us.name.to_ascii_lowercase().ends_with(".exe") && us.started > 0 && us.cycles > 0, "{us:?}");
+        // What it's had of a processor is what Windows says when it's asked about the process itself, a little later.
+        let mut cycles = 0u64;
+        unsafe { windows::Win32::System::WindowsProgramming::QueryProcessCycleTime(windows::Win32::System::Threading::GetCurrentProcess(), &mut cycles) }.expect("our own cycles");
+        assert!(cycles >= us.cycles && cycles < us.cycles + 50_000_000_000, "{cycles} against {}", us.cycles);
+        // Its threads are there, this one among them; and a process that isn't there has none.
+        let threads = look.threads(std::process::id());
+        let this = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
+        assert!(threads.iter().any(|t| t.tid == this && t.started >= us.started), "{threads:?}");
+        assert!(look.threads(u32::MAX - 3).is_empty());
+        // The Desktop Window Manager, which can't be opened, is in the list like any other.
+        let dwm = look.dwm().expect("a desktop window manager");
+        assert!(dwm.private > 1_000_000 && !look.threads(dwm.pid).is_empty(), "{}", dwm.private);
         // The graphics counters can be asked, whatever they say.
         if let Some(mut gpus) = Gpus::new() {
             let _ = gpus.look();
         }
+    }
+
+    /// A process for a made-up list: which, started by which, its name, and its threads' (tid, started, switches).
+    type MadeUp<'a> = (u32, u32, &'a str, &'a [(u32, i64, u32)]);
+
+    /// A list as Windows writes it, made up.
+    fn made_up(processes: &[MadeUp]) -> Vec<u64> {
+        let mut room = vec![0u64; 1024];
+        let base = room.as_ptr() as usize;
+        let bytes = unsafe { std::slice::from_raw_parts_mut(room.as_mut_ptr().cast::<u8>(), 8192) };
+        let mut at = 0;
+        for (i, (pid, parent, name, threads)) in processes.iter().enumerate() {
+            let name: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
+            let named_at = at + 256 + threads.len() * 80;
+            let next = (named_at + name.len()).next_multiple_of(8);
+            let mut p: RawProcess = unsafe { std::mem::zeroed() };
+            p.next = if i + 1 == processes.len() { 0 } else { (next - at) as u32 };
+            (p.threads, p.pid, p.parent, p.session) = (threads.len() as u32, *pid as usize, *parent as usize, 1);
+            (p.working_set_private, p.cycles, p.create, p.user, p.kernel) = (4096 * i64::from(*pid), 1000, 500, 30, 12);
+            (p.image_length, p.image, p.io) = (name.len() as u16, base + named_at, [5, 6, 7, 500, 600, 700]);
+            unsafe { bytes.as_mut_ptr().add(at).cast::<RawProcess>().write_unaligned(p) };
+            for (n, (tid, started, switches)) in threads.iter().enumerate() {
+                let mut t: RawThread = unsafe { std::mem::zeroed() };
+                (t.tid, t.create, t.context_switches) = (*tid as usize, *started, *switches);
+                unsafe { bytes.as_mut_ptr().add(at + 256 + n * 80).cast::<RawThread>().write_unaligned(t) };
+            }
+            bytes[named_at..named_at + name.len()].copy_from_slice(&name);
+            at = next;
+        }
+        room.truncate(at / 8);
+        room
+    }
+
+    #[test]
+    fn the_systems_list_is_read_as_it_is_written() {
+        let room = made_up(&[(4, 0, "System", &[(8, 1, 10)]), (100, 4, "pmsd.exe", &[(101, 600, 7), (102, 700, u32::MAX)]), (200, 100, "pms-twatch.exe", &[])]);
+        let look = Look { all: listed(bytes_of(&room, room.len() * 8), room.as_ptr() as usize), filled: room.len() * 8, room };
+        assert_eq!(look.all.iter().map(|p| (p.pid, p.parent, p.name.as_str())).collect::<Vec<_>>(), [(4, 0, "System"), (100, 4, "pmsd.exe"), (200, 100, "pms-twatch.exe")]);
+        let daemon = look.one(100).unwrap();
+        assert_eq!((daemon.started, daemon.cycles, daemon.times, daemon.private, daemon.asked, daemon.session), (500, 1000, (30, 12), 409_600, 18, 1), "reads, writes and the rest, added up");
+        assert_eq!(look.threads(100), [Thread { tid: 101, started: 600, switches: 7 }, Thread { tid: 102, started: 700, switches: u32::MAX }]);
+        assert!(look.threads(200).is_empty() && look.threads(7).is_empty());
+        // A list that's cut short, or says there are more threads than there's room for, gives what's whole and no more.
+        let short = Look { all: listed(bytes_of(&look.room, 300), look.room.as_ptr() as usize), filled: 300, room: look.room.clone() };
+        assert_eq!(short.all.len(), 1);
+        let cut = look.one(100).unwrap().at + 256 + 80 + 8;
+        assert_eq!(threads(bytes_of(&look.room, cut), look.one(100).unwrap().at).len(), 1);
+        // A name that points outside the list isn't followed.
+        let mut bad = look.room.clone();
+        bad[8] = 0x10;
+        assert_eq!(listed(bytes_of(&bad, bad.len() * 8), bad.as_ptr() as usize)[0].name, "");
+        assert!(listed(&[], 0).is_empty());
     }
 
     #[test]

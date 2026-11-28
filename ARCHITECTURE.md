@@ -229,6 +229,29 @@ inert, until the next daemon.
 - **NVML.** If NVIDIA's driver is installed, `nvml.dll` is loaded at runtime for each GPU's performance state. No
   NVIDIA, no NVML, no problem.
 
+## What the settings count
+
+The General page lists PimpMyShell's processes, the Explorer the taskbar is in and the Desktop Window Manager, with what
+each uses. It all comes from one call a look, every two seconds while that page shows: the list Windows keeps of every
+process and thread (`pms/src/procs.rs`, `Look`), which needs no handle to anything, so it covers `dwm.exe` too. A process
+is opened only to see where its program is, which is how a child is told to be PimpMyShell's.
+
+A switch on that page, *Count what each process asks of Windows*, adds a second table while it's on
+(`pms/src/activity.rs`): for each process, a second, how often its threads are woken, its time in the kernel, its I/O
+operations, the jobs it queues to the graphics card's scheduler and the frames it presents; for Explorer's taskbar thread,
+its wake-ups and its cycles; and for the whole PC, the frames put on the display and the processors' interrupts and
+deferred calls. These are what tracing the player counted, from what can be read without an administrator: the same list,
+`D3DKMTQueryStatistics` (a process's queue packets by kind, of which the "software" kind is its presents; a display's
+frames), `QueryThreadCycleTime`, and each processor's interrupt counts. A rate is the change over the last five looks; a
+figure Windows won't give is a dash, never a nought.
+
+The switch isn't a setting: it's off whenever the settings open, and the settings app does all of the asking itself.
+Nothing in the daemon, the TAP or a helper counts anything for it, so off costs nothing, and on costs the settings about
+a third of a millisecond a look. `D3DKMTQueryStatistics` is documented as reserved for system use: it's looked up by name
+at run time, and an answer is believed only if the call succeeded, wrote nothing past its structure and left the
+question as asked. The whole graphics card's own totals aren't asked for (that query has the driver report its clocks),
+so the Desktop Window Manager's GPU jobs, which can't be asked of it, aren't shown.
+
 ## Hot mic
 
 The same source as Windows' own mic indicator: the capability consent store,

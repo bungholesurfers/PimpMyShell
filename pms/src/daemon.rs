@@ -159,6 +159,8 @@ struct Daemon {
     /// The strip the TAP has, as the commands that made it.
     strip: Vec<String>,
     modified: Modified,
+    /// When `modified` was last asked about (`LOOK_EVERY`): None, to ask at the loop's next turn whatever the time.
+    looked: Option<Instant>,
     config: Config,
     sampler: Sampler,
     /// `tap=.. taskbar=..` of the TAP state our config was last applied to.
@@ -233,6 +235,8 @@ struct Daemon {
     welcoming: Arc<std::sync::atomic::AtomicBool>,
     /// The sample cards asked for since the loop's last turn (`sample_card`), for `pump_toasts` to show.
     samples: Vec<Sample>,
+    /// The favorites that have gone live since the last card about that came on screen: who the next one names.
+    live_news: Vec<String>,
     /// What PimpMyShell has to tell the user itself (notices.rs).
     notices: Notices,
     /// The config didn't load at the start: this one is empty (a stock taskbar), until a save that loads.
@@ -557,6 +561,9 @@ fn note_ignored(path: &Path, config: &Config) {
 /// time older than another's.
 type Modified = [Option<SystemTime>; 3];
 
+/// How long after one look at when they were written the next is, at the soonest.
+const LOOK_EVERY: Duration = Duration::from_millis(750);
+
 fn modified(path: &Path) -> Modified {
     let when = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
     [when(path), when(&config::watchlist_path(path)), when(&config::network_path(path))]
@@ -576,6 +583,13 @@ impl Daemon {
     }
 
     fn reload_if_changed(&mut self) {
+        // The loop turns eight times a second and more, and asking Windows when three files were written is nine file
+        // operations each time: that was most of what the daemon asked of the disk while nothing was happening (a trace had
+        // 167 file operations a second, 75 of them these). A change is still taken up within a second.
+        if self.looked.is_some_and(|at| at.elapsed() < LOOK_EVERY) {
+            return;
+        }
+        self.looked = Some(Instant::now());
         let m = modified(&self.path);
         if m == self.modified {
             return;
@@ -843,9 +857,19 @@ impl Daemon {
             });
         }
         if !asked.went_live.is_empty() {
+            // If the card about the ones before is still to come (Windows is holding notifications back, say), this one takes
+            // its place and names them too: nobody's news is lost to somebody else's.
+            if !self.notices.is_waiting(notices::FAVORITE_LIVE) {
+                self.live_news.clear();
+            }
+            for handle in asked.went_live {
+                if !self.live_news.contains(&handle) {
+                    self.live_news.push(handle);
+                }
+            }
             // With the first one's own picture, if the settings have those and it's been fetched.
-            let face = asked.went_live.first().and_then(|first| crate::twatch::face(&self.config, first));
-            self.notices.raise(notices::favorite_live(&asked.went_live, face));
+            let face = self.live_news.first().and_then(|first| crate::twatch::face(&self.config, first));
+            self.notices.raise(notices::favorite_live(&self.live_news, face));
         }
         if self.screens.take_spared() {
             self.notices.raise(notices::console_spared());
@@ -2219,6 +2243,7 @@ pub fn run(path: &Path) -> Result<(), String> {
     let mut d = Daemon {
         screens: Default::default(),
         modified: modified(&path),
+        looked: None,
         strip: Vec::new(),
         path,
         config,
@@ -2279,6 +2304,7 @@ pub fn run(path: &Path) -> Result<(), String> {
         next_shell_check: Instant::now() + SHELL_CHECK,
         notices: Notices::default(),
         samples: Vec::new(),
+        live_news: Vec::new(),
         stand_in,
         explorer_checked: None,
         leaks: crate::leaks::Watch::new(),
@@ -2431,6 +2457,7 @@ pub fn run(path: &Path) -> Result<(), String> {
         // saves them before it asks).
         if let Some((kind, _)) = (woke.0.wrapping_sub(WAIT_OBJECT_0.0) as usize).checked_sub(first_sample).and_then(|i| samples.get(i)) {
             d.samples.push(*kind);
+            d.looked = None;
         }
         if d.mic.is_some() && woke.0 == WAIT_OBJECT_0.0 + 1 {
             d.mic_stale = true;

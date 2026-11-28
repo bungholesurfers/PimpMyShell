@@ -160,6 +160,8 @@ pub struct Running {
     pub about: &'static str,
     /// The sandbox it's in, as its own token says: None where it can't be asked.
     pub sandbox: Option<pms::sandbox::Sandbox>,
+    /// How often it's been asking things of Windows, over the last few looks: none unless that's being counted (`counting`).
+    pub activity: Option<pms::activity::Rates>,
 }
 
 pub struct Model {
@@ -221,6 +223,15 @@ pub struct Model {
     pub cards_in_use: Option<u64>,
     /// How long each had had a processor at that look, and when that was.
     procs_before: (Vec<(u32, u64)>, Instant),
+    /// What each process asks of Windows is to be counted: a switch on the General page, which nothing saves, so that it's
+    /// off whenever the settings open. It's counted only while the processes are on show as well (`watching_procs`).
+    pub counting: bool,
+    /// The looks that counting has taken so far. There's one only while it's counting: without it nothing's asked of
+    /// Windows for this, and nothing's kept.
+    watch: Option<pms::activity::Watch>,
+    /// The same for the thread of Explorer's that draws the taskbar, and for the whole PC: none unless it's being counted.
+    pub taskbar: Option<pms::activity::ThreadRates>,
+    pub pc: Option<pms::activity::PcRates>,
     pub update: Arc<Mutex<Update>>,
     /// What the console's kept compiled, as it was at the last look (`look_at_shaders`): when its page opens, after it's cleared,
     /// and with each look at PimpMyShell while the page shows. Never as a window's drawn: that's every frame, for one of them.
@@ -292,6 +303,10 @@ impl Model {
             watching_procs: true,
             cards_in_use: None,
             procs_before: (Vec::new(), Instant::now()),
+            counting: false,
+            watch: None,
+            taskbar: None,
+            pc: None,
             update: Arc::default(),
             shaders: pms::wads::kept_shaders_in(&pms::wads::shaders()),
             watching_shaders: false,
@@ -321,13 +336,26 @@ impl Model {
             self.look_at_shaders();
         }
         if !self.watching_procs {
+            // Nobody's looking at them: nothing's counted, and what was is let go, to start afresh when somebody is.
+            self.forget_activity();
             self.follow_disk();
             return;
         }
         if self.gpus.is_none() {
             self.gpus = pms::procs::Gpus::new();
         }
-        let (now, before) = (pms::procs::ours(), &self.procs_before);
+        // One look at what's running serves for all of it: ours, Explorer and the Desktop Window Manager, and what they ask.
+        let look = pms::procs::Look::new();
+        let now = look.ours();
+        let theirs: Vec<(pms::procs::Proc, &'static str)> = [look.shell().map(|p| (p, "")), look.dwm().map(|p| (p, pms::procs::DWM_IS.t()))].into_iter().flatten().collect();
+        let activity = if self.counting {
+            let all: Vec<&pms::procs::Proc> = now.iter().chain(theirs.iter().map(|(p, _)| p)).collect();
+            Some(self.watch.get_or_insert_with(pms::activity::Watch::new).look(&look, &all))
+        } else {
+            self.forget_activity();
+            None
+        };
+        let before = &self.procs_before;
         let apart = before.1.elapsed();
         let graphics = self.gpus.as_mut().map(pms::procs::Gpus::look);
         self.cards_in_use = self.gpus.as_ref().and_then(pms::procs::Gpus::in_use);
@@ -340,12 +368,36 @@ impl Model {
             gpu: graphics.as_ref().map(|g| g.get(&p.pid).cloned().unwrap_or_default()),
             about,
             sandbox: pms::sandbox::of_process(p.pid),
+            // One that's only now there has nothing to say until the next look.
+            activity: activity.as_ref().map(|a| a.procs.get(&p.pid).copied().unwrap_or(pms::activity::Rates::SOON)),
         };
-        let theirs: Vec<(pms::procs::Proc, &'static str)> = [pms::procs::shell().map(|p| (p, "")), pms::procs::dwm().map(|p| (p, pms::procs::DWM_IS.t()))].into_iter().flatten().collect();
         self.procs = now.iter().map(|p| running(p, "")).collect();
         self.theirs = theirs.iter().map(|(p, about)| running(p, about)).collect();
         self.procs_before = (now.iter().chain(theirs.iter().map(|(p, _)| p)).map(|p| (p.pid, p.busy)).collect(), Instant::now());
+        self.taskbar = activity.as_ref().and_then(|a| a.taskbar);
+        self.pc = activity.map(|a| a.pc);
         self.follow_disk();
+    }
+
+    /// What each process asks of Windows is counted from now on, or isn't any more. Its first look comes with the next look
+    /// at PimpMyShell, which is brought forward to now; the figures come with the one after, as a figure takes two.
+    pub fn set_counting(&mut self, on: bool) {
+        self.counting = on;
+        if on {
+            self.polled = Instant::now() - Duration::from_secs(10);
+        } else {
+            self.forget_activity();
+        }
+    }
+
+    /// Nothing's counted now: the looks so far are let go, and with them every figure they made.
+    fn forget_activity(&mut self) {
+        if self.watch.take().is_some() {
+            (self.taskbar, self.pc) = (None, None);
+            for p in self.procs.iter_mut().chain(&mut self.theirs) {
+                p.activity = None;
+            }
+        }
     }
 
     /// The config as edited, with the counter rows folded back in.

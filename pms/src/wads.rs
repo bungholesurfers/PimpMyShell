@@ -239,7 +239,30 @@ fn choice_file() -> PathBuf {
 
 /// Plays `name` from now on.
 pub fn choose(name: &str) -> Result<(), String> {
-    std::fs::write(choice_file(), name).map_err(|e| e.to_string())
+    let chose = std::fs::write(choice_file(), name).map_err(|e| e.to_string());
+    CHOSE.store(true, std::sync::atomic::Ordering::Relaxed);
+    chose
+}
+
+/// A game's just been chosen here: `chosen_lately` looks again at once.
+static CHOSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `chosen`, as it was found no more than a second ago, or just now if this process has chosen another since: for the
+/// console, which asks every turn of the daemon's loop, eight times a second and more. Finding it is a listing of the
+/// folder and a read of a file, a dozen file operations: asked that often, it was a third of everything the daemon asked
+/// of the disk while nothing was happening. A game the settings choose, or one that's just been downloaded, is found within
+/// the second.
+pub fn chosen_lately() -> Option<PathBuf> {
+    static LAST: std::sync::Mutex<Option<(std::time::Instant, Option<PathBuf>)>> = std::sync::Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let chose = CHOSE.swap(false, std::sync::atomic::Ordering::Relaxed);
+    if let Some((at, found)) = last.as_ref().filter(|(at, _)| !chose && at.elapsed() < std::time::Duration::from_secs(1)) {
+        let _ = at;
+        return found.clone();
+    }
+    let found = chosen();
+    *last = Some((std::time::Instant::now(), found.clone()));
+    found
 }
 
 /// The one to play: the one chosen, while it's there; else the real thing over the free one, a whole game over an episode, then
