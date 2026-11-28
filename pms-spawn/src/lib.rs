@@ -8,8 +8,9 @@
 //!   the parent happens to have open: `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`. And they're its alone: a program started some other
 //!   way gets none of them, as long as it's started through `apart`.
 //! - **No console**: `DETACHED_PROCESS`. Its standard handles are pipes, or the null device.
-//! - **An environment without proxies or PimpMyShell's own variables**, but for the ones it's given: a helper is told what
-//!   it needs, and Windows' or a shell's proxy settings never decide where its traffic goes.
+//! - **An environment of its own**, made from a short list (environment.rs) and never its parent's, which is yours: where
+//!   Windows is, a `PATH` of Windows' own folders, where it may write, and what it's given by name. So no key or token of
+//!   yours is handed to it, and no proxy variable decides where its traffic goes.
 //! - **Mitigations** chosen per helper: no injected AppInit DLLs or global hooks (extension points), strict handle checks,
 //!   the heap ending the process when it's corrupted, no DLLs from network shares, and, for one that draws nothing, no
 //!   win32k at all.
@@ -29,6 +30,9 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{FromRawHandle, RawHandle};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
+
+mod environment;
+pub use environment::{FROM_PARENT, SYSTEM};
 
 type Handle = *mut c_void;
 
@@ -133,9 +137,6 @@ pub struct Container {
     pub folder: PathBuf,
 }
 
-/// Variables a helper doesn't get from its parent, whatever they hold: the proxy is PimpMyShell's to give.
-const DROPPED: [&str; 8] = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "FTP_PROXY", "SOCKS_PROXY", "REQUESTS_CA_BUNDLE", "SSL_CERT_FILE"];
-
 impl Command {
     pub fn new(program: impl AsRef<Path>) -> Command {
         Command {
@@ -165,7 +166,8 @@ impl Command {
         self
     }
 
-    /// A variable it's given, over what it would have had.
+    /// A variable it's given, by name: besides these it has only what every helper has (environment.rs), and nothing of the
+    /// parent's. Nothing secret: any program of yours can read another's environment.
     pub fn env(mut self, key: impl AsRef<OsStr>, value: impl AsRef<OsStr>) -> Command {
         self.env.push((key.as_ref().to_os_string(), value.as_ref().to_os_string()));
         self
@@ -255,25 +257,12 @@ impl Command {
         wide(&line)
     }
 
-    /// The environment block: the parent's, without proxies or PimpMyShell's own variables, with what it's given, sorted.
-    fn environment(&self) -> Vec<u16> {
-        let dropped = |key: &str| DROPPED.iter().any(|d| d.eq_ignore_ascii_case(key)) || key.to_ascii_uppercase().starts_with("PMS_");
-        let mut vars: Vec<(String, String)> = std::env::vars_os().map(|(k, v)| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned())).filter(|(k, _)| !dropped(k)).collect();
-        // In a container, Windows points TEMP, TMP and LOCALAPPDATA at the container's own folder itself, working it out from
-        // the LOCALAPPDATA it's given: so that's left as it is.
-        for (key, value) in &self.env {
-            let key = key.to_string_lossy().into_owned();
-            vars.retain(|(k, _)| !k.eq_ignore_ascii_case(&key));
-            vars.push((key, value.to_string_lossy().into_owned()));
-        }
-        vars.sort_by_key(|(k, _)| k.to_ascii_uppercase());
-        let mut block: Vec<u16> = Vec::new();
-        for (key, value) in vars {
-            block.extend(format!("{key}={value}").encode_utf16());
-            block.push(0);
-        }
-        block.push(0);
-        block
+    /// Its environment block: what every helper has, and what this one's given (environment.rs). The parent's own is looked
+    /// at only for where a helper may write.
+    fn environment(&self) -> Result<Vec<u16>, String> {
+        let windows = environment::Windows::here().ok_or("where Windows is")?;
+        let parent: Vec<(OsString, OsString)> = std::env::vars_os().collect();
+        environment::block(&windows, &parent, &self.env)
     }
 
     /// Starts it.
@@ -345,7 +334,7 @@ impl Command {
             (info.startup.stdin, info.startup.stdout, info.startup.stderr) = (list[0], list[1], list[2]);
             info.attributes = attributes.list();
             let mut line = self.command_line();
-            let mut environment = self.environment();
+            let mut environment = self.environment().map_err(|e| format!("{name}: its environment: {e}"))?;
             let program = wide(&self.program.to_string_lossy());
             let cwd = self.cwd.as_ref().map(|d| wide(&d.to_string_lossy()));
             let mut made: ProcessInformation = std::mem::zeroed();
@@ -892,17 +881,33 @@ mod tests {
         assert_eq!(child.wait_timeout(std::time::Duration::from_secs(10)), Some(1));
     }
 
+    /// What a helper really starts with, asked of one (cmd's `set`): the short list and what it's given, whatever this process
+    /// has. The block's own tests are environment.rs's.
     #[test]
-    fn its_environment_has_no_proxy_in_it_but_what_its_given() {
-        // SAFETY: tests in this file don't read these variables from other threads.
-        unsafe { std::env::set_var("HTTPS_PROXY", "socks5://example:1") };
+    fn its_environment_is_the_short_list_and_what_its_given_whatever_its_parent_has() {
+        for (name, value) in [("HTTPS_PROXY", "socks5://example:1"), ("all_proxy", "socks5://example:1"), ("PYTHONPATH", r"C:\example"), ("PMS_TWATCH_SOURCE", "example"), ("EXAMPLE_TOKEN", "hunter2")] {
+            // SAFETY: tests in this file don't read these variables from other threads.
+            unsafe { std::env::set_var(name, value) };
+        }
         let cmd = PathBuf::from(std::env::var("ComSpec").unwrap_or_else(|_| r"C:\Windows\System32\cmd.exe".into()));
         let mut child = Command::new(&cmd).args(["/c", "set"]).env("PMS_GIVEN", "yes").stdout(Stdio::Piped).mitigations(mitigate::THEIRS).spawn().unwrap();
         let mut said = String::new();
         child.stdout.take().unwrap().read_to_string(&mut said).unwrap();
         child.wait();
-        assert!(!said.to_ascii_uppercase().contains("HTTPS_PROXY"), "{said}");
-        assert!(said.contains("PMS_GIVEN=yes"));
+        assert!(said.contains("PMS_GIVEN=yes"), "{said}");
+        assert!(!said.contains("example") && !said.contains("hunter2"), "{said}");
+        // cmd makes itself these three where it finds none.
+        let cmds = ["COMSPEC", "PATHEXT", "PROMPT"];
+        let mut names: Vec<String> = said.lines().filter_map(|line| line.split_once('=')).map(|(name, _)| name.to_uppercase()).filter(|name| !cmds.contains(&name.as_str())).collect();
+        names.sort();
+        let mut wanted: Vec<String> = SYSTEM.iter().map(|name| name.to_uppercase()).chain(FROM_PARENT.iter().filter(|name| std::env::var_os(name).is_some_and(|v| !v.is_empty())).map(|name| name.to_uppercase())).collect();
+        wanted.push("PMS_GIVEN".into());
+        wanted.sort();
+        assert_eq!(names, wanted, "{said}");
+        // And Windows' own folders are its whole PATH.
+        let path = said.lines().find_map(|line| line.strip_prefix("PATH=")).expect("a PATH");
+        let windows = std::env::var("SystemRoot").expect("SystemRoot").to_lowercase();
+        assert!(path.split(';').all(|folder| folder.to_lowercase().starts_with(&windows)), "{path}");
     }
 
     /// A program that needs user32, started without win32k, can't set user32 up: it ends there, saying so in its exit code

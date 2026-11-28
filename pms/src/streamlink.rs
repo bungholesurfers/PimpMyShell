@@ -287,6 +287,10 @@ fn run(python: &Path, home: &Path, config: &Path, handle: &str, sandbox: Option<
         .arg("--config")
         .arg(config)
         .args(["--json", &format!("https://www.twitch.tv/{handle}")])
+        // The one variable it's given besides what every helper has (pms-spawn's environment.rs): Streamlink looks there for
+        // its settings, and without one it ends as it starts, unable to tell where home is. Nothing of yours reaches it: `-I`
+        // has Python leave PYTHON* alone, but requests would take a proxy, a certificate bundle (CURL_CA_BUNDLE) or a file to
+        // write its TLS keys to (SSLKEYLOGFILE) from the environment, were they in it.
         .env("APPDATA", home)
         .stdout(pms_spawn::Stdio::Piped)
         .mitigations(pms_spawn::mitigate::THEIRS)

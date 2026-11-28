@@ -1024,8 +1024,10 @@ impl Settings {
         // A table: a line between each row and column and the next, every other row a shade apart, and the one the pointer's
         // over a shade more. `at` is the row's place among them all, and none for the headings.
         let over = self.over_row;
-        let line = |at: Option<usize>, cells: [String; 8], fine_print: String, quiet: bool| -> View {
-            let [name, cpu, memory, gpu, engines, video, resident, sandbox] = cells;
+        // On a PC with both kinds of core (pms::cores), the share of the processors is two figures, in a column twice as wide.
+        let two = m.cores.split().is_some();
+        let line = |at: Option<usize>, cpu: copy::Cpu, cells: [String; 7], fine_print: String, quiet: bool| -> View {
+            let [name, memory, gpu, engines, video, resident, sandbox] = cells;
             let said = |text: String, _column: i32, right: bool| -> View {
                 // Too long for its column, it goes onto another line: a name, or a heading.
                 let t = TextBlock::new().text(text).font_size(TABLE_TEXT).opacity(if quiet { 0.6 } else { 1.0 }).vertical_alignment(VerticalAlignment::Center).text_wrapping(TextWrapping::Wrap);
@@ -1052,16 +1054,13 @@ impl Settings {
                     .border_thickness(Thickness::new(if column == 0 || column == RESIDENT { 0.0 } else { 1.0 }, 0.0, 0.0, 0.0))
                     .content(content)
             };
-            // XAML's dashed strokes aren't to be had here (windows-reactor's brushes are solid, and its shapes have no dashes), so
-            // the dots are pieces of the line: a grid of rows all the same height, every other one filled, which share out whatever
-            // height the row has. Nothing in it has a height of its own, so it never makes a row taller.
-            let dotted = || -> View {
-                Grid::new()
-                    .grid_column(RESIDENT)
-                    .width(1.0)
-                    .horizontal_alignment(HorizontalAlignment::Left)
-                    .rows(vec![GridLength::STAR; 2 * TABLE_DOTS - 1])
-                    .keyed_children((0..TABLE_DOTS).map(|i| KeyedView::new(i.to_string(), Border::new().grid_row(2 * i as i32).background(Brush::Solid(TABLE_LINE)))))
+            // The share of the processors: one figure, across the column however wide it is; or what was had on the performance
+            // cores and on the efficient ones, with the same dotted line between them. Their headings say what they are to
+            // whoever points.
+            let cpu: View = match cpu {
+                copy::Cpu::One(text) => cell(value(text, 1), 1),
+                copy::Cpu::Two(performance, efficient) if quiet => halves(1, said(performance, 1, true).tooltip(copy::CORES[0].1.t()), said(efficient, 1, true).tooltip(copy::CORES[1].1.t())),
+                copy::Cpu::Two(performance, efficient) => halves(1, value(performance, 1), value(efficient, 1)),
             };
             let shade = match at {
                 Some(at) if over == Some(at) => TABLE_OVER,
@@ -1074,14 +1073,14 @@ impl Settings {
             } else {
                 TextBlock::new().text(sandbox).font_size(TABLE_TEXT).vertical_alignment(VerticalAlignment::Center).text_trimming(TextTrimming::CharacterEllipsis).tooltip(fine_print)
             };
-            let cells = Grid::new().columns(TABLE_COLUMNS).children((
+            let cells = Grid::new().columns(table_columns(two)).children((
                 cell(said(name, 0, false), 0),
-                cell(value(cpu, 1), 1),
+                cpu,
                 cell(value(memory, 2), 2),
                 cell(value(gpu, 3), 3),
                 cell(kinds, 4),
                 cell(value(video, 5), 5),
-                dotted(),
+                dotted(RESIDENT),
                 cell(value(resident, RESIDENT), RESIDENT),
                 cell(boxed, 7),
             ));
@@ -1096,14 +1095,15 @@ impl Settings {
         let running = |at: usize, p: &model::Running| {
             let (gpu, engines, video, resident) = p.gpu.as_ref().map_or_else(Default::default, |g| (format!("{:.1}%", g.busy), g.engines.join(", "), megabytes(g.memory), megabytes(g.resident)));
             let (sandbox, fine_print) = sandbox_said(p.sandbox.as_ref());
-            line(Some(at), [format!("{}{}", "\u{2003}".repeat(p.depth), p.name), p.cpu.map_or_else(String::new, |c| format!("{c:.2}%")), megabytes(p.memory), gpu, engines, video, resident, sandbox], fine_print, false)
+            line(Some(at), copy::cpu(p.cpu, p.split), [format!("{}{}", "\u{2003}".repeat(p.depth), p.name), megabytes(p.memory), gpu, engines, video, resident, sandbox], fine_print, false)
         };
         // A frame around the rows, which have the line under each of them themselves.
         let table = |rows: Vec<View>, above: f64| -> View {
             let rows = StackPanel::new().keyed_children(rows.into_iter().enumerate().map(|(i, v)| KeyedView::new(i.to_string(), v)));
             Border::new().margin(Thickness::new(0.0, above, 0.0, 0.0)).border_brush(Brush::Solid(TABLE_LINE)).border_thickness(Thickness::new(1.0, 1.0, 1.0, 0.0)).content(rows)
         };
-        let mut ours = vec![line(None, [s::GENERAL_NAME.t(), s::GENERAL_CPU.t(), s::GENERAL_MEMORY.t(), s::GENERAL_GPU.t(), s::GENERAL_GPU_ENGINES.t(), s::GENERAL_DEDI_GPU_MEM_COMMIT.t(), s::GENERAL_GPU_MEM_RESIDENT.t(), s::SANDBOX_COLUMN.t()].map(String::from), String::new(), true)];
+        let cpu = if two { copy::Cpu::Two(copy::CORES[0].0.t().into(), copy::CORES[1].0.t().into()) } else { copy::Cpu::One(s::GENERAL_CPU.t().into()) };
+        let mut ours = vec![line(None, cpu, [s::GENERAL_NAME.t(), s::GENERAL_MEMORY.t(), s::GENERAL_GPU.t(), s::GENERAL_GPU_ENGINES.t(), s::GENERAL_DEDI_GPU_MEM_COMMIT.t(), s::GENERAL_GPU_MEM_RESIDENT.t(), s::SANDBOX_COLUMN.t()].map(String::from), String::new(), true)];
         ours.extend(m.procs.iter().enumerate().map(|(at, p)| running(at, p)));
         let mut processes = vec![table(ours, 0.0)];
         // And, a little apart, what isn't ours but does our work: the Explorer the taskbar's in, and the Desktop Window Manager.
@@ -1112,6 +1112,10 @@ impl Settings {
         }
         for p in m.theirs.iter().filter(|p| !p.about.is_empty()) {
             processes.push(TextBlock::new().text(p.about).font_size(11.0).opacity(0.6).text_wrapping(TextWrapping::Wrap).margin(Thickness::new(0.0, 0.0, 0.0, 2.0)).into());
+        }
+        // On a PC with both kinds of core: what the two columns of CPU are, and that it's a try-out where it is one.
+        for note in copy::cores_note(m.cores) {
+            processes.push(TextBlock::new().text(note).font_size(11.0).opacity(0.6).text_wrapping(TextWrapping::Wrap).margin(Thickness::new(0.0, 0.0, 0.0, 2.0)).into());
         }
         // What the graphics figures can and can't be trusted for; and what the cards really have in use, to set them against.
         // In a line, with the rest of it for whoever asks.
@@ -1207,16 +1211,26 @@ impl Settings {
         let quiet = |text: &str| TextBlock::new().text(text).font_size(11.0).opacity(0.6).text_wrapping(TextWrapping::Wrap);
         // A row: a name, and a figure for each column. `hints` is what each says to whoever points at it: a heading's, what its
         // column counts and why that costs; the GPU jobs', what kinds they were. `at` is its place, and none for the headings.
-        let line = |at: Option<usize>, name: View, figures: [String; 6], hints: [String; 6]| -> View {
+        // Its first is the share of the processors, which on a PC with both kinds of core is two figures (`split`), as in the
+        // table above: a row that has only the one (the taskbar thread's, which Windows doesn't count by core) has it across both.
+        let two = m.cores.split().is_some();
+        let line = |at: Option<usize>, name: View, figures: [String; 6], hints: [String; 6], split: Option<(String, String)>| -> View {
             let cell = |content: View, column: i32| -> View {
                 Border::new().grid_column(column).padding(Thickness::xy(6.0, 4.0)).border_brush(Brush::Solid(TABLE_LINE)).border_thickness(Thickness::new(if column == 0 { 0.0 } else { 1.0 }, 0.0, 0.0, 0.0)).content(content)
             };
             let mut cells = vec![cell(name, 0)];
             for (i, (text, hint)) in figures.into_iter().zip(hints).enumerate() {
-                let said = || -> View {
-                    let t = TextBlock::new().text(text.clone()).font_size(TABLE_TEXT).opacity(if at.is_none() { 0.6 } else { 1.0 }).text_wrapping(TextWrapping::Wrap).vertical_alignment(VerticalAlignment::Center);
+                let plain = |text: &str| -> View {
+                    let t = TextBlock::new().text(text).font_size(TABLE_TEXT).opacity(if at.is_none() { 0.6 } else { 1.0 }).text_wrapping(TextWrapping::Wrap).vertical_alignment(VerticalAlignment::Center);
                     t.horizontal_alignment(HorizontalAlignment::Right).into()
                 };
+                if let (0, Some((performance, efficient))) = (i, &split) {
+                    // The two headings say what each is to whoever points; the figures have their places.
+                    let half = |text: &str, help: s::Id| if at.is_none() { plain(text).tooltip(help.t()) } else { places(text).unwrap_or_else(|| plain(text)) };
+                    cells.push(halves(1, half(performance, copy::CORES[0].1), half(efficient, copy::CORES[1].1)));
+                    continue;
+                }
+                let said = || plain(&text);
                 // A heading's said as it is; a figure has a place for each digit, and none of something is said quietly, as
                 // in the table above.
                 let shown = if at.is_none() { said() } else { places(&text).unwrap_or_else(said) };
@@ -1227,7 +1241,7 @@ impl Settings {
                 .background(Brush::Solid(shade))
                 .border_brush(Brush::Solid(TABLE_LINE))
                 .border_thickness(Thickness::new(0.0, 0.0, 0.0, 1.0))
-                .content(Grid::new().columns(ACTIVITY_COLUMNS).keyed_children(cells.into_iter().enumerate().map(|(i, v)| KeyedView::new(i.to_string(), v))))
+                .content(Grid::new().columns(activity_columns(two)).keyed_children(cells.into_iter().enumerate().map(|(i, v)| KeyedView::new(i.to_string(), v))))
         };
         let named = |name: String, quiet: bool| TextBlock::new().text(name).font_size(TABLE_TEXT).opacity(if quiet { 0.6 } else { 1.0 }).vertical_alignment(VerticalAlignment::Center).text_wrapping(TextWrapping::Wrap);
         let none = || [const { String::new() }; 6];
@@ -1235,13 +1249,18 @@ impl Settings {
             let rates = p.activity.unwrap_or(pms::activity::Rates::SOON);
             let mut hints = none();
             hints[copy::ACTIVITY_GPU_JOBS] = copy::activity_kinds(&rates).unwrap_or_default();
-            line(Some(at), named(format!("{}{}", "\u{2003}".repeat(p.depth), p.name), false).into(), copy::activity_row(p.cpu, &rates), hints)
+            let split = match copy::cpu(p.cpu, p.split) {
+                copy::Cpu::Two(performance, efficient) => Some((performance, efficient)),
+                copy::Cpu::One(_) => None,
+            };
+            line(Some(at), named(format!("{}{}", "\u{2003}".repeat(p.depth), p.name), false).into(), copy::activity_row(p.cpu, &rates), hints, split)
         };
         let table = |rows: Vec<View>, above: f64| -> View {
             let rows = StackPanel::new().keyed_children(rows.into_iter().enumerate().map(|(i, v)| KeyedView::new(i.to_string(), v)));
             Border::new().margin(Thickness::new(0.0, above, 0.0, 0.0)).border_brush(Brush::Solid(TABLE_LINE)).border_thickness(Thickness::new(1.0, 1.0, 1.0, 0.0)).content(rows)
         };
-        let mut ours = vec![line(None, named(s::GENERAL_NAME.t().to_string(), true).into(), copy::ACTIVITY_COLUMNS.map(|(heading, _)| heading.t().to_string()), copy::ACTIVITY_COLUMNS.map(|(_, help)| help.t().to_string()))];
+        let headings = two.then(|| (copy::CORES[0].0.t().to_string(), copy::CORES[1].0.t().to_string()));
+        let mut ours = vec![line(None, named(s::GENERAL_NAME.t().to_string(), true).into(), copy::ACTIVITY_COLUMNS.map(|(heading, _)| heading.t().to_string()), copy::ACTIVITY_COLUMNS.map(|(_, help)| help.t().to_string()), headings)];
         ours.extend(m.procs.iter().enumerate().map(|(at, p)| running(at, p)));
         let mut parts: Vec<View> = vec![quiet(copy::ACTIVITY_CAPTION.t()).margin(Thickness::new(0.0, 4.0, 0.0, 0.0)).into(), table(ours, 0.0)];
         if !m.theirs.is_empty() {
@@ -1251,7 +1270,7 @@ impl Settings {
                 // Under Explorer's row, which is the first whenever there's a taskbar to have a thread: the thread that draws it.
                 if let Some(thread) = m.taskbar.as_ref().filter(|_| theirs.len() == 1) {
                     let (name, about) = copy::ACTIVITY_THREAD;
-                    theirs.push(line(Some(m.procs.len() + 1), named(format!("\u{2003}{}", name.t()), false).tooltip(about.t()), copy::activity_thread_row(thread), none()));
+                    theirs.push(line(Some(m.procs.len() + 1), named(format!("\u{2003}{}", name.t()), false).tooltip(about.t()), copy::activity_thread_row(thread), none(), None));
                 }
             }
             parts.push(table(theirs, 6.0));
@@ -1271,7 +1290,7 @@ impl Settings {
         parts.push(Border::new().margin(Thickness::new(0.0, 4.0, 0.0, 0.0)).horizontal_alignment(HorizontalAlignment::Right).content(ask));
         if more {
             parts.push(quiet(copy::ACTIVITY_ABOUT.t()).into());
-            parts.extend(copy::ACTIVITY_COLUMNS.iter().skip(1).map(|(heading, help)| quiet(&format!("{}: {}", heading.t(), help.t())).into()));
+            parts.extend(copy::CORES.iter().filter(|_| two).chain(copy::ACTIVITY_COLUMNS.iter().skip(1)).map(|(heading, help)| quiet(&format!("{}: {}", heading.t(), help.t())).into()));
             parts.push(quiet(&format!("{}: {}", copy::ACTIVITY_THREAD.0.t(), copy::ACTIVITY_THREAD.1.t())).into());
         }
         parts
@@ -2605,7 +2624,7 @@ impl Settings {
 /// little to them, which shows as a shade lighter on a dark window and a shade darker on a light one.
 const TABLE_COLUMNS: [GridLength; 8] = [
     GridLength::STAR,
-    GridLength::Pixel(62.0),
+    GridLength::Pixel(CPU_COLUMN),
     GridLength::Pixel(82.0),
     GridLength::Pixel(56.0),
     GridLength::Pixel(106.0),
@@ -2614,7 +2633,57 @@ const TABLE_COLUMNS: [GridLength; 8] = [
     GridLength::Pixel(92.0),
 ];
 /// The table of what each process asks of Windows: a name, and a column for each of copy.rs's `ACTIVITY_COLUMNS`.
-const ACTIVITY_COLUMNS: [GridLength; 7] = [GridLength::STAR, GridLength::Pixel(62.0), GridLength::Pixel(76.0), GridLength::Pixel(76.0), GridLength::Pixel(76.0), GridLength::Pixel(76.0), GridLength::Pixel(84.0)];
+const ACTIVITY_COLUMNS: [GridLength; 7] = [GridLength::STAR, GridLength::Pixel(CPU_COLUMN), GridLength::Pixel(76.0), GridLength::Pixel(76.0), GridLength::Pixel(76.0), GridLength::Pixel(76.0), GridLength::Pixel(84.0)];
+/// How wide either table's column for a share of the processors is, where it's one figure.
+const CPU_COLUMN: f64 = 62.0;
+
+/// How wide each of a share of the processors' two figures is, where it's two: as narrow as "100.0%" allows, as the room
+/// for them comes out of the names' column.
+const CPU_HALF: f64 = 54.0;
+
+/// The processes' table's columns: the share of the processors is the second, wider where it's `two` figures. There the
+/// memory, the card's memory and the sandbox give up a little each, so that the names still have room on one line
+/// (pms-pimpbox.exe, two steps in, was broken across two).
+fn table_columns(two: bool) -> [GridLength; 8] {
+    let mut columns = TABLE_COLUMNS;
+    if two {
+        (columns[1], columns[2], columns[5], columns[7]) = (GridLength::Pixel(2.0 * CPU_HALF), GridLength::Pixel(74.0), GridLength::Pixel(90.0), GridLength::Pixel(84.0));
+    }
+    columns
+}
+
+/// The same for the table of what each process asks of Windows.
+fn activity_columns(two: bool) -> [GridLength; 7] {
+    let mut columns = ACTIVITY_COLUMNS;
+    columns[1] = GridLength::Pixel(if two { 2.0 * CPU_HALF } else { CPU_COLUMN });
+    columns
+}
+
+/// A dotted line down the left of a table's column, for two columns that are halves of one thing: the two of a card's memory
+/// commit, and the two of a share of the processors. XAML's dashed strokes aren't to be had here (windows-reactor's brushes
+/// are solid, and its shapes have no dashes), so the dots are pieces of the line: a grid of rows all the same height, every
+/// other one filled, which share out whatever height the row has. Nothing in it has a height of its own, so it never makes a
+/// row taller.
+fn dotted(column: i32) -> View {
+    Grid::new()
+        .grid_column(column)
+        .width(1.0)
+        .horizontal_alignment(HorizontalAlignment::Left)
+        .rows(vec![GridLength::STAR; 2 * TABLE_DOTS - 1])
+        .keyed_children((0..TABLE_DOTS).map(|i| KeyedView::new(i.to_string(), Border::new().grid_row(2 * i as i32).background(Brush::Solid(TABLE_LINE)))))
+}
+
+/// A table's cell, in `column`, for a share of the processors that's two figures (copy.rs's `Cpu::Two`): what was had on the
+/// performance cores and what on the efficient ones, each in its half, with the column's line at the left and a dotted one
+/// between the two, as the two halves of a card's memory commit have.
+fn halves(column: i32, performance: View, efficient: View) -> View {
+    let half = |content: View, at: i32| -> View { Border::new().grid_column(at).padding(Thickness::xy(6.0, 4.0)).content(content) };
+    Border::new()
+        .grid_column(column)
+        .border_brush(Brush::Solid(TABLE_LINE))
+        .border_thickness(Thickness::new(1.0, 0.0, 0.0, 0.0))
+        .content(Grid::new().columns([GridLength::STAR, GridLength::STAR]).children((half(performance, 0), dotted(1), half(efficient, 1))))
+}
 
 /// A figure of a table: each of its digits in a place as wide as any other's, so that figures line up under each other and
 /// don't shift about as they change; its unit after it, in a place of its own, where it has one. None of something, to the
@@ -2645,7 +2714,7 @@ fn places(text: &str) -> Option<View> {
 const RESIDENT: i32 = 6;
 /// The size of the processes' table's text.
 const TABLE_TEXT: f64 = 11.0;
-/// How many dots the line between the commit and what's resident has in a row.
+/// How many dots the line between the commit and what's resident has in a row, and the one between the two kinds of core.
 const TABLE_DOTS: usize = 5;
 
 /// A process's sandbox, as the processes' table shows it: in short, and all of it, for its tooltip.

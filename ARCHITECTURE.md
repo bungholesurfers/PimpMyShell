@@ -29,7 +29,7 @@ taskbar's element tree from inside.
 | `pms-twatch` | `pms-twatch.exe`, Twatch TV's player, one process for every set's stream (`wall.rs`: the streams' frames go side by side onto one surface, presented once for them all on a beat, and each set's screen is offered its part of it, `pms_screen::Part`; a presenting player of its own for each stream cost twice the GPU packets, three times the kernel's time, and had the desktop's compositor make a frame for every one of theirs). For each stream it fetches the stream itself (the playlists, `hls.rs`; which rendition, `abr.rs`; an ad break Twitch stitches in is more of the stream) and hands it to Windows' Media Engine on its own Direct3D device (`engine.rs`: fragmented MP4 through Media Source Extensions, MPEG-TS through a byte stream of ours, a muted set's sound taken out of it first, `ts.rs`), and where the engine can't play a stream, Windows' MediaPlayer does, in a `pms-twatch.exe` of that stream's own (`winrt.rs`), which the set shows with a blue light. Each frame is averaged down on the GPU and presented to a DirectComposition surface, which the TAP shows under the set's picture (the daemon offers it the surface's handle through the screen's shared memory; the TAP takes one only from pms-twatch.exe or the daemon, and only if it's a surface), with no copy and nothing on Explorer's UI thread for any frame. Until then, or where it can't be, frames go through the screen as pixels. With a proxy, the engine's player fetches through it itself, and every request Windows' MediaPlayer makes goes through an `IHttpFilter` of ours, so Windows' HTTP stack never sends one |
 | `pms-fetch` | `pms-fetch.exe`, every request the daemon and the settings make (Twitch's pictures, decoded there, playlists, downloads, the updater's, the ISS's telemetry for TV channel 37, Test), with win32k off when it's sandboxed; neither of them holds a TLS library. Two run when some uses go through the proxy and some don't, so the ones that don't never open a way around it. Sandboxed (LPAC) with a proxy, it gets each connection as a socket the daemon connected to the proxy and does the SOCKS itself. `pms-fetch.exe relay` is the relay in the other helpers' containers, their only way to a proxy on 127.0.0.1 |
 | `pms-pimpbox` | its own workspace, GPL: `pms-pimpbox.exe`, the console (its window, its boot animation in `boot`, MIT); `pms-poom.exe` (`poom`), the game, on `room` (`engine`), with no window and nothing of user32 or gdi32, so that sandboxed it starts with win32k off, and `pms-poom --check`, which plays a speed demo unseen and says when it left its level (the daemon's demos.rs keeps only those that leave at the archive's time, and hands the console a few for the title loop, `-demos`); and `poom`'s library, what the two say to each other (pictures in shared memory one way, the window's keys and mouse down a pipe the other) |
-| `pms-spawn` | starts every helper: a job that dies with the daemon, only the handles it's handed, mitigations, and its AppContainer if it has one |
+| `pms-spawn` | starts every helper: a job that dies with the daemon, only the handles it's handed, an environment made for it (see What a helper starts with), mitigations, and its AppContainer if it has one |
 | `pms-ui` | widgets the settings and the art tool share (the knobs) |
 | `pms-art` | renders the icons and the installer's pictures from `art\` |
 | `pms-res` | puts the icon and version info into the exes |
@@ -252,6 +252,18 @@ at run time, and an answer is believed only if the call succeeded, wrote nothing
 question as asked. The whole graphics card's own totals aren't asked for (that query has the driver report its clocks),
 so the Desktop Window Manager's GPU jobs, which can't be asked of it, aren't shown.
 
+On a PC with both performance and efficiency cores, the CPU column of both tables is two, *P cores* and *E cores*
+(`pms/src/cores.rs`). Which cores are which is each core's efficiency class, from `GetLogicalProcessorInformationEx`:
+class 0 is an E core, any other a P core. What a process had on each is `NtQueryInformationProcess(ProcessEnergyValues)`:
+Windows' own count of every thread's cycles by the class of the processor it ran on, which the settings ask of each
+process they can open (not `dwm.exe`, whose figure stays one, across both columns) and use only as a proportion, so the
+two always come to the one figure there was. That count is undocumented, and how it's kept was read in the kernel's code
+on a PC that has no such cores. So a PC that has them has to show it first: the settings keep a thread of their own to an
+E core and then to a P core, a few milliseconds each, and each has to turn up in its own column. Until it has there's one
+column, and for good if it doesn't, with a line under the table saying so. On any other PC nothing's asked and nothing
+changes. `PMS_HYBRID` tries the two columns on such a PC, with what each process had while in efficiency mode standing in
+for the E cores, and the table says that it's a try-out for as long as it's set.
+
 ## Hot mic
 
 The same source as Windows' own mic indicator: the capability consent store,
@@ -379,6 +391,43 @@ says why, and until when (once a run for trouble that's tried again by itself; t
 - **The TAP** tidies up after a daemon it hasn't heard from: after 30 s the cards slide out (the clock and tray back)
   and the hot-mic alert is put away; after 120 s, `reset`. `status` then says `dressed=no`, and a daemon that comes back
   dresses the taskbar again.
+
+## What a helper starts with
+
+The helpers are `pms-fetch.exe` (and its copy that's a relay), `pms-twatch.exe`, Streamlink's `python.exe`,
+`pms-pimpbox.exe` and the `pms-poom.exe` it starts. Each is started by `pms-spawn`, in its sandbox or with that switched
+off, and its environment is made for it there (`pms-spawn/src/environment.rs`), never handed on. The daemon's own is
+yours: every variable Windows, an installer, a shell or you ever set, which can be a key or a token, and can be a
+proxy, which Streamlink's requests would follow, around the one the settings chose or through one they didn't. A
+container keeps a helper from your files, and does nothing about what it's handed as it starts.
+
+| Variable | Whose | What goes wrong without it |
+| --- | --- | --- |
+| `SystemRoot` | Windows' own word (`GetSystemWindowsDirectory`), not the daemon's variable | Winsock won't start (10106) or look a name up (11003): the registry names its providers, half of all COM servers and some of Media Foundation's transforms by `%SystemRoot%` |
+| `SystemDrive` | the same | Windows can't say where ProgramData or Public are (`SHGetKnownFolderPath` fails): the registry names them by `%SystemDrive%` |
+| `PATH` | Windows' two folders, `System32` and the one above it: nothing but an administrator can write there | the lines that start Streamlink add its folder to it, and end there if there's none |
+| `LOCALAPPDATA` | the daemon's | a process can't be made in a container at all (CreateProcess fails with 203): Windows works the container's own folder out from it, and puts that in its place |
+| `TEMP`, `TMP` | the daemon's; in a container Windows makes them the container's own `Temp`, given or not | a helper that isn't in a container is told its temporary files go in the Windows folder |
+
+And what it's given by name, which is one variable for one helper: Streamlink's `APPDATA`, a folder of PimpMyShell's
+(`streamlink-home`) where its settings for the one run are, without which it can't tell where home is. That's six
+variables, seven for Streamlink, where the daemon had 64 on the PC this was made on. It's the list Chromium keeps for
+its own sandboxed processes. `windir` isn't on it: it says what `SystemRoot` does, and nothing missed it. What each
+needs was found by starting each with less until it broke (2026-11-28): with `SystemRoot` and `LOCALAPPDATA` alone
+pms-fetch fetched and the player played, the console ran with nothing, and its game with only `LOCALAPPDATA`; the
+others are there for a helper that's somebody else's program, for what a graphics driver may ask, and for a helper
+whose sandbox is switched off.
+
+`pms-spawn` has no way to hand the parent's environment on, so a new helper gets this one without asking. Its tests
+give it a parent with secrets, proxies, `PYTHON*`, certificate bundles and cmd's hidden `=C:` variables in it, and ask
+a real child what it got. A name or a value that would make the block say something other than what it was given (a
+NUL, an `=` in a name) is refused, and the helper isn't started.
+
+What isn't a helper keeps your environment, as anything you start does: Explorer (a folder, a file, restarted after a
+crash), Notepad, the browser for a link or a channel's page, whatever opens a notification's link, the installer of an
+update, and PimpMyShell's own windows and daemon (the settings, their questions, the daemon under its supervisor).
+`cargo xtask check` counts those, file by file (`LAUNCHES` in xtask), and fails on one more: a new helper goes through
+`pms-spawn`.
 
 ## The updater
 

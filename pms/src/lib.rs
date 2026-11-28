@@ -3,6 +3,7 @@
 
 pub mod activity;
 pub mod config;
+pub mod cores;
 mod layers;
 pub mod crash;
 pub mod daemon;

@@ -265,6 +265,8 @@ fn check() -> Result {
     network_in_its_place()?;
     step("panels");
     panels_parsed()?;
+    step("helpers");
+    helpers_through_the_door()?;
     step("clippy");
     run(cargo().args(["clippy", "--release", JSON, "--workspace", "--all-targets", "--", "-D", "warnings"]))?;
     step("tests");
@@ -361,6 +363,81 @@ fn panels_parsed() -> Result {
     }
     println!("{} files looked at; every panel, path and font family is made the way that's freed", files.len());
     Ok(())
+}
+
+/// A helper is started through pms-spawn (`pms_spawn::Command`), which makes its environment from a short list (its
+/// environment.rs) and can't hand on this process's. Anything else that starts a program hands it this process's whole
+/// environment, which is yours, with whatever key, token or proxy is in it. That's as it should be for a program of yours
+/// (Explorer, Notepad, the browser, an installer) and for PimpMyShell's own windows and daemon, which are counted here, file
+/// by file, with what they are. One more of them, or one in a file that isn't here, fails the check: that's the reminder to
+/// start a helper through pms-spawn, not a count to quietly raise.
+const LAUNCHES: &[(&str, usize, &str)] = &[
+    ("pms-gui/src/model.rs", 8, "Explorer (a folder, a file, a link), the daemon, the settings again (the other look, the welcome)"),
+    ("pms-gui/src/winui.rs", 1, "the settings again, at Twatch TV's page"),
+    ("pms-pimpbox/engine/src/doom/i_system.rs", 2, "the engine's own, as it came (zenity, on Linux): the game may start nothing, and is told -nogui"),
+    ("pms/src/daemon.rs", 2, "the settings (welcome, what's new); the watchdog's drill"),
+    ("pms/src/explorer.rs", 1, "Explorer, restarted"),
+    ("pms/src/main.rs", 2, "the daemon and the settings, from the command line"),
+    ("pms/src/notices.rs", 3, "Explorer (a file), Notepad"),
+    ("pms/src/supervisor.rs", 1, "the daemon itself, supervised"),
+    ("pms/src/toasts.rs", 3, "whatever opens a notification's link: yours to choose"),
+    ("pms/src/tray.rs", 3, "the settings, their questions, Notepad"),
+    ("pms/src/tv.rs", 1, "the settings, at a TV's page"),
+    ("pms/src/twatch/mod.rs", 1, "the browser, for a channel's page"),
+    ("pms/src/update.rs", 1, "the installer"),
+    ("pms/src/watchdog.rs", 1, "Explorer, after a crash that Windows didn't bring it back from"),
+];
+/// What starts a program some other way than pms-spawn's.
+const LAUNCH_CALLS: &[&str] = &["Command::new(", "CreateProcess", "ShellExecute", "WinExec"];
+
+fn helpers_through_the_door() -> Result {
+    let mut files = Vec::new();
+    for top in ["pms", "pms-gui", "pms-tap", "pms-twatch", "pms-fetch", "pms-screen", "pms-ui", "pms-lang", "pms-pimpbox/src", "pms-pimpbox/boot/src", "pms-pimpbox/poom/src", "pms-pimpbox/engine/src"] {
+        rust_files(&root().join(top), &mut files);
+    }
+    let (mut found, mut total): (Vec<String>, usize) = (Vec::new(), 0);
+    let mut counted: Vec<&str> = Vec::new();
+    for file in &files {
+        let shown = file.strip_prefix(root()).unwrap_or(file).to_string_lossy().replace('\\', "/");
+        // The tools beside the programs (toast_lab, the drills) aren't what ships.
+        if shown.contains("/examples/") {
+            continue;
+        }
+        let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
+        let lines: Vec<usize> = text.lines().enumerate().filter(|(_, line)| launches(line)).map(|(n, _)| n + 1).collect();
+        let known = LAUNCHES.iter().find(|(name, ..)| *name == shown);
+        if let Some((name, ..)) = known {
+            counted.push(name);
+        }
+        let allowed = known.map_or(0, |(_, count, _)| *count);
+        if lines.len() != allowed {
+            found.push(format!("{shown}: {} where {allowed} are counted, at lines {}", lines.len(), lines.iter().map(usize::to_string).collect::<Vec<_>>().join(", ")));
+        }
+        total += lines.len();
+    }
+    found.extend(LAUNCHES.iter().filter(|(name, ..)| !counted.contains(name)).map(|(name, ..)| format!("{name}: counted here, and not there any more")));
+    // And the door itself: the one place a process is made hands it the block that was made for it. With none, it would
+    // have this process's.
+    let door = root().join("pms-spawn").join("src").join("lib.rs");
+    let text = std::fs::read_to_string(&door).map_err(|e| format!("{}: {e}", door.display()))?;
+    let made: Vec<&str> = text.lines().map(|line| line.split("//").next().unwrap_or_default()).filter(|code| code.contains("CreateProcess") && !code.trim_start().starts_with("fn ")).collect();
+    if made.len() != 1 || !made[0].contains("environment.as_mut_ptr()") || !text.contains("let mut environment = self.environment()") {
+        found.push("pms-spawn/src/lib.rs: a helper is made in one place, with the environment made for it (environment.rs): CreateProcessW once, given `environment`".into());
+    }
+    if !found.is_empty() {
+        return Err(format!(
+            "these start a program with this process's whole environment, which is yours (or aren't as LAUNCHES in xtask counts them). A helper is started with pms_spawn::Command, which gives it only what it needs; a program of yours, or a window of PimpMyShell's own, is counted in LAUNCHES with what it is, and listed in ARCHITECTURE.md:\n  {}",
+            found.join("\n  ")
+        ));
+    }
+    println!("{} files looked at; {total} lines start a program of yours or a window of PimpMyShell's own with your environment, each counted; every helper is started through pms-spawn, with an environment made for it", files.len());
+    Ok(())
+}
+
+/// Whether `line` starts a program some other way than through pms-spawn: comments aside.
+fn launches(line: &str) -> bool {
+    let code = line.split("//").next().unwrap_or_default();
+    LAUNCH_CALLS.iter().any(|call| code.match_indices(call).any(|(at, _)| !code[..at].ends_with("pms_spawn::")))
 }
 
 /// Every .rs file under `dir`, but not under a `target` folder.
@@ -827,7 +904,19 @@ fn pgo(seconds: u64) -> Result {
 
 #[cfg(test)]
 mod tests {
-    use super::handlers;
+    use super::{handlers, launches};
+
+    #[test]
+    fn what_starts_a_program_another_way_than_pms_spawn_is_found() {
+        assert!(launches("let c = std::process::Command::new(exe).spawn();"));
+        assert!(launches("    Command::new(\"explorer.exe\")"));
+        assert!(launches("let r = unsafe { ShellExecuteW(None, w!(\"open\"), &uri, None, None, SW_SHOWNORMAL) };"));
+        assert!(launches("CreateProcessW(app, line, null(), null(), 1, 0, null(), null(), &si, &mut pi);"), "and with no environment at that");
+        // The door itself isn't one, nor is a mention in a comment; but another beside it on the line still is.
+        assert!(!launches("let command = pms_spawn::Command::new(exe).stdin(pms_spawn::Stdio::Piped);"));
+        assert!(!launches("// as std::process::Command::new would"));
+        assert!(launches("pms_spawn::apart(|| std::process::Command::new(&exe).spawn()); let c = pms_spawn::Command::new(exe);"));
+    }
 
     #[test]
     fn a_handler_without_its_guard_is_found() {

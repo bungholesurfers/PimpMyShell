@@ -151,6 +151,9 @@ pub struct Running {
     pub depth: usize,
     /// Its share of all the processors since the look before: none yet, the first time it's seen.
     pub cpu: Option<f32>,
+    /// That share as two, what it had on the performance cores and on the efficient ones: only on a PC that has both kinds
+    /// (`Model::cores`), and none for a process Windows won't say it of, whose share stays the one figure.
+    pub split: Option<pms::cores::Split>,
     /// Its own memory, in bytes.
     pub memory: u64,
     /// How much of the graphics card it's using, which of its engines, and how many bytes of the card's own memory: none
@@ -221,8 +224,11 @@ pub struct Model {
     pub watching_procs: bool,
     /// How much dedicated memory the graphics cards have in use in all, in bytes: what's really on them.
     pub cards_in_use: Option<u64>,
-    /// How long each had had a processor at that look, and when that was.
-    procs_before: (Vec<(u32, u64)>, Instant),
+    /// How long each had had a processor at that look, and when that was; with what it had had on each kind of core, on a
+    /// PC that has both.
+    procs_before: (Vec<(u32, u64, Option<pms::cores::Had>)>, Instant),
+    /// How a process's share of the processors is shown on this PC, as of the last look: as one figure, or as two.
+    pub cores: pms::cores::How,
     /// What each process asks of Windows is to be counted: a switch on the General page, which nothing saves, so that it's
     /// off whenever the settings open. It's counted only while the processes are on show as well (`watching_procs`).
     pub counting: bool,
@@ -303,6 +309,7 @@ impl Model {
             watching_procs: true,
             cards_in_use: None,
             procs_before: (Vec::new(), Instant::now()),
+            cores: pms::cores::How::Whole,
             counting: false,
             watch: None,
             taskbar: None,
@@ -357,23 +364,35 @@ impl Model {
         };
         let before = &self.procs_before;
         let apart = before.1.elapsed();
+        // On a PC with both kinds of core, what each has had on each kind: asked of the process itself, and of none on any
+        // other PC.
+        self.cores = pms::cores::how();
+        let cores = self.cores;
+        let had: Vec<(u32, Option<pms::cores::Had>)> = now.iter().chain(theirs.iter().map(|(p, _)| p)).map(|p| (p.pid, pms::cores::had(p.pid, cores))).collect();
+        let had_now = |pid: u32| had.iter().find(|(p, _)| *p == pid).and_then(|(_, had)| *had);
         let graphics = self.gpus.as_mut().map(pms::procs::Gpus::look);
         self.cards_in_use = self.gpus.as_ref().and_then(pms::procs::Gpus::in_use);
-        let running = |p: &pms::procs::Proc, about: &'static str| Running {
-            name: if p.pid == std::process::id() { format!("{} {}", p.name, HERE.t()) } else { p.name.clone() },
-            depth: p.depth,
-            cpu: before.0.iter().find(|(pid, _)| *pid == p.pid).map(|(_, busy)| pms::procs::share(*busy, p.busy, apart)),
-            memory: p.private,
-            // One that isn't using a card at all is using none of it: which is known, where the counters are.
-            gpu: graphics.as_ref().map(|g| g.get(&p.pid).cloned().unwrap_or_default()),
-            about,
-            sandbox: pms::sandbox::of_process(p.pid),
-            // One that's only now there has nothing to say until the next look.
-            activity: activity.as_ref().map(|a| a.procs.get(&p.pid).copied().unwrap_or(pms::activity::Rates::SOON)),
+        let running = |p: &pms::procs::Proc, about: &'static str| {
+            let was = before.0.iter().find(|(pid, ..)| *pid == p.pid);
+            let cpu = was.map(|(_, busy, _)| pms::procs::share(*busy, p.busy, apart));
+            let split = cpu.zip(was.and_then(|(.., had)| *had)).zip(had_now(p.pid)).and_then(|((cpu, before), now)| pms::cores::split(cpu, before, now));
+            Running {
+                name: if p.pid == std::process::id() { format!("{} {}", p.name, HERE.t()) } else { p.name.clone() },
+                depth: p.depth,
+                cpu,
+                split,
+                memory: p.private,
+                // One that isn't using a card at all is using none of it: which is known, where the counters are.
+                gpu: graphics.as_ref().map(|g| g.get(&p.pid).cloned().unwrap_or_default()),
+                about,
+                sandbox: pms::sandbox::of_process(p.pid),
+                // One that's only now there has nothing to say until the next look.
+                activity: activity.as_ref().map(|a| a.procs.get(&p.pid).copied().unwrap_or(pms::activity::Rates::SOON)),
+            }
         };
         self.procs = now.iter().map(|p| running(p, "")).collect();
         self.theirs = theirs.iter().map(|(p, about)| running(p, about)).collect();
-        self.procs_before = (now.iter().chain(theirs.iter().map(|(p, _)| p)).map(|p| (p.pid, p.busy)).collect(), Instant::now());
+        self.procs_before = (now.iter().chain(theirs.iter().map(|(p, _)| p)).map(|p| (p.pid, p.busy, had_now(p.pid))).collect(), Instant::now());
         self.taskbar = activity.as_ref().and_then(|a| a.taskbar);
         self.pc = activity.map(|a| a.pc);
         self.follow_disk();

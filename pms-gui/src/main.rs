@@ -831,14 +831,35 @@ impl Gui {
         // A figure, at the right of its column, with what it says to whoever points at it. Each column is as wide as its
         // heading wants: a grid's last column has no width of its own for anything to be at the right of.
         const WIDE: [f32; 6] = [52.0, 72.0, 92.0, 88.0, 72.0, 124.0];
-        let figure = |ui: &mut egui::Ui, column: usize, text: RichText, hint: &str| {
-            ui.allocate_ui_with_layout(egui::vec2(WIDE[column], ui.spacing().interact_size.y), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        let place = |ui: &mut egui::Ui, wide: f32, text: RichText, hint: &str| {
+            ui.allocate_ui_with_layout(egui::vec2(wide, ui.spacing().interact_size.y), egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let said = ui.label(text);
                 if !hint.is_empty() {
                     said.on_hover_text(hint);
                 }
             });
         };
+        // On a PC with both kinds of core (pms::cores), the share of the processors is two figures, what was had on the
+        // performance cores and what on the efficient ones: each at the right of its half of a place twice as wide, with a
+        // dashed line between the two, which runs on into the gap between one row and the next. A row that has only the one
+        // figure (the taskbar thread's, which Windows doesn't count by core) has it across both halves. The halves are as
+        // narrow as a share under a hundred allows, and the last column gives up the room its heading doesn't use, so that
+        // the table stays in the window.
+        const HALF: f32 = 46.0;
+        const BETWEEN: f32 = 13.0;
+        let two = self.m.cores.split().is_some();
+        let figure = |ui: &mut egui::Ui, column: usize, text: RichText, hint: &str| place(ui, if two && column == WIDE.len() - 1 { WIDE[column] - 12.0 } else { WIDE[column] }, text, hint);
+        let halves = |ui: &mut egui::Ui, performance: (RichText, &str), efficient: (RichText, &str)| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                place(ui, HALF, performance.0, performance.1);
+                let (line, _) = ui.allocate_exact_size(egui::vec2(BETWEEN, ui.spacing().interact_size.y), egui::Sense::hover());
+                let (top, bottom) = (line.center_top() - egui::vec2(0.0, 2.5), line.center_bottom() + egui::vec2(0.0, 2.5));
+                ui.painter().extend(egui::Shape::dashed_line(&[top, bottom], egui::Stroke::new(1.0, Color32::from_gray(95)), 3.0, 3.0));
+                place(ui, HALF, efficient.0, efficient.1);
+            });
+        };
+        let across = |ui: &mut egui::Ui, text: RichText, hint: &str| place(ui, 2.0 * HALF + BETWEEN, text, hint);
         // None of something, to the last place shown, is said quietly, as the other window's tables say it.
         let faded = |text: String| {
             let nothing = text.starts_with(|c: char| c.is_ascii_digit()) && text.chars().all(|c| matches!(c, '0' | '.' | '%'));
@@ -848,7 +869,12 @@ impl Gui {
         egui::Grid::new("activity").num_columns(7).striped(true).spacing([16.0, 5.0]).show(ui, |ui| {
             ui.label(RichText::new(s::GENERAL_NAME.t()).color(DIM));
             for (i, (heading, help)) in copy::ACTIVITY_COLUMNS.into_iter().enumerate() {
-                figure(ui, i, RichText::new(heading.t()).color(DIM), help.t());
+                if i == 0 && two {
+                    let [performance, efficient] = copy::CORES.map(|(heading, help)| (RichText::new(heading.t()).color(DIM), help.t()));
+                    halves(ui, performance, efficient);
+                } else {
+                    figure(ui, i, RichText::new(heading.t()).color(DIM), help.t());
+                }
             }
             ui.end_row();
             let (procs, theirs) = (&self.m.procs, &self.m.theirs);
@@ -857,7 +883,11 @@ impl Gui {
                 let kinds = copy::activity_kinds(&rates).unwrap_or_default();
                 ui.label(format!("{}{}", "    ".repeat(p.depth), p.name));
                 for (i, text) in copy::activity_row(p.cpu, &rates).into_iter().enumerate() {
-                    figure(ui, i, faded(text), if i == copy::ACTIVITY_GPU_JOBS { &kinds } else { "" });
+                    match copy::cpu(p.cpu, p.split) {
+                        copy::Cpu::Two(performance, efficient) if i == 0 => halves(ui, (faded(performance), ""), (faded(efficient), "")),
+                        copy::Cpu::One(_) if i == 0 && two => across(ui, faded(text), ""),
+                        _ => figure(ui, i, faded(text), if i == copy::ACTIVITY_GPU_JOBS { &kinds } else { "" }),
+                    }
                 }
                 ui.end_row();
                 // Under Explorer's row, which is the first of what isn't ours whenever there's a taskbar: the thread that draws it.
@@ -865,7 +895,7 @@ impl Gui {
                     let (name, about) = copy::ACTIVITY_THREAD;
                     ui.label(format!("    {}", name.t())).on_hover_text(about.t());
                     for (i, text) in copy::activity_thread_row(thread).into_iter().enumerate() {
-                        figure(ui, i, faded(text), "");
+                        if i == 0 && two { across(ui, faded(text), "") } else { figure(ui, i, faded(text), "") }
                     }
                     ui.end_row();
                 }
@@ -878,6 +908,10 @@ impl Gui {
                 ui.add(egui::Label::new(text).wrap());
             };
             said(ui, RichText::new(copy::ACTIVITY_DASH.t()).small().color(DIM));
+            // On a PC with both kinds of core: what the two columns of CPU are, and that it's a try-out where it is one.
+            for note in copy::cores_note(self.m.cores) {
+                said(ui, RichText::new(note).small().color(DIM));
+            }
             // The whole PC's, which are everybody's: apart from the table, and said to be.
             if let Some(pc) = &self.m.pc {
                 let (title, about) = copy::ACTIVITY_WHOLE_PC;
@@ -890,7 +924,7 @@ impl Gui {
             }
             egui::CollapsingHeader::new(RichText::new(s::GENERAL_SHOW_MORE.t()).small()).id_salt("activity-more").show(ui, |ui| {
                 said(ui, RichText::new(copy::ACTIVITY_ABOUT.t()).color(DIM));
-                for (heading, help) in copy::ACTIVITY_COLUMNS.iter().skip(1).chain(&[copy::ACTIVITY_THREAD]) {
+                for (heading, help) in copy::CORES.iter().filter(|_| two).chain(copy::ACTIVITY_COLUMNS.iter().skip(1)).chain(&[copy::ACTIVITY_THREAD]) {
                     said(ui, RichText::new(format!("{}: {}", heading.t(), help.t())).color(DIM));
                 }
             });

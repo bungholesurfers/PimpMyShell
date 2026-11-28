@@ -573,6 +573,16 @@ mod tests {
         assert_ne!(name(Helper::Twatch), name(Helper::Poom));
     }
 
+    /// The Sandbox page says which environment variables a helper starts with: every one pms-spawn makes it is named there, so
+    /// that a change to that list is a change to what the page says.
+    #[test]
+    fn the_sandbox_page_names_every_variable_a_helper_starts_with() {
+        let said = crate::lang::settings::SANDBOX_ALWAYS.of(0);
+        for name in pms_spawn::SYSTEM.iter().chain(&pms_spawn::FROM_PARENT) {
+            assert!(said.contains(name), "{name} isn't in what the Sandbox page says every helper gets (sandbox_always): {said}");
+        }
+    }
+
     #[test]
     fn capabilities_and_containers_have_sids() {
         let install = capability(INSTALL_FILES).expect("ours");

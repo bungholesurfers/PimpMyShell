@@ -287,6 +287,42 @@ pub fn activity_pc(pc: &pms::activity::PcRates) -> [String; 2] {
     [display, s::ACTIVITY_INTERRUPTS.with(&[("interrupts", &told(pc.interrupts, 0)), ("deferred", &told(pc.deferred, 0)), ("percent", &told(pc.in_them, 1))])]
 }
 
+/// A process's share of the processors on a PC with both kinds of core (pms::cores), where it's two columns, the
+/// performance cores' first: each one's heading, and the line that says what it is to whoever points at it.
+pub const CORES: [(Id, Id); 2] = [(s::GENERAL_P_CORES, s::GENERAL_P_CORES_HELP), (s::GENERAL_E_CORES, s::GENERAL_E_CORES_HELP)];
+
+/// A process's share of the processors, as a table has it: one figure, or the two it had on each kind of core.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Cpu {
+    One(String),
+    Two(String, String),
+}
+
+/// A process's share of the processors as a table has it. It's two figures only where both are known (`split`, which there
+/// is only on a PC with both kinds of core): otherwise the one there always was, across both columns where there are two,
+/// and nothing at all for a process that's only just been seen.
+pub fn cpu(cpu: Option<f32>, split: Option<pms::cores::Split>) -> Cpu {
+    let share = |share: f32| format!("{share:.2}%");
+    match (cpu, split) {
+        (Some(_), Some(split)) => Cpu::Two(share(split.performance), share(split.efficient)),
+        (cpu, _) => Cpu::One(cpu.map_or_else(String::new, share)),
+    }
+}
+
+/// What's said under the processes of the two columns, on a PC where there are two: what they are; before that, when it's
+/// only being tried (`PMS_HYBRID`), that it is, and what's shown instead. And where there are both kinds of core and
+/// still one column, why. Nothing on any other PC.
+pub fn cores_note(how: pms::cores::How) -> Vec<String> {
+    use pms::cores::How;
+    let counted = |text: Id, kinds: pms::cores::Kinds| text.with(&[("performance", &kinds.performance), ("efficient", &kinds.efficient)]);
+    match how {
+        How::Whole => Vec::new(),
+        How::Untold(kinds) => vec![counted(s::GENERAL_CORES_UNTOLD, kinds)],
+        How::Mixed(kinds) => vec![counted(s::GENERAL_CORES, kinds)],
+        How::TryOut(kinds) => vec![s::GENERAL_CORES_TRY_OUT.t().to_string(), counted(s::GENERAL_CORES, kinds)],
+    }
+}
+
 /// The small print for what floats behind the settings window (dollars.rs).
 pub const LEGAL: &str = include_str!("legal.txt");
 
@@ -573,6 +609,30 @@ mod tests {
             assert!(!heading.t().is_empty() && !heading.t().ends_with('.') && help.t().ends_with('.') && help.t().len() > 40, "{}", heading.t());
         }
         assert!(ACTIVITY_COLUMNS[ACTIVITY_GPU_JOBS].0 == s::ACTIVITY_GPU_JOBS);
+    }
+
+    #[test]
+    fn a_share_is_two_figures_only_where_both_are_known() {
+        use pms::cores::{How, Kinds, Split};
+        // One figure, as on any PC; and nothing for a process that's only just been seen.
+        assert_eq!(cpu(Some(1.5), None), Cpu::One("1.50%".into()));
+        assert_eq!(cpu(None, None), Cpu::One(String::new()));
+        assert_eq!(cpu(None, Some(Split { performance: 1.0, efficient: 2.0 })), Cpu::One(String::new()));
+        // Two, the performance cores' first; and none of one is a figure like any other.
+        assert_eq!(cpu(Some(1.5), Some(Split { performance: 0.25, efficient: 1.25 })), Cpu::Two("0.25%".into(), "1.25%".into()));
+        assert_eq!(cpu(Some(0.004), Some(Split { performance: 0.0, efficient: 0.004 })), Cpu::Two("0.00%".into(), "0.00%".into()));
+        // Under the table: nothing where the cores are alike; how many of each where they aren't; and a try-out says it is one first.
+        let kinds = Kinds { performance: 8, efficient: 4 };
+        assert!(cores_note(How::Whole).is_empty());
+        for (how, lines) in [(How::Mixed(kinds), 1), (How::Untold(kinds), 1), (How::TryOut(kinds), 2)] {
+            let note = cores_note(how);
+            assert!(note.len() == lines && note.iter().all(|line| !line.contains('{') && line.ends_with('.')), "{note:?}");
+            assert!(note.last().unwrap().contains('8') && note.last().unwrap().contains('4'), "{note:?}");
+        }
+        assert!(cores_note(How::TryOut(kinds))[0].contains("PMS_HYBRID") && cores_note(How::TryOut(kinds))[1] == cores_note(How::Mixed(kinds))[0]);
+        for (heading, help) in CORES {
+            assert!(!heading.t().is_empty() && !heading.t().ends_with('.') && help.t().ends_with('.') && help.t().len() > 40, "{}", heading.t());
+        }
     }
 
     #[test]
