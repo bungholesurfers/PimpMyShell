@@ -151,7 +151,7 @@ pub enum Button {
 }
 
 /// The channels there are, and what a remote calls them.
-pub const CHANNELS: [(u32, &str); 7] = [(2, "TEST CARD"), (3, "CRAB"), (4, "STATIC"), (5, "PIMPCAST"), (ISS_CHANNEL, "NUMBER ONE"), (GAME_CHANNEL, "PIMPBOX"), (1295, "MIDNIGHT")];
+pub const CHANNELS: [(u32, &str); 7] = [(2, "TEST CARD"), (3, "CRAB"), (4, "STATIC"), (5, "THC"), (ISS_CHANNEL, "NUMBER ONE"), (GAME_CHANNEL, "PIMPBOX"), (1295, "MIDNIGHT")];
 /// The console's channel. It was 6, until Number One came.
 pub const GAME_CHANNEL: u32 = 304;
 /// Number One: the ISS's urine tank.

@@ -170,6 +170,47 @@ fn strip(c: &mut Canvas, ms: i64) {
     }
 }
 
+/// The forecast's headline letters: bold, nine dots tall with strokes two wide, each as wide as it needs. The TVs' own letters
+/// (three by five) made twice as big blur G, N and R into each other at a set's size; these keep them apart, and stay as
+/// hard-edged as the rest of the picture.
+const HEADLINE: [(char, [&str; 9]); 8] = [
+    ('I', ["##", "##", "##", "##", "##", "##", "##", "##", "##"]),
+    ('T', ["######", "######", "..##..", "..##..", "..##..", "..##..", "..##..", "..##..", "..##.."]),
+    ('G', [".####.", "##..##", "##....", "##....", "##.###", "##..##", "##..##", "##..##", ".####."]),
+    ('O', [".####.", "##..##", "##..##", "##..##", "##..##", "##..##", "##..##", "##..##", ".####."]),
+    ('N', ["##...##", "###..##", "###..##", "####.##", "##.####", "##..###", "##..###", "##...##", "##...##"]),
+    ('R', ["#####.", "##..##", "##..##", "##..##", "#####.", "####..", "##.##.", "##..##", "##..##"]),
+    ('A', [".####.", "##..##", "##..##", "##..##", "######", "##..##", "##..##", "##..##", "##..##"]),
+    ('!', ["##", "##", "##", "##", "##", "##", "..", "##", "##"]),
+];
+/// A space between the headline's words.
+const HEADLINE_SPACE: usize = 3;
+
+/// How wide `text` is in the headline's letters, a dot between each two.
+fn headline_width(text: &str) -> usize {
+    let each = text.chars().map(|ch| HEADLINE.iter().find(|(c, _)| *c == ch).map_or(HEADLINE_SPACE, |(_, rows)| rows[0].len()));
+    each.clone().sum::<usize>() + each.count().saturating_sub(1)
+}
+
+/// `text` in the headline's letters, white, across the middle of the forecast's panel (x 18 to 64), its top at `y`.
+fn headline(c: &mut Canvas, text: &str, y: usize) {
+    let mut x = 18 + (46 - headline_width(text).min(46)) / 2;
+    for ch in text.chars() {
+        let Some((_, rows)) = HEADLINE.iter().find(|(c, _)| *c == ch) else {
+            x += HEADLINE_SPACE + 1;
+            continue;
+        };
+        for (ry, row) in rows.iter().enumerate() {
+            for (rx, dot) in row.bytes().enumerate() {
+                if dot == b'#' {
+                    c.set(x + rx, y + ry, WHITE);
+                }
+            }
+        }
+        x += rows[0].len() + 1;
+    }
+}
+
 fn forecast(c: &mut Canvas, ms: i64) {
     sky(c);
     // Left: where, now, and the map.
@@ -201,8 +242,8 @@ fn forecast(c: &mut Canvas, ms: i64) {
     for y in 0..4 {
         rect(c, 64 - (4 - y) * 2, 26 - y, (4 - y) * 2, 1, AMBER);
     }
-    c.text("IT GON", 18, 6, 2, WHITE, false);
-    c.text("RAIN!", 22, 16, 2, WHITE, false);
+    headline(c, "IT GON", 7);
+    headline(c, "RAIN!", 17);
     rect(c, 18, 27, 46, 6, YELLOW);
     c.text("TODAY: WET", 19, 28, 1, INK, false);
     for (i, tall) in [6usize, 5, 3].into_iter().enumerate() {
@@ -867,12 +908,20 @@ mod tests {
 
     #[test]
     fn every_word_has_its_letters_and_fits() {
-        for line in ["HEADEND 069", "UPTOWN CABLE", "PIMPCAST", INITIALS, NAME, "TODAY: WET", "HOOD", "NOW", "69", CRAWL] {
+        for line in ["HEADEND 069", "UPTOWN CABLE", INITIALS, NAME, "TODAY: WET", "HOOD", "NOW", "69", CRAWL] {
             for ch in line.chars().filter(|c| *c != ' ') {
                 assert_ne!(glyph(ch), [0; 5], "{ch}");
             }
         }
-        assert!(text_width("IT GON", 2) <= 46);
+        // The headline's letters are all there, each of its rows as wide as its first, and both lines fit the panel.
+        for line in ["IT GON", "RAIN!"] {
+            for ch in line.chars().filter(|c| *c != ' ') {
+                let (_, rows) = HEADLINE.iter().find(|(c, _)| *c == ch).unwrap_or_else(|| panic!("no headline letter {ch}"));
+                assert!(rows.iter().all(|r| r.len() == rows[0].len()), "{ch}");
+            }
+            assert!(headline_width(line) <= 46, "{line}: {}", headline_width(line));
+        }
+        assert_eq!(headline_width("IT GON"), 35);
     }
 
     #[test]
