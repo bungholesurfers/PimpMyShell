@@ -312,15 +312,16 @@ pub fn later(r: [f64; 3], v: [f64; 3], dt: f64) -> ([f64; 3], [f64; 3]) {
     carried(r, v, dt).unwrap_or((r, v))
 }
 
-/// `sky`, for planets that are each in a given direction (of any length).
-fn placed(r: [f64; 3], v: [f64; 3], planets: &[(Planet, [f64; 3])]) -> Vec<(Planet, f32, f32)> {
+/// `sky`, for things that are each in a given direction (of any length): planets, and the stars too (stars.rs), which are
+/// placed the same way so that each planet's among the stars it's really among.
+pub(super) fn placed<T: Copy>(r: [f64; 3], v: [f64; 3], planets: &[(T, [f64; 3])]) -> Vec<(T, f32, f32)> {
     let (Some(up), Some(going)) = (unit(r), unit(v)) else { return Vec::new() };
     // The way the station's going over the ground: none, for one going straight up or down.
     let level = mix(going, 1.0, up, -dot(going, up));
     let Some(ahead) = Some(level).filter(|level| dot(*level, *level) > 1e-18).and_then(unit) else { return Vec::new() };
     // To the left of somebody on the ground who faces the way the station goes.
     let left = cross(up, ahead);
-    let place = |(planet, way): &(Planet, [f64; 3])| {
+    let place = |(planet, way): &(T, [f64; 3])| {
         let way = unit(*way).filter(|way| apart(*way, up) <= RADIUS)?;
         let (across, down) = (0.5 + ACROSS * dot(way, ahead), 0.5 - DOWN * dot(way, left));
         Some((*planet, across.clamp(0.0, 1.0) as f32, down.clamp(0.0, 1.0) as f32))

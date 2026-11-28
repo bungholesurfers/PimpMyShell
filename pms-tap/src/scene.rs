@@ -1,6 +1,7 @@
 //! PTV's own notification cards (toast.rs, `style=ptv-fill` and `style=ptv-drain`): the card is a window on space, black, with
-//! stars that blink and the planets that are in the sky just now (the daemon says which, and where: those somebody under the
-//! station would see; Saturn's ring glints), an eight ball that goes round every two minutes by the clock, and it's a tank.
+//! the stars and the planets that are in the sky just now (the daemon says which, and where: those somebody under the station
+//! would see, the stars as bright as they are and of their own colors, twinkling; Saturn's ring glints), an eight ball that
+//! goes round every two minutes by the clock, and it's a tank.
 //! When somebody's gone, it fills: a yellow sea rises from its floor to its top over exactly as long as the card stays, which
 //! is the card's countdown. When the tank's been flushed, it starts full and drains to nothing, as exactly.
 //!
@@ -292,10 +293,45 @@ pub(crate) struct Parts {
     pub(crate) layers: Vec<UIElement>,
     sky: UIElement,
     sea: UIElement,
+    /// The stars the daemon's said are up: none, for a card that's to have stars of its own, anywhere.
+    stars: Vec<Star>,
     planets: Vec<Placed>,
     oddity: Option<UIElement>,
     /// The ball's holder, which goes where the ball goes; and the ball's pictures in it, one for each turn of it (or the one).
     ball: Option<(UIElement, Vec<UIElement>)>,
+}
+
+/// A star the daemon's said is in the sky: where it is across the card and down it, how bright (its magnitude: the less, the
+/// brighter), and its color, as one of `STAR_COLORS`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Star {
+    across: f32,
+    down: f32,
+    magnitude: f32,
+    color: u8,
+}
+
+/// The colors a star can be, from blue-white to red (pms's iss/stars.rs says which of them a star is, from its B-V).
+const STAR_COLORS: [u32; 5] = [0xB4_CC_FF, 0xFF_FF_FF, 0xFF_F2_C4, 0xFF_CC_8C, 0xFF_A2_84];
+
+/// What the daemon calls a star in a card's `sky=`: `*`, its color, and its magnitude with its sign (`*1-1.5` is Sirius).
+/// Its color and its magnitude from that; none, for anything that isn't a star's name (a planet's).
+pub fn star(name: &str) -> Option<(u8, f32)> {
+    let rest = name.strip_prefix('*')?;
+    let color = rest.chars().next()?.to_digit(10).filter(|c| (*c as usize) < STAR_COLORS.len())? as u8;
+    let magnitude = rest[1..].parse::<f32>().ok().filter(|m| m.is_finite())?;
+    Some((color, magnitude))
+}
+
+/// How a star of a magnitude is drawn: whether it's a cross of light (the few brightest: Sirius, Vega, and their like), how
+/// big across in DIPs, and how bright at its brightest (0 to 1). Down to magnitude 3, which is as faint as the daemon sends.
+fn star_look(magnitude: f32) -> (bool, f32, f32) {
+    match magnitude {
+        m if m < 0.6 => (true, if m < 0.0 { 9.0 } else { 7.0 }, 1.0),
+        m if m < 1.4 => (false, 2.0, 1.0),
+        m if m < 2.2 => (false, 1.5, 1.0),
+        m => (false, 1.0, (1.0 - (m - 2.2) * 0.45).clamp(0.55, 1.0)),
+    }
 }
 
 fn layer() -> R<Canvas> {
@@ -305,8 +341,8 @@ fn layer() -> R<Canvas> {
 }
 
 /// The scene's elements, for a display of `px` pixels a DIP: with the planets that are in the `sky` (each by its name, and
-/// where it is across the card and down it), or all of them in a row if nobody's said. A picture that isn't there (the
-/// daemon hasn't put it there) is left out, and the rest goes on.
+/// where it is across the card and down it), or all of them in a row if nobody's said; and the stars that are in it (`star`).
+/// A picture that isn't there (the daemon hasn't put it there) is left out, and the rest goes on.
 pub(crate) fn parts(kind: Kind, px: f64, sky: Option<&[(String, f32, f32)]>) -> R<Parts> {
     let folder = crate::data_dir();
     let picture = |file: &str, wide: f32, tall: f32, tell: bool| -> Option<UIElement> {
@@ -363,7 +399,8 @@ pub(crate) fn parts(kind: Kind, px: f64, sky: Option<&[(String, f32, f32)]>) -> 
         Some((holder, frames))
     };
     let e = |c: &Canvas| -> R<UIElement> { c.cast().map_err(w) };
-    Ok(Parts { kind, layers: vec![e(&sky_layer)?, e(&planets_layer)?, e(&float)?, e(&sea)?], sky: e(&sky_layer)?, sea: e(&sea)?, planets, oddity, ball })
+    let stars = sky.unwrap_or_default().iter().filter_map(|(name, across, down)| star(name).map(|(color, magnitude)| Star { across: across.clamp(0.0, 1.0), down: down.clamp(0.0, 1.0), magnitude, color })).collect();
+    Ok(Parts { kind, layers: vec![e(&sky_layer)?, e(&planets_layer)?, e(&float)?, e(&sea)?], sky: e(&sky_layer)?, sea: e(&sea)?, stars, planets, oddity, ball })
 }
 
 /// A scene that's going: its numbers, which the card's countdown starts and stops (`run`, `hold`), and the splash's drops.
@@ -559,26 +596,44 @@ pub(crate) fn animate(parts: &Parts, card: &Visual) -> R<Scene> {
         Ok(e)
     };
 
-    // --- The sky: stars that blink, most of them a point, a few a cross of light.
+    // --- The sky: stars that blink, most of them a point, a few a cross of light. The real ones, where the daemon's said
+    // which are up: each where it is, as big and as bright as it is, and its own color; the faintest first, so that the
+    // brightest are in front. Or, where it hasn't (it doesn't know where the station is, or the card's made by hand), 34 of
+    // the card's own, put anywhere.
     let sky = hung(&c, &parts.sky, card)?;
-    let colors = [rgb(0xFF_FF_FF, 0xFF), rgb(0xBF_D8_FF, 0xFF), rgb(0xFF_F1_B8, 0xFF), rgb(0xFF_C8_C0, 0xFF)];
-    for i in 0..34u32 {
-        let color = colors[(dealt(i * 7 + 3) * 3.99) as usize];
-        let side = [1.0, 1.0, 1.0, 1.5, 2.0][(dealt(i * 7 + 4) * 4.99) as usize];
-        let star: Visual = if i < 4 {
-            cross(&c, color, 7.0, 1.0)?.cast().map_err(w)?
+    let own = [0xFF_FF_FF, 0xBF_D8_FF, 0xFF_F1_B8, 0xFF_C8_C0];
+    // Each: where, its color, whether it's a cross, how big, how bright at its dimmest and its brightest.
+    let stars: Vec<(f32, f32, u32, bool, f32, f32, f32)> = if parts.stars.is_empty() {
+        (0..34u32)
+            .map(|i| {
+                let side = [1.0, 1.0, 1.0, 1.5, 2.0][(dealt(i * 7 + 4) * 4.99) as usize];
+                (0.02 + 0.96 * dealt(i * 7 + 1), 0.08 + 0.84 * dealt(i * 7 + 2), own[(dealt(i * 7 + 3) * 3.99) as usize], i < 4, if i < 4 { 7.0 } else { side }, 0.18 + 0.4 * dealt(i * 7 + 5), 1.0)
+            })
+            .collect()
+    } else {
+        // A real star twinkles: it doesn't go nearly out, as one of the card's own does.
+        parts.stars.iter().rev().enumerate().map(|(i, s)| {
+            let (crossed, side, bright) = star_look(s.magnitude);
+            (s.across, s.down, STAR_COLORS[s.color as usize % STAR_COLORS.len()], crossed, side, bright * (0.45 + 0.3 * dealt(i as u32 * 7 + 5)), bright)
+        }).collect()
+    };
+    for (i, (across, down, color, crossed, side, dim, bright)) in stars.into_iter().enumerate() {
+        let i = i as u32;
+        let color = rgb(color, 0xFF);
+        let star: Visual = if crossed {
+            cross(&c, color, side, 1.0)?.cast().map_err(w)?
         } else {
             let point = crate::stage::sprite(&c)?;
             point.SetBrush(&solid(&c, color)?).map_err(w)?;
             point.SetSize(Vector2 { X: side, Y: side }).map_err(w)?;
             point.cast().map_err(w)?
         };
-        star.SetRelativeOffsetAdjustment(Vector3 { X: 0.02 + 0.96 * dealt(i * 7 + 1), Y: 0.08 + 0.84 * dealt(i * 7 + 2), Z: 0.0 }).map_err(w)?;
+        star.SetRelativeOffsetAdjustment(Vector3 { X: across, Y: down, Z: 0.0 }).map_err(w)?;
         // Dim, bright, dim: each at its own pace, and not together.
-        let (dim, period) = (0.18 + 0.4 * dealt(i * 7 + 5), 1300 + (dealt(i * 7 + 6) * 3100.0) as i64);
+        let period = 1300 + (dealt(i * 7 + 6) * 3100.0) as i64;
         let blink = c.CreateScalarKeyFrameAnimation().map_err(w)?;
         blink.InsertKeyFrame(0.0, dim).map_err(w)?;
-        blink.InsertKeyFrameWithEasingFunction(0.5, 1.0, &linear).map_err(w)?;
+        blink.InsertKeyFrameWithEasingFunction(0.5, bright, &linear).map_err(w)?;
         blink.InsertKeyFrameWithEasingFunction(1.0, dim, &linear).map_err(w)?;
         blink.SetDuration(ms(period)).map_err(w)?;
         blink.SetIterationBehavior(AnimationIterationBehavior::Forever).map_err(w)?;
@@ -865,5 +920,22 @@ mod tests {
             assert!(ART.contains(&file.as_str()), "{file}");
         }
         assert_eq!(ART.len(), PLANETS.len() + 2 + BALL_FRAMES);
+    }
+
+    #[test]
+    fn a_star_is_known_by_its_name_and_drawn_as_bright_as_it_is() {
+        assert_eq!(star("*1-1.5"), Some((1, -1.5)));
+        assert_eq!(star("*4+0.5"), Some((4, 0.5)));
+        assert_eq!(star("*0+3.0"), Some((0, 3.0)));
+        // A planet isn't one, nor a color there isn't, nor a magnitude that isn't a number.
+        assert_eq!((star("saturn"), star("*"), star("*5+1.0"), star("*1"), star("*1bright"), star("*1NaN"), star("")), (None, None, None, None, None, None, None));
+        // No planet's called as a star is.
+        assert!(PLANETS.iter().all(|p| star(p.0).is_none()));
+        // The brighter, the bigger: and only the faintest are less than fully bright, none so that it's lost.
+        let looks: Vec<(bool, f32, f32)> = [-1.46, 0.03, 0.5, 0.98, 1.7, 2.2, 2.6, 3.0].map(star_look).to_vec();
+        assert!(looks[0].0 && looks[1].0 && looks[2].0 && looks[3..].iter().all(|l| !l.0), "a cross for the few brightest");
+        assert!(looks[0].1 > looks[1].1, "and Sirius's is the biggest");
+        assert!(looks[3..].windows(2).all(|two| two[0].1 >= two[1].1 && two[0].2 >= two[1].2));
+        assert!(looks.iter().all(|l| (0.55..=1.0).contains(&l.2)) && looks[7].2 < 0.7 && looks[5].2 == 1.0);
     }
 }

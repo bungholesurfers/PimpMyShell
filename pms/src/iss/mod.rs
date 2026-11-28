@@ -51,6 +51,7 @@ pub mod plan;
 mod planets;
 mod reel;
 mod solid;
+mod stars;
 mod throne;
 pub mod tlcp;
 
@@ -329,6 +330,21 @@ fn aired(rise: Rise) {
 /// From where the station was at the last look, carried on along its orbit to now (planets.rs). None if no look's said where
 /// it is yet, or the last that did is too old to go by: the card then has every planet, in a row.
 pub fn sky_now() -> Option<String> {
+    let (r, v, now) = over_now()?;
+    Some(planets::sky(r, v, now).iter().map(|(planet, across, down)| format!("{}:{across:.3}:{down:.3}", planet.name())).collect::<Vec<_>>().join(","))
+}
+
+/// The stars in that sky, as the TAP's told them, to go in the card's `sky=` with the planets (`stars::said`): the real ones,
+/// the brightest that are up, each where it is. None when `sky_now` has none: the card then has stars of its own, anywhere.
+pub fn stars_now() -> Option<String> {
+    let (r, v, _) = over_now()?;
+    Some(stars::said(&stars::sky(r, v)))
+}
+
+/// Where the station is now and how it's moving (km and km/s, in its own frame), and when now is: from where it was at the
+/// last look, carried on along its orbit (planets.rs). None if no look's said where it is yet, or the last that did is too
+/// old to go by.
+fn over_now() -> Option<([f64; 3], [f64; 3], i64)> {
     let orbit = FEED.lock().ok()?.now.reading.as_ref()?.orbit?;
     let now = unix();
     // Three hours on, what's left out of the working (the Earth's bulge, the air's drag) is still under a degree.
@@ -336,7 +352,7 @@ pub fn sky_now() -> Option<String> {
         return None;
     }
     let (r, v) = planets::later(orbit.r, orbit.v, (now - orbit.at) as f64);
-    Some(planets::sky(r, v, now).iter().map(|(planet, across, down)| format!("{}:{across:.3}:{down:.3}", planet.name())).collect::<Vec<_>>().join(","))
+    Some((r, v, now))
 }
 
 /// How long a flush's notification waits for the TVs, in seconds: the alarm, and the homage on a toilet.

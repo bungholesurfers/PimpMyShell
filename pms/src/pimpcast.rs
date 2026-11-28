@@ -19,9 +19,17 @@ const STEP: i64 = 66;
 /// How fast the logo turns about each axis, in radians a millisecond.
 const TURNS: [f32; 3] = [-0.9 / 1900.0, 0.8 / 1900.0, -0.7 / 1900.0];
 const CRAWL: &str = "IT GON RAIN!   BRING YO UMBRELLA, PLAYA   69 AND DRIPPIN   ";
-/// The channel the forecast's on, as its strip says it: in two halves, and how long each is up, in ms.
-const NAME: [&str; 2] = ["THE HUSTLE", "CHANNEL"];
-const NAME_MS: (i64, i64) = (2000, 1500);
+/// The channel the forecast's on, as its strip says it: its initials, held for `NAME_HOLDS` ms, and then all of its name going by
+/// once, right to left, a pixel every `NAME_STEP` ms; and round again. Its first `STRUCK` letters are struck out: it was THE
+/// HUSTLE CHANNEL until somebody corrected it.
+const INITIALS: &str = "THC";
+const NAME: &str = "THE DA HUSTLE CHANNEL";
+const STRUCK: usize = 3;
+const NAME_HOLDS: i64 = 4000;
+const NAME_STEP: i64 = 55;
+/// What's struck out is paler than the rest, and the line through it is red.
+const PALE: [u8; 3] = [150, 176, 226];
+const STRIKE: [u8; 3] = [240, 64, 56];
 
 const GRAY: [u8; 3] = [216, 216, 216];
 const BAND: [u8; 3] = [16, 16, 16];
@@ -125,10 +133,47 @@ fn sky(c: &mut Canvas) {
     }
 }
 
+/// How long the strip's turn is, in ms: its initials held, and its name all the way across and off.
+fn name_turn() -> i64 {
+    NAME_HOLDS + (W + text_width(NAME, 1)) as i64 * NAME_STEP
+}
+
+/// The strip along the top, the screen's whole width, `ms` into the forecast: the channel's initials, in the middle; and then
+/// its name going by, which is longer than the screen (21 letters, where 16 fit), the letters that were struck out with a line
+/// through them.
+fn strip(c: &mut Canvas, ms: i64) {
+    rect(c, 0, 0, W, 6, STRIP);
+    let t = ms.rem_euclid(name_turn());
+    if t < NAME_HOLDS {
+        c.text(INITIALS, (W - text_width(INITIALS, 1)) / 2, 1, 1, WHITE, false);
+        return;
+    }
+    // Where the name's left side is: off the right side at first, and its own width off the left at the last.
+    let x0 = W as i64 - (t - NAME_HOLDS) / NAME_STEP;
+    let mut dot = |x: i64, y: usize, color: [u8; 3]| {
+        if (0..W as i64).contains(&x) {
+            c.set(x as usize, y, color);
+        }
+    };
+    for (i, ch) in NAME.chars().enumerate() {
+        for (ry, row) in glyph(ch).iter().enumerate() {
+            for rx in 0..3 {
+                if row & (4 >> rx) != 0 {
+                    dot(x0 + (i * 4 + rx) as i64, 1 + ry, if i < STRUCK { PALE } else { WHITE });
+                }
+            }
+        }
+    }
+    // The line, through the letters' middles, a pixel past them each side.
+    for x in -1..=(STRUCK * 4 - 1) as i64 {
+        dot(x0 + x, 3, STRIKE);
+    }
+}
+
 fn forecast(c: &mut Canvas, ms: i64) {
     sky(c);
     // Left: where, now, and the map.
-    rect(c, 0, 5, 18, 7, YELLOW);
+    rect(c, 0, 6, 18, 6, YELLOW);
     c.text("HOOD", 1, 6, 1, INK, false);
     for y in 12..33 {
         rect(c, 0, y, 18, 1, mix([226, 234, 248], [132, 170, 226], (y - 12) as f32 / 21.0));
@@ -151,11 +196,7 @@ fn forecast(c: &mut Canvas, ms: i64) {
             c.set(x, y, if land { if (x + y) % 5 == 0 { [120, 124, 120] } else { [64, 84, 56] } } else { [20, 52, 136] });
         }
     }
-    // Right: the channel's name, what's coming, and the day. The name's THE HUSTLE CHANNEL, which is longer than its strip
-    // (18 letters, where 11 fit): so it's said in two halves, turn about, each in the middle of the strip.
-    rect(c, 18, 0, 46, 6, STRIP);
-    let name = NAME[usize::from(ms.rem_euclid(NAME_MS.0 + NAME_MS.1) >= NAME_MS.0)];
-    c.text(name, 18 + (46 - text_width(name, 1)) / 2, 1, 1, WHITE, false);
+    // Right: what's coming, and the day.
     rect(c, 18, 6, 46, 21, NAVY);
     for y in 0..4 {
         rect(c, 64 - (4 - y) * 2, 26 - y, (4 - y) * 2, 1, AMBER);
@@ -171,6 +212,7 @@ fn forecast(c: &mut Canvas, ms: i64) {
         rect(c, x + 1, 35, 5, 2, WHITE);
         rect(c, x + 9, 41 - tall, 4, tall, [176, 176, 184]);
     }
+    strip(c, ms);
     // The crawl.
     rect(c, 0, 42, W, 6, [24, 24, 28]);
     let width = text_width(CRAWL, 1) as i64 + 1;
@@ -825,7 +867,7 @@ mod tests {
 
     #[test]
     fn every_word_has_its_letters_and_fits() {
-        for line in ["HEADEND 069", "UPTOWN CABLE", "PIMPCAST", NAME[0], NAME[1], "TODAY: WET", "HOOD", "NOW", "69", CRAWL] {
+        for line in ["HEADEND 069", "UPTOWN CABLE", "PIMPCAST", INITIALS, NAME, "TODAY: WET", "HOOD", "NOW", "69", CRAWL] {
             for ch in line.chars().filter(|c| *c != ' ') {
                 assert_ne!(glyph(ch), [0; 5], "{ch}");
             }
@@ -995,16 +1037,35 @@ mod tests {
     }
 
     #[test]
-    fn the_strip_says_the_hustle_channel_in_two_halves() {
-        assert!(NAME.iter().all(|half| text_width(half, 1) <= 44), "each half fits the strip, with a pixel to spare each side");
-        let strip = |ms: i64| {
+    fn the_strip_holds_thc_for_four_seconds_and_then_its_name_goes_by_with_the_struck_out() {
+        // What's in the strip at `ms`: how many pixels of each color, and the leftmost and rightmost that aren't the strip's own.
+        let seen = |ms: i64| {
             let mut px = vec![0u8; W * H * 4];
             forecast(&mut Canvas { w: W, h: H, px: &mut px }, ms);
-            (18..64).flat_map(|x| (0..6).map(move |y| (x, y))).filter(|(x, y)| at(&px, *x, *y) == WHITE).count()
+            let all: Vec<(usize, [u8; 3])> = (0..W).flat_map(|x| (0..6).map(move |y| (x, y))).map(|(x, y)| (x, at(&px, x, y))).collect();
+            assert!(all.iter().all(|(_, color)| [STRIP, WHITE, PALE, STRIKE].contains(color)), "the strip's the screen's whole width, and nothing else is in it");
+            let count = |color: [u8; 3]| all.iter().filter(|(_, c)| *c == color).count();
+            let drawn: Vec<usize> = all.iter().filter(|(_, c)| *c != STRIP).map(|(x, _)| *x).collect();
+            (count(WHITE), count(PALE), count(STRIKE), drawn.iter().min().copied(), drawn.iter().max().copied())
         };
-        let (first, second) = (strip(0), strip(NAME_MS.0));
-        assert!(first > 60 && second > 40 && first != second, "{first} and {second} white pixels");
-        assert_eq!(strip(NAME_MS.0 + NAME_MS.1), first, "and round again");
+        // THC, in the middle, and nothing else, for four seconds.
+        let thc = seen(0);
+        assert_eq!((thc.1, thc.2), (0, 0));
+        assert_eq!((thc.3, thc.4), (Some(26), Some(36)), "11 pixels of letters in the middle of 64");
+        assert_eq!(seen(NAME_HOLDS - 1), thc);
+        // Then the name comes in from the right: the end of its line first, and then its first letters, struck out, at the right side.
+        assert_eq!(seen(NAME_HOLDS), (0, 0, 1, Some(63), Some(63)));
+        let coming = seen(NAME_HOLDS + 14 * NAME_STEP);
+        assert!(coming.0 == 0 && coming.1 > 10 && coming.2 == 13 && coming.3 == Some(49), "{coming:?}");
+        // All of THE and its line (13 across, a pixel past the letters each side) with DA HUSTLE after it, once it's a way in.
+        let across = seen(NAME_HOLDS + 60 * NAME_STEP);
+        assert!(across.0 > 60 && across.1 > 10 && across.2 == 13 && across.3 == Some(3), "{across:?}");
+        // Its last pixel's still there a step before the turn ends, at the left side; and then it's THC again.
+        let last = seen(name_turn() - 1);
+        assert!(last.0 > 0 && last.4 == Some(0), "{last:?}");
+        assert_eq!(seen(name_turn()), thc);
+        // The words on the strip don't wait for the box: a turn's 12 seconds or so, and three go by before it may crash.
+        assert!((11_000..13_000).contains(&name_turn()) && name_turn() * 3 < CRASH);
     }
 
     #[test]

@@ -807,7 +807,7 @@ impl Daemon {
     /// of favorites going live.
     fn do_what_the_sets_asked(&mut self) {
         let asked = crate::twatch::take_asked();
-        if asked.add_set || asked.more_sets.is_some() || !asked.removed.is_empty() || asked.quality != 0 || asked.volume != 0 {
+        if asked.add_set || asked.more_sets.is_some() || !asked.removed.is_empty() || !asked.quality.is_empty() || !asked.volume.is_empty() {
             if let Some((how_many, on)) = asked.more_sets {
                 log(format!("Twatch TV: up to {how_many} sets that come by themselves, switched {}, from the taskbar", if on { "on" } else { "off" }));
             }
@@ -825,8 +825,8 @@ impl Daemon {
                 for (name, fixed) in &asked.removed {
                     crate::twatch::remove_set(config, name, *fixed);
                 }
-                crate::twatch::step_quality(config, asked.quality);
-                crate::twatch::step_volume(config, asked.volume);
+                crate::twatch::step_quality(config, &asked.quality);
+                crate::twatch::step_volume(config, &asked.volume);
             });
         }
         if !asked.went_live.is_empty() {
@@ -2048,9 +2048,12 @@ impl Daemon {
                 tray::ptv_art();
             }
             let sky = if style.starts_with("ptv-") { crate::iss::sky_now() } else { None };
-            if let Some(sky) = &sky {
-                log(format!("PTV's card: in the sky under the station, {}", if sky.is_empty() { "no planet" } else { sky.as_str() }));
-            }
+            // And the stars that are up there, after the planets: the real ones, in place of the card's own.
+            let sky = sky.map(|planets| {
+                let stars = crate::iss::stars_now().unwrap_or_default();
+                log(format!("PTV's card: in the sky under the station, {} and {} stars", if planets.is_empty() { "no planet" } else { planets.as_str() }, stars.split(',').filter(|s| !s.is_empty()).count()));
+                [planets, stars].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(",")
+            });
             match send(&n.command(ms, style, cfg.rings(), sky.as_deref(), &asks)) {
                 Ok(r) if !r.starts_with("error") => {
                     if n.more > 0 {
@@ -2422,6 +2425,9 @@ pub fn run(path: &Path) -> Result<(), String> {
     }
 
     d.screens.stop();
+    // What a remote asked for since the last look goes into the settings all the same: nothing looks again after this.
+    d.do_what_the_tvs_asked();
+    d.do_what_the_sets_asked();
     log(match send("reset") {
         Ok(r) => format!("stopping; {r}"),
         Err(e) => format!("stopping; TAP unreachable ({e})"),

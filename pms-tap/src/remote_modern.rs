@@ -322,6 +322,16 @@ impl Asked {
     }
 }
 
+/// The remote's closed. What the sets said goes: they say it again when it opens. What a press asked for that's still on its way
+/// stays, for as long as it would have: the press went to the set at once, and closing the remote doesn't take it back, so one
+/// opened again before the set says it's done shows what was chosen. Forgotten, it showed what was there before, as if the press
+/// had been lost, and a press to make up for it went a step too far.
+fn put_away(rows: &mut [(Steps, Asked); 3]) {
+    for (said, _) in rows {
+        *said = Steps::default();
+    }
+}
+
 /// Shows row `row`'s value: what a press asked for, pulsing, while it's on its way; else what the set says.
 fn show_stepped(r: &Remote, row: Stepped) -> R<()> {
     let text = [&r.top, &r.volume, &r.sets_value][row as usize];
@@ -1049,6 +1059,11 @@ fn listed(favorites: &[(String, bool)], unfolded: bool, room: usize) -> Vec<Row>
 fn refresh() {
     REMOTE.with_borrow(|r| {
         let Some(r) = r else { return };
+        // The loop that asks for this sleeps between its looks, so one more can be on its way when the remote closes: and
+        // showing a closed remote what's on would ask its set for the bigger picture again, with nothing to say stop.
+        if !r.popup.IsOpen().unwrap_or(false) {
+            return;
+        }
         // What's in it can make it taller or shorter: it stays above the set either way.
         let done = show_status(r).and_then(|()| match &r.placed {
             Some((root, left, top, width)) => crate::remote::place(&r.popup, root, *left, *top, *width),
@@ -1108,7 +1123,7 @@ pub(crate) fn close() {
     POINTED.set(None);
     EXPLAINING.set(None);
     ON_SWITCH.set(false);
-    STEPPED.with_borrow_mut(|rows| *rows = Default::default());
+    STEPPED.with_borrow_mut(put_away);
     if ARMED.get() {
         calm_down();
     }
@@ -1179,6 +1194,40 @@ mod tests {
         asked.press(&said, 1, t0);
         asked.press(&said, -1, t0);
         assert_eq!(asked.show(&said, t0), ("480p", None), "and back again");
+
+        // What the set does with the same presses (pms's twatch, `Asked`): each stops at its end, so one at an end takes
+        // nothing off the next one the other way.
+        asked.press(&top, 1, t0);
+        asked.press(&top, -1, t0);
+        assert_eq!(asked.show(&top, t0).1.as_deref(), Some("720p60"), "the key for more at the top, then the one for less");
+    }
+
+    #[test]
+    fn what_a_press_asked_for_outlasts_the_remote_closing() {
+        let said = Steps::read("160p", "", "360p,480p,720p");
+        let t0 = Instant::now();
+        let mut rows: [(Steps, Asked); 3] = Default::default();
+        rows[Stepped::Top as usize].0 = said.clone();
+        let (top, asked) = &mut rows[Stepped::Top as usize];
+        asked.press(top, 1, t0);
+        put_away(&mut rows);
+        assert_eq!(rows[Stepped::Top as usize].0, Steps::default(), "what the set said is said again when it opens");
+        // Opened again a second later, the set not having got to it yet: what was chosen, and a press more goes on from there.
+        let (top, asked) = &mut rows[Stepped::Top as usize];
+        *top = said.clone();
+        let soon = t0 + Duration::from_secs(1);
+        assert_eq!(asked.show(top, soon), ("160p", Some("360p".to_string())));
+        asked.press(top, 1, soon);
+        assert_eq!(asked.show(top, soon).1.as_deref(), Some("480p"));
+        *top = Steps::read("480p", "360p,160p", "720p");
+        assert_eq!(asked.show(top, soon), ("480p", None), "the set says so");
+        // And no longer than it would have with the remote left open.
+        *top = said.clone();
+        asked.press(top, 1, t0);
+        put_away(&mut rows);
+        let (top, asked) = &mut rows[Stepped::Top as usize];
+        *top = said;
+        assert_eq!(asked.show(top, t0 + ASKED_FOR + Duration::from_millis(1)), ("160p", None));
     }
 
     #[test]

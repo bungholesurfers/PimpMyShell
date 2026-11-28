@@ -110,7 +110,7 @@ static NO_STREAMLINK: Mutex<(bool, bool)> = Mutex::new((false, false));
 /// so that losing it again is news.
 const TOLD_NO_STREAMLINK: &str = "streamlink-told.txt";
 /// What's been asked for that only the daemon can do.
-static ASKED: Mutex<Asked> = Mutex::new(Asked { add_set: false, more_sets: None, removed: Vec::new(), quality: 0, volume: 0, went_live: Vec::new() });
+static ASKED: Mutex<Asked> = Mutex::new(Asked { add_set: false, more_sets: None, removed: Vec::new(), quality: Vec::new(), volume: Vec::new(), went_live: Vec::new() });
 
 /// What the sets have asked of the daemon.
 #[derive(Default)]
@@ -122,10 +122,12 @@ pub struct Asked {
     pub more_sets: Option<(u32, bool)>,
     /// Sets to take off the taskbar, by name, and whether each is one that's always there (as opposed to coming and going).
     pub removed: Vec<(String, bool)>,
-    /// How many steps to move the highest quality, up or down.
-    pub quality: i32,
-    /// And the volume, by tens.
-    pub volume: i32,
+    /// The presses of the keys for a lower and a higher top quality, in the order they came: steps down (under 0) and up, each
+    /// run of presses the same way as one number. In order, and not their sum: each stops at its end, as the remote that showed
+    /// it did, so a press at an end (the lowest, where it starts) doesn't take back the next one the other way.
+    pub quality: Vec<i32>,
+    /// And the volume's, by tens.
+    pub volume: Vec<i32>,
     /// Favorites that have just gone live, for telling you about.
     pub went_live: Vec<String>,
 }
@@ -138,6 +140,22 @@ pub fn take_asked() -> Asked {
 fn ask(what: impl FnOnce(&mut Asked)) {
     if let Ok(mut asked) = ASKED.lock() {
         what(&mut asked);
+    }
+}
+
+/// How many times a key's been pressed between two looks at its screen's count of them, which goes round. A key for less or
+/// more steps once for each: two presses quicker than the sets are looked at were one step, and two on the remote that showed them.
+fn times(was: u32, now: u32) -> i32 {
+    i32::try_from(now.wrapping_sub(was)).unwrap_or(i32::MAX)
+}
+
+/// `by` more presses of a row's keys (of the one for less, under 0), after those in `steps`: with the last run, if that went the
+/// same way.
+fn stepped(steps: &mut Vec<i32>, by: i32) {
+    match steps.last_mut() {
+        Some(last) if (*last < 0) == (by < 0) => *last = last.saturating_add(by),
+        _ if by != 0 => steps.push(by),
+        _ => {}
     }
 }
 
@@ -251,11 +269,12 @@ pub fn add_set(config: &mut Config) {
     config.meters.insert(at + 1, set);
 }
 
-/// Moves the highest quality `by` steps, stopping at either end.
-pub fn step_quality(config: &mut Config, by: i32) {
-    if by != 0 {
+/// Moves the highest quality by each of `steps` in turn (the presses of its keys, as `Asked` keeps them), stopping at either end
+/// each time.
+pub fn step_quality(config: &mut Config, steps: &[i32]) {
+    if !steps.is_empty() {
         let t = config.twatch.get_or_insert_with(Default::default);
-        t.top_quality = quality_after(&t.top_quality, by).to_string();
+        t.top_quality = steps.iter().fold(t.top_quality.clone(), |top, by| quality_after(&top, *by));
     }
 }
 
@@ -265,11 +284,11 @@ fn quality_after(top: &str, by: i32) -> String {
     QUALITIES[(at + by).clamp(0, QUALITIES.len() as i32 - 1) as usize].to_string()
 }
 
-/// Steps every set's volume `by` tens, from 0 to 100.
-pub fn step_volume(config: &mut Config, by: i32) {
-    if by != 0 {
+/// Steps every set's volume by each of `steps` in turn, in tens, from 0 to 100.
+pub fn step_volume(config: &mut Config, steps: &[i32]) {
+    if !steps.is_empty() {
         let t = config.twatch.get_or_insert_with(Default::default);
-        t.volume = volume_after(t.volume, by);
+        t.volume = steps.iter().fold(t.volume, |volume, by| volume_after(volume, *by));
     }
 }
 
@@ -1395,6 +1414,7 @@ impl Running {
                 if now == s.pressed[n] {
                     continue;
                 }
+                let presses = times(s.pressed[n], now);
                 s.pressed[n] = now;
                 changed = true;
                 // Somebody's here: it isn't going anywhere for now.
@@ -1416,10 +1436,11 @@ impl Running {
                         let first = self.watches.first().map(|w| w.handle.clone());
                         (s.held, s.pinned, s.only) = (false, None, s.only.clone().or_else(|| s.showing.clone()).or(first));
                     }
-                    Button::QualityUp => ask(|a| a.quality += 1),
-                    Button::QualityDown => ask(|a| a.quality -= 1),
-                    Button::VolumeUp => ask(|a| a.volume += 1),
-                    Button::VolumeDown => ask(|a| a.volume -= 1),
+                    // Every press counts, and in the order they came: the remote has shown what each made it.
+                    Button::QualityUp => ask(|a| stepped(&mut a.quality, presses)),
+                    Button::QualityDown => ask(|a| stepped(&mut a.quality, -presses)),
+                    Button::VolumeUp => ask(|a| stepped(&mut a.volume, presses)),
+                    Button::VolumeDown => ask(|a| stepped(&mut a.volume, -presses)),
                     Button::AddFavorite => crate::tray::open_settings_on("twatch"),
                     Button::NukeTv => {
                         let (name, fixed) = (s.name.clone(), s.fixed);
@@ -2159,17 +2180,49 @@ mod tests {
     #[test]
     fn the_highest_quality_steps_and_stops_at_the_ends() {
         let mut c = config(SET);
-        step_quality(&mut c, 1);
+        step_quality(&mut c, &[1]);
         assert_eq!(c.twatch.as_ref().unwrap().top_quality, "360p");
-        step_quality(&mut c, 9);
+        step_quality(&mut c, &[9]);
         assert_eq!(c.twatch.as_ref().unwrap().top_quality, "1080p60");
-        step_quality(&mut c, -9);
+        step_quality(&mut c, &[-9]);
         assert_eq!(c.twatch.as_ref().unwrap().top_quality, "160p");
-        step_quality(&mut c, 1);
+        step_quality(&mut c, &[1]);
         assert_eq!(c.twatch.as_ref().unwrap().top_quality, "360p");
         c.twatch.as_mut().unwrap().top_quality = "8k".into();
-        step_quality(&mut c, 1);
+        step_quality(&mut c, &[1]);
         assert_eq!(c.twatch.as_ref().unwrap().top_quality, "360p", "one that's none of them steps from the usual");
+        let mut untouched = config(SET);
+        step_quality(&mut untouched, &[]);
+        step_volume(&mut untouched, &[]);
+        assert!(untouched.twatch.is_none(), "nothing pressed, nothing said about Twatch TV");
+    }
+
+    #[test]
+    fn every_press_of_a_key_for_less_or_more_is_a_step_in_the_order_they_came() {
+        // Two presses between two looks at the screen's count of them are two steps, and the count goes round.
+        assert_eq!((times(7, 8), times(7, 9), times(u32::MAX, 1)), (1, 2, 2));
+        let mut steps = Vec::new();
+        stepped(&mut steps, times(7, 9));
+        stepped(&mut steps, 1);
+        assert_eq!(steps, [3], "the same way: one run");
+        let mut c = config(SET);
+        step_quality(&mut c, &steps);
+        assert_eq!(c.twatch.as_ref().unwrap().top_quality, "720p");
+        // At the lowest, where it starts: the key for lower, which does nothing there, then the one for higher, both before the
+        // daemon has looked. Summed, they were no step at all, and the remote had shown one up.
+        let mut steps = Vec::new();
+        stepped(&mut steps, -1);
+        stepped(&mut steps, 1);
+        assert_eq!(steps, [-1, 1], "the other way: not taken off what came before");
+        let mut c = config(SET);
+        step_quality(&mut c, &steps);
+        assert_eq!(c.twatch.as_ref().unwrap().top_quality, "360p");
+        // The volume, which starts at its other end: louder, then quieter.
+        let mut c = config(SET);
+        step_volume(&mut c, &[1, -1]);
+        assert_eq!(c.twatch.as_ref().unwrap().volume, 90);
+        step_volume(&mut c, &[-20, 2, -1]);
+        assert_eq!(c.twatch.as_ref().unwrap().volume, 10, "all the way down, two up, one down");
     }
 
     #[test]
