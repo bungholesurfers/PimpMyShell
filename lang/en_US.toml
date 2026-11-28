@@ -747,6 +747,13 @@ toasts_show_notifications_in_the = "Show notifications in the taskbar"
 toasts_when_its_off_notifications = "When it's off, notifications appear as standard pop-ups"
 toasts_for_example_teams = "For example, Teams"
 toasts_taskbar_notifications = "Taskbar notifications"
+# The buttons that show a sample of each kind of notification card in the taskbar: Standard and Pimped are named as the card
+# styles are (`toast_styles_`), and PTV's two here. `toasts_test_not_running` is under them while they can't be selected.
+toasts_test = "Try a card"
+toasts_test_help = "Show a sample notification of each kind in the taskbar now, for the display time above. The Pimped one has the rings you chose"
+toasts_test_went = "PTV: somebody went"
+toasts_test_flushed = "PTV: tank flushed"
+toasts_test_not_running = "PimpMyShell isn't running, so there's no card to show. Start it under General"
 show_when_editor_for_example_1_mem = "For example, 1 - mem_avail / ram_total"
 show_when_editor_show_at = "Show at"
 show_when_editor_hide_below = "Hide below"
@@ -814,6 +821,8 @@ model_not_applied = "Not applied: {why}"
 model_all_through = "Everything below now goes through it. Switch off whatever shouldn't."
 model_no_proxy = "There's no proxy to try."
 model_trying = "Trying..."
+model_card_asked = "A sample card is on its way to the taskbar"
+model_card_failed = "We couldn't ask for a sample card: {why}"
 model_proxy_works = "It works: the proxy reached GitHub in {ms} ms."
 model_proxy_answered = "The proxy answered, but GitHub said {status}."
 model_didnt_work = "That didn't work: {why}"
@@ -1186,6 +1195,13 @@ iss_went_title = "Somebody on the ISS just went"
 iss_went_body = "The urine tank is up {by}%, to {level}%. Number One, channel 37."
 iss_went_heading = "Somebody went"
 iss_went_detail = "The urine tank on the International Space Station has gone up by {by}%, to {level}%: most likely somebody has just used the toilet. (Now and then it's a transfer from another tank.)\n\nYou're told because you asked to be, under TV > Number One, and no more often than every quarter of an hour."
+# The sample cards the settings' Test buttons show (PTV's two say what `iss_went_` and `iss_flushed_` do), and the Windows
+# notification that says a sample couldn't be shown, as notifications aren't in the taskbar just then (`sample_none_`).
+sample_title = "This is a sample notification"
+sample_standard_body = "Standard cards look like this."
+sample_pimped_body = "Pimped cards look like this."
+sample_none_title = "There's nowhere to show a sample card"
+sample_none_body = "Notifications aren't in the taskbar right now. A sample card can show once they are."
 # The daemon's last run stopped without being asked to (a crash, or ended from Task Manager): said once it's running again. {time} is
 # when, as Windows says the time of day; {cause} is empty, or a paragraph of `crashed_cause`, which names what stopped it in the
 # code's own words (`pmsd.exe, 0xC0000005`).

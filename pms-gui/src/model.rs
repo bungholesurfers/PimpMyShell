@@ -202,6 +202,8 @@ pub struct Model {
     /// What's wrong with the file. While there is something, nothing here is saved: it's someone's work.
     pub problem: Option<pms::problem::Problem>,
     pub daemon_running: bool,
+    /// What the last sample card asked for came to (`try_card`), and whether that's that it couldn't be asked for.
+    pub card_note: (String, bool),
     pub autostart: String,
     pub last_log: String,
     pub polled: Instant,
@@ -275,6 +277,7 @@ impl Model {
             message,
             problem,
             daemon_running: false,
+            card_note: Default::default(),
             autostart: String::new(),
             last_log: String::new(),
             polled: Instant::now() - Duration::from_secs(10),
@@ -298,6 +301,10 @@ impl Model {
 
     pub fn poll_daemon(&mut self) {
         self.daemon_running = pms::daemon::running();
+        // What a daemon that's gone was asked says nothing about the next one.
+        if !self.daemon_running {
+            self.card_note = Default::default();
+        }
         self.autostart = pms::daemon::autostart(&["status".into()]).unwrap_or_default();
         let log = pms_tap::logfile::Log::Daemon.path();
         self.last_log = std::fs::read_to_string(log).ok().and_then(|t| t.lines().last().map(str::to_string)).unwrap_or_default();
@@ -713,6 +720,27 @@ impl Model {
             failed.lock().unwrap()[at] = tried.is_err();
             notes.lock().unwrap()[at] = tried.unwrap_or_else(|e| e);
         });
+    }
+
+    /// Asks the daemon for a sample card of `kind` in the taskbar, now. What's on the page is saved first, without waiting for
+    /// edits to settle, so that the card has the rings and the time the page shows: the daemon reads the file before it shows it.
+    pub fn try_card(&mut self, kind: pms::notices::Sample) {
+        self.save_now();
+        self.card_note = match pms::daemon::sample_card(kind) {
+            Ok(_) => (s::MODEL_CARD_ASKED.t().into(), false),
+            Err(_) if !pms::daemon::running() => (String::new(), false),
+            Err(e) => (s::MODEL_CARD_FAILED.with(&[("why", &e)]), true),
+        };
+        self.daemon_running = pms::daemon::running();
+    }
+
+    /// What to say under the buttons that try a card, and whether it's something wrong: why they can't be selected, or what the
+    /// last one came to.
+    pub fn card_line(&self) -> Option<(String, bool)> {
+        if !self.daemon_running {
+            return Some((s::TOASTS_TEST_NOT_RUNNING.t().into(), false));
+        }
+        Some(self.card_note.clone()).filter(|(said, _)| !said.is_empty())
     }
 
     /// No TVs at all.

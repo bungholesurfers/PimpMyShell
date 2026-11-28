@@ -14,6 +14,9 @@
 //!                                one of Number One's bumps on TV channel 37, now: ident-tumble, homage-orbit and so on (or
 //!                                just tumble, orbit), a show (news, metal, throne, crib), or the next of them all; on the
 //!                                TV called <tv>, or every TV
+//!   pms card standard|pimped|ptv-fill|ptv-drain
+//!                                a sample notification card of that kind in the taskbar, now, as the settings' Test buttons show:
+//!                                the plain one, the gold one, PTV's "somebody went" and PTV's "tank flushed"; the daemon shows it
 //!   pms autostart on [file]|off|status
 //!                                     run the windowless daemon (pmsd.exe) at logon
 
@@ -114,6 +117,10 @@ fn run() -> Result<()> {
         Some("sandbox") if arg(1) == Some("off") => pms::sandbox::take_all_down().map(|()| println!("every sandbox is taken down")).map_err(Into::into),
         Some("demo") => demo(arg(1)),
         Some("bump") => pms::iss::bump_now(arg(1), arg(2)).map(|s| println!("{s}")).map_err(Into::into),
+        Some("card") => match arg(1).and_then(pms::notices::Sample::from_name) {
+            Some(kind) => daemon::sample_card(kind).map(|s| println!("{s}")).map_err(Into::into),
+            None => Err(format!("pms card {}", pms::notices::Sample::ALL.map(|kind| kind.name()).join("|")).into()),
+        },
         Some("daemon") => {
             // Its panics and crashes are recorded, as pmsd's are; but it's for working on, so nothing starts it again.
             pms::crash::install();

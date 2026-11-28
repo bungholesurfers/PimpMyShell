@@ -434,7 +434,7 @@ impl eframe::App for Gui {
                     self.confirm = ask.or(self.confirm);
                 }
                 Page::Toasts => {
-                    toasts(ui, &mut self.config.toasts);
+                    toasts(ui, &mut self.m);
                     let mut ask = None;
                     reset_line(ui, &mut ask, Section::Toasts);
                     self.confirm = ask.or(self.confirm);
@@ -1922,8 +1922,12 @@ fn hotmic(ui: &mut egui::Ui, h: &mut Option<Hotmic>) {
     });
 }
 
-fn toasts(ui: &mut egui::Ui, t: &mut Option<Toasts>) {
+fn toasts(ui: &mut egui::Ui, m: &mut Model) {
     heading(ui, copy::TOASTS.0.t(), copy::TOASTS.1.t());
+    // The buttons that try a card: whether they can be selected, what's said under them, and the one that was.
+    let (running, said) = (m.daemon_running, m.card_line());
+    let mut tried = None;
+    let t = &mut m.config.toasts;
     // Off with its settings kept (`enabled = false`, as a notice's *Keep Windows notifications* leaves it), it comes
     // on again with them.
     let mut on = t.as_ref().is_some_and(|t| t.enabled);
@@ -1945,8 +1949,27 @@ fn toasts(ui: &mut egui::Ui, t: &mut Option<Toasts>) {
         row(ui, "toasts.style", &mut t.style, d.style.clone(), |ui, v| choice(ui, "toast-style", v, copy::TOAST_STYLES));
         row(ui, "toasts.pimped_rings", &mut t.pimped_rings, d.pimped_rings.clone(), |ui, v| choice(ui, "toast-rings", v, copy::RINGS));
         row(ui, "toasts.ptv_style", &mut t.ptv_style, d.ptv_style.clone(), |ui, v| choice(ui, "toast-ptv-style", v, copy::PTV_STYLES));
+        // Not a setting, so with nothing to put back: a sample of each kind of card in the taskbar, now.
+        ui.add(egui::Label::new(RichText::new(copy::TOASTS_TEST.0.t()).color(Color32::from_gray(225))).sense(egui::Sense::hover())).on_hover_text(copy::TOASTS_TEST.1.t());
+        ui.vertical(|ui| {
+            ui.horizontal(|ui| {
+                for (kind, label) in copy::SAMPLE_CARDS {
+                    if ui.add_enabled(running, egui::Button::new(label.t())).clicked() {
+                        tried = Some(*kind);
+                    }
+                }
+            });
+            if let Some((said, wrong)) = &said {
+                ui.label(RichText::new(said).small().color(if *wrong { ERROR } else { DIM }));
+            }
+        });
+        ui.label("");
+        ui.end_row();
         row(ui, "toasts.ignore", &mut t.ignore, Vec::new(), |ui, v| string_list(ui, "toast-ignore", v, s::TOASTS_FOR_EXAMPLE_TEAMS.t()));
     });
+    if let Some(kind) = tried {
+        m.try_card(kind);
+    }
 }
 
 fn start_glow(ui: &mut egui::Ui, g: &mut Option<StartGlow>) {

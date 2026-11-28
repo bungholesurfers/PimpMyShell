@@ -49,6 +49,8 @@ use windows_core::{GUID, HSTRING, PCWSTR, w};
 
 use pms_tap::data_dir;
 
+use crate::notices::Sample;
+
 const SETTINGS: &str = r"Software\Microsoft\Windows\CurrentVersion\Notifications\Settings";
 
 fn e(err: windows_core::Error) -> String {
@@ -112,6 +114,8 @@ pub struct Incoming {
     pub ptv: bool,
     /// And which of PTV's own cards it comes on, if it's one that has one (`Notice::scene`).
     pub scene: Option<&'static str>,
+    /// A sample card (`Incoming::sample`): it looks as its kind does, whatever styles the settings give cards.
+    pub sample: Option<Sample>,
 }
 
 #[derive(Clone)]
@@ -143,7 +147,16 @@ impl Incoming {
             package: None,
             ptv: false,
             scene: None,
+            sample: None,
         }
+    }
+
+    /// A sample card of `kind` (the settings' Test buttons): a card of our own, so that a click on it opens nothing and it never
+    /// waits its turn, with PTV's name on PTV's; up for the toasts' usual time (`[toasts] duration_ms`).
+    pub fn sample(kind: Sample, logo: Option<PathBuf>) -> Incoming {
+        let (title, body) = kind.words();
+        let app = if kind.ptv() { "PTV".into() } else { "PimpMyShell".to_string() };
+        Incoming { app, long: false, ptv: kind.ptv(), sample: Some(kind), ..Incoming::own(kind.id(), &title, &body, logo) }
     }
 
     /// A notification from `aumid`, for tests: nothing on it but that.
@@ -504,6 +517,7 @@ impl Listener {
             package,
             ptv: false,
             scene: None,
+            sample: None,
         };
         if let Err(err) = self.db.payload(id).and_then(|(xml, data)| t.read_payload(&xml, &data)) {
             crate::log(format!("couldn't read toast {id}'s layout ({err}): showing its app only"));
@@ -566,6 +580,7 @@ impl Listener {
             package,
             ptv: false,
             scene: None,
+            sample: None,
         };
         if let Err(err) = self.db.payload(id).and_then(|(xml, data)| t.read_payload(&xml, &data)) {
             // Text-only fallback straight from the listener.
@@ -1347,6 +1362,28 @@ fn collect_apps(key: HKEY, prefix: &str, out: &mut Vec<String>) {
 
 #[cfg(test)]
 mod tests {
+    /// What a sample card tells the TAP: its own style whatever the settings', the rings only where they aren't the TAP's own,
+    /// PTV's name on PTV's, and an id of its kind's own.
+    #[test]
+    fn a_sample_card_is_shown_as_its_kind() {
+        use super::{Incoming, Sample};
+        let said = |kind: Sample, rings: u8| Incoming::sample(kind, None).command(5000, kind.style(), rings, None, &[]);
+        let plain = said(Sample::Standard, 2);
+        assert!(plain.starts_with(&format!("toast show id={} ms=5000 app=PimpMyShell ", Sample::Standard.id())), "{plain}");
+        assert!(!plain.contains("style=") && !plain.contains("rings="), "{plain}");
+        let gold = said(Sample::Pimped, 2);
+        assert!(gold.contains(" style=pimped") && gold.contains(" rings=2") && gold.contains("app=PimpMyShell"), "{gold}");
+        assert!(!said(Sample::Pimped, 1).contains("rings="));
+        assert!(said(Sample::Pimped, 0).contains(" rings=0"));
+        for (kind, style) in [(Sample::Went, " style=ptv-fill"), (Sample::Flushed, " style=ptv-drain")] {
+            let space = said(kind, 2);
+            assert!(space.contains(style) && space.contains(" app=PTV ") && !space.contains("rings="), "{space}");
+            assert!(space.contains(&format!("id={} ", kind.id())), "{space}");
+        }
+        // Not Windows' long time: the settings' own.
+        assert!(Sample::ALL.iter().all(|kind| !Incoming::sample(*kind, None).long));
+    }
+
     #[test]
     fn a_file_uri_reads_as_a_path_whatever_follows_a_percent() {
         use super::uri_path;

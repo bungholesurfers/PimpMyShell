@@ -21,11 +21,14 @@
 //! which frees what it shows; everything else is sprites from stage.rs's pool, given back when the card's taken apart.
 //! Nothing's left to chance: a card of a kind, for as long, at the same time of day, is the same card.
 //!
+//! The ball's behind the sea, not on it: the sea can be half seen through, so what of the ball is under shows through it,
+//! dimmed; but the surface itself is a band that nothing shows through, so the ball's seen to be in the sea, cut by its edge.
+//!
 //!   outer (toast.rs)
 //!     sky      Canvas: the stars, a layer hung on it
 //!     planets  Canvas: the pictures, each where an expression has it
-//!     sea      Canvas: the sea's columns, its bubbles and the splash's drops, a layer hung on it
 //!     float    Canvas: the ball
+//!     sea      Canvas: the sea's columns, its bubbles and the splash's drops, a layer hung on it
 //!     ...the card's own insides, over all of it
 
 use pms_xaml::{Canvas, ElementCompositionPreview, UIElement};
@@ -360,7 +363,7 @@ pub(crate) fn parts(kind: Kind, px: f64, sky: Option<&[(String, f32, f32)]>) -> 
         Some((holder, frames))
     };
     let e = |c: &Canvas| -> R<UIElement> { c.cast().map_err(w) };
-    Ok(Parts { kind, layers: vec![e(&sky_layer)?, e(&planets_layer)?, e(&sea)?, e(&float)?], sky: e(&sky_layer)?, sea: e(&sea)?, planets, oddity, ball })
+    Ok(Parts { kind, layers: vec![e(&sky_layer)?, e(&planets_layer)?, e(&float)?, e(&sea)?], sky: e(&sky_layer)?, sea: e(&sea)?, planets, oddity, ball })
 }
 
 /// A scene that's going: its numbers, which the card's countdown starts and stops (`run`, `hold`), and the splash's drops.
@@ -637,17 +640,23 @@ pub(crate) fn animate(parts: &Parts, card: &Visual) -> R<Scene> {
     sea.SetRelativeSizeAdjustment(Vector2 { X: 1.0, Y: 1.0 }).map_err(w)?;
     sea.StartAnimation(&HSTRING::from("Offset"), &expression("Vector3(0, card.Size.Y * (1 - p.Level), 0)")?).map_err(w)?;
     frame.Children().map_err(w)?.InsertAtTop(&sea).map_err(w)?;
-    // One water for all of it: a line of foam along the top, and yellow going down to amber under it, with no edge in it
-    // anywhere. Measured in DIPs from each column's own top, which is the surface, so the foam and the light follow the
-    // surface's line however it leans. And nothing shows through it: columns overlap, and a sea that could be seen through
-    // would be darker wherever two did.
-    let water = c.CreateLinearGradientBrush().map_err(w)?;
-    water.SetMappingMode(CompositionMappingMode::Absolute).map_err(w)?;
-    water.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 }).map_err(w)?;
-    water.SetEndPoint(Vector2 { X: 0.0, Y: 50.0 }).map_err(w)?;
-    for (at, color) in [(0.0, 0xFF_FD_E4), (0.030, 0xFF_FD_E4), (0.036, 0xFF_EE_60), (0.16, 0xFF_E0_38), (0.45, 0xFB_C8_14), (0.80, 0xEE_B0_04), (1.0, 0xE0_9E_00)] {
-        water.ColorStops().map_err(w)?.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, rgb(color, 0xFF)).map_err(w)?).map_err(w)?;
-    }
+    // Two waters. The surface: a band `EDGE` deep, a line of foam and bright yellow under it, that nothing shows through.
+    // And the sea under it: yellow going down to amber, with no edge in it anywhere, half seen through, so that what's in
+    // it (the ball, a planet it's risen over) shows, dimmed. Both measured in DIPs from each column's own top, so the foam
+    // and the light follow the surface's line however it leans.
+    const EDGE: f32 = 3.0;
+    let fall = |deep: f32, stops: &[(f32, u32)], alpha: u8| -> R<CompositionLinearGradientBrush> {
+        let brush = c.CreateLinearGradientBrush().map_err(w)?;
+        brush.SetMappingMode(CompositionMappingMode::Absolute).map_err(w)?;
+        brush.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 }).map_err(w)?;
+        brush.SetEndPoint(Vector2 { X: 0.0, Y: deep }).map_err(w)?;
+        for (at, color) in stops {
+            brush.ColorStops().map_err(w)?.Append(&c.CreateColorGradientStopWithOffsetAndColor(*at, rgb(*color, alpha)).map_err(w)?).map_err(w)?;
+        }
+        Ok(brush)
+    };
+    let surface = fall(EDGE, &[(0.0, 0xFF_FD_E4), (0.50, 0xFF_FD_E4), (0.56, 0xFF_EE_60), (1.0, 0xFF_E6_48)], 0xFF)?;
+    let water = fall(50.0, &[(0.0, 0xFF_E6_48), (0.16, 0xFF_E0_38), (0.45, 0xFB_C8_14), (0.80, 0xEE_B0_04), (1.0, 0xE0_9E_00)], 0x80)?;
     // The swell: each point up and down, each a little after the one to its right, so it travels to the left; two of it
     // along the card.
     const SWELL_MS: i64 = 2400;
@@ -655,22 +664,36 @@ pub(crate) fn animate(parts: &Parts, card: &Visual) -> R<Scene> {
         let late = (SWELL_MS as f32 * (i as f32 * 2.0 / COLUMNS as f32).fract()) as i64;
         props.StartAnimation(&HSTRING::from(format!("S{i}")), &swaying(&c, 1.3, SWELL_MS, late)?).map_err(w)?;
     }
-    for i in 0..COLUMNS {
-        // A column: as wide as its share of the card and a little over (so that no seam shows), taller than the card by
-        // more than any wave is deep. Moved down by its left point's height, and leant so that its top's at its right
-        // point's height by its right edge: the surface is the line from the one to the other.
-        let column = crate::stage::sprite(&c)?;
-        column.SetBrush(&water).map_err(w)?;
-        column.SetRelativeOffsetAdjustment(Vector3 { X: i as f32 / COLUMNS as f32, Y: 0.0, Z: 0.0 }).map_err(w)?;
-        column.SetRelativeSizeAdjustment(Vector2 { X: 1.0 / COLUMNS as f32, Y: 1.0 }).map_err(w)?;
-        column.SetSize(Vector2 { X: 1.5, Y: 30.0 }).map_err(w)?;
-        column.SetBorderMode(CompositionBorderMode::Soft).map_err(w)?;
-        let (a, b) = (i, i + 1);
-        let leant = expression(&format!(
-            "Matrix4x4(1, ((p.S{b} + p.W{b}) - (p.S{a} + p.W{a})) * {COLUMNS} / Max(card.Size.X, 1), 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, p.S{a} + p.W{a}, 0, 1)"
-        ))?;
-        column.StartAnimation(&HSTRING::from("TransformMatrix"), &leant).map_err(w)?;
-        sea.Children().map_err(w)?.InsertAtTop(&column).map_err(w)?;
+    // The sea under the surface first, then the surface over it. Each is a column for each stretch of the surface, moved
+    // down by its left point's height and leant so that its top's at its right point's height by its right edge: the
+    // surface is the line from the one to the other.
+    for edge in [false, true] {
+        for i in 0..COLUMNS {
+            let column = crate::stage::sprite(&c)?;
+            column.SetRelativeOffsetAdjustment(Vector3 { X: i as f32 / COLUMNS as f32, Y: 0.0, Z: 0.0 }).map_err(w)?;
+            if edge {
+                // Nothing shows through it, so each can lap over the next, and no seam shows however its sides are smoothed.
+                column.SetBrush(&surface).map_err(w)?;
+                column.SetRelativeSizeAdjustment(Vector2 { X: 1.0 / COLUMNS as f32, Y: 0.0 }).map_err(w)?;
+                column.SetSize(Vector2 { X: 1.5, Y: EDGE }).map_err(w)?;
+                column.SetBorderMode(CompositionBorderMode::Soft).map_err(w)?;
+            } else {
+                // Half seen through: where two lapped, there'd be a darker line. So each is exactly its share of the card
+                // wide, with hard sides, which fall on the same pixels as its neighbors' do; taller than the card by more
+                // than any wave is deep; and its top, which is as hard, is a little way down, under the surface's band.
+                column.SetBrush(&water).map_err(w)?;
+                column.SetRelativeSizeAdjustment(Vector2 { X: 1.0 / COLUMNS as f32, Y: 1.0 }).map_err(w)?;
+                column.SetSize(Vector2 { X: 0.0, Y: 30.0 }).map_err(w)?;
+                column.SetOffset(Vector3 { X: 0.0, Y: EDGE - 1.0, Z: 0.0 }).map_err(w)?;
+                column.SetBorderMode(CompositionBorderMode::Hard).map_err(w)?;
+            }
+            let (a, b) = (i, i + 1);
+            let leant = expression(&format!(
+                "Matrix4x4(1, ((p.S{b} + p.W{b}) - (p.S{a} + p.W{a})) * {COLUMNS} / Max(card.Size.X, 1), 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, p.S{a} + p.W{a}, 0, 1)"
+            ))?;
+            column.StartAnimation(&HSTRING::from("TransformMatrix"), &leant).map_err(w)?;
+            sea.Children().map_err(w)?.InsertAtTop(&column).map_err(w)?;
+        }
     }
     // Bubbles, coming up through it and gone at the top.
     let bubble = round(&c, rgb(0xFF_FD_E4, 0xB0), 0.55)?;

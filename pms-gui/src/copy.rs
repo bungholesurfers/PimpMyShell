@@ -397,6 +397,15 @@ pub const PROXY_STRICT: Id = s::PROXY_STRICT;
 pub const NETWORK_ELSE: Id = s::NETWORK_ELSE;
 pub const HOTMIC: (Id, Id) = (s::HOTMIC, s::HOTMIC_ABOUT);
 pub const TOASTS: (Id, Id) = (s::TOASTS, s::TOASTS_ABOUT);
+/// The buttons that show a sample of each kind of card in the taskbar: their row's title and description, and what each says
+/// (the plain and the gold one as the card styles are called).
+pub const TOASTS_TEST: (Id, Id) = (s::TOASTS_TEST, s::TOASTS_TEST_HELP);
+pub const SAMPLE_CARDS: &[(pms::notices::Sample, Id)] = &[
+    (pms::notices::Sample::Standard, s::TOAST_STYLES_STANDARD),
+    (pms::notices::Sample::Pimped, s::TOAST_STYLES_PIMPED),
+    (pms::notices::Sample::Went, s::TOASTS_TEST_WENT),
+    (pms::notices::Sample::Flushed, s::TOASTS_TEST_FLUSHED),
+];
 
 #[cfg(test)]
 mod tests {
@@ -425,6 +434,18 @@ mod tests {
                 assert!(!text.contains(g.as_str()), "{name} has garbled text: {g}");
             }
         }
+    }
+
+    #[test]
+    fn every_kind_of_card_has_a_button_to_try_it() {
+        let buttons: Vec<_> = SAMPLE_CARDS.iter().map(|(kind, _)| *kind).collect();
+        assert_eq!(buttons, pms::notices::Sample::ALL);
+        let mut labels: Vec<&str> = SAMPLE_CARDS.iter().map(|(_, label)| label.t()).collect();
+        labels.sort();
+        labels.dedup();
+        assert_eq!(labels.len(), SAMPLE_CARDS.len(), "no two say the same");
+        let (title, desc) = TOASTS_TEST;
+        assert!(!title.t().ends_with('.') && !desc.t().ends_with('.'));
     }
 
     #[test]

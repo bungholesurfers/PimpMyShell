@@ -29,7 +29,7 @@ use windows_core::{BOOL, HSTRING, PCWSTR, w};
 use crate::config::{self, Config};
 use crate::hotmic::{self, MicWatch};
 use crate::meters::Sampler;
-use crate::notices::{self, Notice, Notices};
+use crate::notices::{self, Notice, Notices, Sample};
 use crate::system;
 use crate::toasts::{self, Banners, Incoming, Listener};
 use crate::tray::{self, Tray};
@@ -135,6 +135,23 @@ pub fn stop() -> Result<String, String> {
     r.map(|()| "asked the daemon to stop".into())
 }
 
+/// The event that asks a running daemon for the sample card `kind`: an event says nothing but that it's set, so there's one for
+/// each kind.
+fn sample_event(kind: Sample) -> HSTRING {
+    HSTRING::from(format!(r"Local\PimpMyShellSampleCard-{}", kind.name()))
+}
+
+/// Ask a running daemon for a sample card of `kind` in the taskbar, now (the settings' Test buttons, `pms card`). The daemon
+/// shows it as it does any card, so its deck knows of it: sent to the TAP from here it'd stay up for good, with nothing to take
+/// it down.
+pub fn sample_card(kind: Sample) -> Result<String, String> {
+    let ev = unsafe { OpenEventW(EVENT_MODIFY_STATE, false, &sample_event(kind)) }
+        .map_err(|_| if running() { "the daemon that's running shows no sample cards (an older one?)".to_string() } else { "no daemon running".to_string() })?;
+    let r = unsafe { SetEvent(ev) }.map_err(|e| e.to_string());
+    unsafe { CloseHandle(ev) }.ok();
+    r.map(|()| format!("asked the daemon for a sample card: {}", kind.name()))
+}
+
 struct Daemon {
     /// What's on the `screen` meter: a TV, or a game.
     screens: crate::tv::Screens,
@@ -214,6 +231,8 @@ struct Daemon {
     meter_failures: u32,
     /// The welcome window is up.
     welcoming: Arc<std::sync::atomic::AtomicBool>,
+    /// The sample cards asked for since the loop's last turn (`sample_card`), for `pump_toasts` to show.
+    samples: Vec<Sample>,
     /// What PimpMyShell has to tell the user itself (notices.rs).
     notices: Notices,
     /// The config didn't load at the start: this one is empty (a stock taskbar), until a save that loads.
@@ -453,6 +472,18 @@ fn front_ms(cfg: &crate::config::Toasts, n: &Incoming, deck: usize) -> u32 {
         (_, true, _) => cfg.duration_ms.max(LONG_TOAST_MS),
         (_, false, true) => cfg.duration_ms.min(QUEUED_TOAST_MS),
         (_, false, false) => cfg.duration_ms,
+    }
+}
+
+/// How a card looks, as the TAP's `style=`: a sample as its kind does, whatever the settings say; PTV's cards their own way (a
+/// window on space, where the card has one), or gold, or as the rest.
+fn card_style(cfg: &crate::config::Toasts, n: &Incoming) -> &'static str {
+    match (n.sample, n.ptv, cfg.ptv_style.as_str(), n.scene) {
+        (Some(kind), ..) => kind.style(),
+        (None, true, "space", Some(scene)) => scene,
+        (None, true, "pimped", _) => "pimped",
+        _ if cfg.pimped() => "pimped",
+        _ => "",
     }
 }
 
@@ -1130,6 +1161,19 @@ impl Daemon {
             if let Some(t) = &self.tray {
                 t.notify(&n.title, &n.hint);
             }
+        }
+    }
+
+    /// Sample cards that were asked for and couldn't come, as there's no deck now (paused, the stock taskbar, toasts off or back
+    /// with Windows): they don't come later, out of the blue. A Windows notification says so, as nothing else would.
+    fn no_samples(&mut self) {
+        if self.samples.is_empty() {
+            return;
+        }
+        self.samples.clear();
+        log("a sample card was asked for, but cards aren't in the taskbar now");
+        if let Some(t) = &self.tray {
+            t.notify(crate::lang::notices::SAMPLE_NONE_TITLE.t(), crate::lang::notices::SAMPLE_NONE_BODY.t());
         }
     }
 
@@ -1979,6 +2023,14 @@ impl Daemon {
                 f.queue.push_back(card);
             }
         }
+        // The sample cards that were asked for (the settings' Test buttons): now, whatever Windows holds back, as somebody's
+        // waiting to see them.
+        for kind in std::mem::take(&mut self.samples) {
+            log(format!("a sample card, as asked: {}", kind.name()));
+            let ours = || tray::logo_file().ok();
+            let logo = if kind.ptv() { tray::ptv_logo_file().ok().or_else(ours) } else { ours() };
+            f.queue.push_back(Incoming::sample(kind, logo));
+        }
         // New toasts go on top, in front of the ones still showing: as each may come (`may_come`), the rest waiting their turn.
         let mut refused = None;
         let mut later = VecDeque::new();
@@ -1990,16 +2042,11 @@ impl Daemon {
             }
             let ms = front_ms(cfg, &n, 1);
             let asks = if cfg.confirm_clicks == "card" && !Notices::is_ours(n.id) { n.asks() } else { Vec::new() };
-            // How it looks: PTV's cards their own way (a window on space, where the card has one), or gold, or as the rest.
-            let style = match (n.ptv, cfg.ptv_style.as_str(), n.scene) {
-                (true, "space", Some(scene)) => {
-                    tray::ptv_art();
-                    scene
-                }
-                (true, "pimped", _) => "pimped",
-                _ if cfg.pimped() => "pimped",
-                _ => "",
-            };
+            let style = card_style(cfg, &n);
+            // A window on space is made of pictures, which the TAP shows from the data folder.
+            if style.starts_with("ptv-") {
+                tray::ptv_art();
+            }
             let sky = if style.starts_with("ptv-") { crate::iss::sky_now() } else { None };
             if let Some(sky) = &sky {
                 log(format!("PTV's card: in the sky under the station, {}", if sky.is_empty() { "no planet" } else { sky.as_str() }));
@@ -2131,6 +2178,17 @@ pub fn run(path: &Path) -> Result<(), String> {
     let _marker = Marked;
     let stop = unsafe { CreateEventW(None, true, false, STOP_EVENT) }.map_err(|e| e.to_string())?;
     STOP.store(stop.0, Ordering::Release);
+    // What asks for a sample card (`sample_card`): each event unsets itself as the loop wakes for it.
+    let samples: Vec<(Sample, HANDLE)> = Sample::ALL
+        .into_iter()
+        .filter_map(|kind| match unsafe { CreateEventW(None, false, false, &sample_event(kind)) } {
+            Ok(event) => Some((kind, event)),
+            Err(e) => {
+                log(format!("no sample cards of the kind {}: {e}", kind.name()));
+                None
+            }
+        })
+        .collect();
     let _ = unsafe { SetConsoleCtrlHandler(Some(on_ctrl), true) };
     // Shell item APIs (toast icons) need COM on this thread.
     let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
@@ -2204,6 +2262,7 @@ pub fn run(path: &Path) -> Result<(), String> {
         welcoming: Arc::default(),
         next_shell_check: Instant::now() + SHELL_CHECK,
         notices: Notices::default(),
+        samples: Vec::new(),
         stand_in,
         explorer_checked: None,
         leaks: crate::leaks::Watch::new(),
@@ -2324,6 +2383,7 @@ pub fn run(path: &Path) -> Result<(), String> {
             d.pump_mic_level();
             d.push_meters();
         }
+        d.no_samples();
         let mut deadline = next_status;
         if let Some(due) = d.sampler.next_due().filter(|_| active) {
             deadline = deadline.min(due);
@@ -2345,9 +2405,16 @@ pub fn run(path: &Path) -> Result<(), String> {
         let mut events = vec![stop];
         events.extend(d.mic.as_ref().map(MicWatch::event));
         events.extend(d.tray.as_ref().map(Tray::event));
+        let first_sample = events.len();
+        events.extend(samples.iter().map(|(_, event)| *event));
         let woke = unsafe { WaitForMultipleObjects(&events, false, wait) };
         if woke == WAIT_OBJECT_0 {
             break;
+        }
+        // A sample card's asked for: the loop's next turn shows it, with the settings as they are by then (the settings' window
+        // saves them before it asks).
+        if let Some((kind, _)) = (woke.0.wrapping_sub(WAIT_OBJECT_0.0) as usize).checked_sub(first_sample).and_then(|i| samples.get(i)) {
+            d.samples.push(*kind);
         }
         if d.mic.is_some() && woke.0 == WAIT_OBJECT_0.0 + 1 {
             d.mic_stale = true;
@@ -2364,6 +2431,9 @@ pub fn run(path: &Path) -> Result<(), String> {
     }
     crate::net::end();
     unsafe {
+        for (_, event) in samples {
+            CloseHandle(event).ok();
+        }
         CloseHandle(stop).ok();
         CloseHandle(instance).ok();
     }
@@ -2694,6 +2764,29 @@ mod tests {
         assert!(warn_of_failure(false, 3, None, now), "three, and none has ever worked");
         assert!(!warn_of_failure(false, 9, Some(now - 2 * day), now), "a check worked two days ago");
         assert!(warn_of_failure(false, 3, Some(now - 8 * day), now), "none for more than a week");
+    }
+
+    /// A sample card looks as its kind does under any settings, comes at once, and stays for the toasts' own time; the rest look
+    /// as the settings say.
+    #[test]
+    fn a_sample_card_looks_as_its_kind_whatever_the_settings() {
+        use crate::config::Toasts;
+        let all_gold = Toasts { style: "pimped".into(), ptv_style: "pimped".into(), ..Toasts::default() };
+        let all_plain = Toasts { ptv_style: "same".into(), ..Toasts::default() };
+        for cfg in [Toasts::default(), all_gold.clone(), all_plain.clone()] {
+            for kind in Sample::ALL {
+                let card = Incoming::sample(kind, None);
+                assert_eq!(card_style(&cfg, &card), kind.style());
+                assert!(may_come(&card, &std::collections::HashMap::from([(String::new(), Instant::now())]), Some(Instant::now()), Instant::now()));
+                assert_eq!(front_ms(&cfg, &card, 1), cfg.duration_ms);
+            }
+        }
+        // One that isn't a sample: PTV's news on its own card, or gold, or as the rest; and anything else as the rest.
+        let mut news = Incoming::own(1, "", "", None);
+        (news.ptv, news.scene) = (true, Some("ptv-fill"));
+        assert_eq!((card_style(&Toasts::default(), &news), card_style(&all_gold, &news), card_style(&all_plain, &news)), ("ptv-fill", "pimped", ""));
+        let mail = Incoming::test(2, "mail");
+        assert_eq!((card_style(&Toasts::default(), &mail), card_style(&all_gold, &mail)), ("", "pimped"));
     }
 
     #[test]

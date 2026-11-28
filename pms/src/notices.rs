@@ -20,6 +20,9 @@ pub const AGAIN: Duration = Duration::from_secs(5 * 60);
 /// Cards of our own take ids from here up, far above the notification platform's (which count up from 1), and
 /// below `u32::MAX` (the id `toast show` takes without one).
 const FIRST_ID: u32 = 0xFFF0_0000;
+/// The sample cards (`Sample`) take the ids from here, one for each kind: ours too (`Notices::is_ours`), far above any a notice
+/// will ever get, and far below the ones the TAP gives a card shown without one, which count down from `u32::MAX`.
+const SAMPLE_ID: u32 = 0xFFFF_0000;
 
 #[derive(Clone)]
 pub struct Notice {
@@ -144,6 +147,69 @@ pub fn iss_flushed(level: f32) -> Notice {
         hint: t::ISS_FLUSHED_HINT.t().into(),
         again: None,
         brief: false,
+    }
+}
+
+/// A sample card, for seeing how a kind of card looks without waiting for one (the settings' Test buttons, `pms card`): the
+/// daemon shows it as it does any other card (`daemon::sample_card` asks it to), for as long as the settings give notifications.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Sample {
+    /// The plain card.
+    Standard,
+    /// The gold one, with the rings the settings give it.
+    Pimped,
+    /// PTV's own, a window on space: somebody went, and the sea rises.
+    Went,
+    /// And the tank's flushed: the sea drains.
+    Flushed,
+}
+
+impl Sample {
+    pub const ALL: [Sample; 4] = [Sample::Standard, Sample::Pimped, Sample::Went, Sample::Flushed];
+
+    /// What it's called on the command line, and in the name of the event that asks the daemon for it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Sample::Standard => "standard",
+            Sample::Pimped => "pimped",
+            Sample::Went => "ptv-fill",
+            Sample::Flushed => "ptv-drain",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Sample> {
+        Sample::ALL.into_iter().find(|kind| kind.name() == name)
+    }
+
+    /// The TAP's `style=` for it, whatever styles the settings give cards: none is the plain card.
+    pub fn style(self) -> &'static str {
+        if self == Sample::Standard { "" } else { self.name() }
+    }
+
+    /// One of PTV's cards: it has PTV's name and logo on it, not PimpMyShell's.
+    pub fn ptv(self) -> bool {
+        matches!(self, Sample::Went | Sample::Flushed)
+    }
+
+    /// Its card's id, the same every time: one asked for again takes the place of the one that's up.
+    pub fn id(self) -> u32 {
+        SAMPLE_ID + self as u32
+    }
+
+    /// What its card says, a title and a body: PTV's in the words of the real news, with figures the tank could have.
+    pub fn words(self) -> (String, String) {
+        match self {
+            Sample::Standard => (t::SAMPLE_TITLE.t().into(), t::SAMPLE_STANDARD_BODY.t().into()),
+            Sample::Pimped => (t::SAMPLE_TITLE.t().into(), t::SAMPLE_PIMPED_BODY.t().into()),
+            Sample::Went => {
+                let n = iss_went(43.0, 2.0);
+                (n.title, n.body)
+            }
+            Sample::Flushed => {
+                let n = iss_flushed(4.0);
+                (n.title, n.body)
+            }
+        }
     }
 }
 
@@ -824,6 +890,27 @@ pub fn open_file(path: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_sample_card_has_a_name_an_id_of_ours_and_its_own_look() {
+        for kind in Sample::ALL {
+            assert_eq!(Sample::from_name(kind.name()), Some(kind));
+            assert!(Notices::is_ours(kind.id()), "a click on one opens nothing, and it never waits its turn");
+            assert_eq!(Sample::ALL.iter().filter(|other| other.id() == kind.id()).count(), 1);
+            let (title, body) = kind.words();
+            assert!(!title.is_empty() && !body.is_empty() && !body.contains('{'));
+        }
+        assert_eq!(Sample::from_name("gold"), None);
+        // A notice's id never gets as far as theirs.
+        let mut notices = Notices::default();
+        notices.raise(console_spared());
+        assert!(notices.due(Instant::now()).iter().all(|(id, _)| *id < Sample::Standard.id()));
+        // PTV's two come on the same cards as the news they borrow the words of.
+        assert_eq!((Sample::Standard.style(), Sample::Pimped.style()), ("", "pimped"));
+        assert_eq!(iss_went(43.0, 2.0).scene, Some(Sample::Went.style()));
+        assert_eq!(iss_flushed(4.0).scene, Some(Sample::Flushed.style()));
+        assert!(Sample::Went.ptv() && Sample::Flushed.ptv() && !Sample::Standard.ptv() && !Sample::Pimped.ptv());
+    }
 
     #[test]
     fn favorites_going_live_are_said_in_few_words() {

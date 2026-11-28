@@ -2457,14 +2457,35 @@ impl Settings {
                         }
                     }),
                 ),
-                wide_row("toasts.ignore", !t.ignore.is_empty(), Some(act(cx, |s| {
-                    if let Some(t) = s.m.config.toasts.as_mut() {
-                        t.ignore.clear();
-                    }
-                })), list(cx, &t.ignore, ListAt::ToastsIgnore, s::TOASTS_FOR_EXAMPLE_TEAMS.t(), false)),
             ]);
+            cards.push(self.sample_cards(cx));
+            cards.push(wide_row("toasts.ignore", !t.ignore.is_empty(), Some(act(cx, |s| {
+                if let Some(t) = s.m.config.toasts.as_mut() {
+                    t.ignore.clear();
+                }
+            })), list(cx, &t.ignore, ListAt::ToastsIgnore, s::TOASTS_FOR_EXAMPLE_TEAMS.t(), false)));
         }
         StackPanel::new().spacing(4.0).children((heading(copy::TOASTS), group_reset(cx, s::TOASTS_TASKBAR_NOTIFICATIONS.t(), Section::Toasts, self.m.at_default(Section::Toasts), cards)))
+    }
+
+    /// The buttons that show a sample of each kind of card in the taskbar, now: under their text, as four buttons are too wide to
+    /// sit beside it (`wide_row` does the same); and under them, why they can't be selected or what the last one came to.
+    fn sample_cards(&self, cx: &Cx) -> View {
+        let running = self.m.daemon_running;
+        let buttons: Vec<View> = copy::SAMPLE_CARDS
+            .iter()
+            .map(|(kind, label)| {
+                let kind = *kind;
+                Button::new().is_enabled(running).on_click(act(cx, move |s| s.m.try_card(kind))).content(label.t())
+            })
+            .collect();
+        let text = children(text_panel(), card_lines(copy::TOASTS_TEST.0.t(), copy::TOASTS_TEST.1.t(), None));
+        let mut parts = vec![text, children(StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0), buttons)];
+        if let Some((said, wrong)) = self.m.card_line() {
+            let line = TextBlock::new().text(said).text_wrapping(TextWrapping::Wrap).font_size(12.0);
+            parts.push(if wrong { line.foreground(Brush::Theme(ThemeBrush::SystemCritical)).into() } else { line.opacity(0.8).into() });
+        }
+        card(children(StackPanel::new().spacing(12.0), parts))
     }
 }
 

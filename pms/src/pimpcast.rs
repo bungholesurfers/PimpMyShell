@@ -19,6 +19,9 @@ const STEP: i64 = 66;
 /// How fast the logo turns about each axis, in radians a millisecond.
 const TURNS: [f32; 3] = [-0.9 / 1900.0, 0.8 / 1900.0, -0.7 / 1900.0];
 const CRAWL: &str = "IT GON RAIN!   BRING YO UMBRELLA, PLAYA   69 AND DRIPPIN   ";
+/// The channel the forecast's on, as its strip says it: in two halves, and how long each is up, in ms.
+const NAME: [&str; 2] = ["THE HUSTLE", "CHANNEL"];
+const NAME_MS: (i64, i64) = (2000, 1500);
 
 const GRAY: [u8; 3] = [216, 216, 216];
 const BAND: [u8; 3] = [16, 16, 16];
@@ -148,9 +151,11 @@ fn forecast(c: &mut Canvas, ms: i64) {
             c.set(x, y, if land { if (x + y) % 5 == 0 { [120, 124, 120] } else { [64, 84, 56] } } else { [20, 52, 136] });
         }
     }
-    // Right: the name, what's coming, and the day.
+    // Right: the channel's name, what's coming, and the day. The name's THE HUSTLE CHANNEL, which is longer than its strip
+    // (18 letters, where 11 fit): so it's said in two halves, turn about, each in the middle of the strip.
     rect(c, 18, 0, 46, 6, STRIP);
-    c.text("PIMPCAST", 19, 1, 1, WHITE, false);
+    let name = NAME[usize::from(ms.rem_euclid(NAME_MS.0 + NAME_MS.1) >= NAME_MS.0)];
+    c.text(name, 18 + (46 - text_width(name, 1)) / 2, 1, 1, WHITE, false);
     rect(c, 18, 6, 46, 21, NAVY);
     for y in 0..4 {
         rect(c, 64 - (4 - y) * 2, 26 - y, (4 - y) * 2, 1, AMBER);
@@ -529,24 +534,30 @@ fn unix(c: &mut Canvas, ms: i64) {
             said(c, (LOADER, n), n as usize, 0, long(LOADER, n).min(60), VGA_GRAY);
         }
     } else if ms < KERNEL {
-        // The box of what to boot, left, and the hat, right.
-        let (x1, y0, y1) = (44 * wide, 3 * pitch + pitch / 2, 17 * pitch + pitch / 2);
+        // The box of what to boot, left, and the hat, right: where FreeBSD's loader has them, on a screen that's 80 letters
+        // across. A set's is fewer (64 pixels is 64 letters, at the smallest a letter gets): there the hat's as far right as
+        // has all of it on the screen, and the box is as wide as that leaves. (It was at the 46th letter whatever the
+        // screen, and its right half was off the side of every set.)
+        let across = c.w / wide;
+        let hat_at = HAT_AT.min(across.saturating_sub(HAT_ACROSS));
+        let boxed = 44.min(hat_at.saturating_sub(2)).max(8);
+        let (x1, y0, y1) = (boxed * wide, 3 * pitch + pitch / 2, 17 * pitch + pitch / 2);
         rect(c, wide, y0, x1 - wide, 1, VGA_GRAY);
         rect(c, wide, y1, x1 - wide, 1, VGA_GRAY);
         rect(c, wide, y0, 1, y1 - y0, VGA_GRAY);
         rect(c, x1, y0, 1, y1 - y0 + 1, VGA_GRAY);
-        said(c, (LOADER, 99), 1, 2, 19, VGA_WHITE);
+        said(c, (LOADER, 99), 1, 2, 19.min(across.saturating_sub(3)), VGA_WHITE);
         for (i, y) in [5usize, 7, 8, 9, 10, 11, 12, 14].into_iter().enumerate() {
             let n = 100 + i as u32;
-            said(c, (LOADER, n), y, 4, long(LOADER, n).min(30), VGA_GRAY);
+            said(c, (LOADER, n), y, 4, long(LOADER, n).min(30).min(boxed.saturating_sub(6)), VGA_GRAY);
         }
-        said(c, (LOADER, 120), 20, 1, 34, VGA_GRAY);
-        said(c, (LOADER, 121), 21, 1, 28, VGA_GRAY);
+        said(c, (LOADER, 120), 20, 1, 34.min(across.saturating_sub(2)), VGA_GRAY);
+        said(c, (LOADER, 121), 21, 1, 28.min(across.saturating_sub(2)), VGA_GRAY);
         // Each of its dots two letters wide, as a letter's twice as tall as it's wide; and drawn in letters, so a few are gaps.
         for (row, dots) in HAT_DOTS.iter().enumerate() {
             for (dot, kind) in dots.bytes().enumerate() {
                 let Some(color) = hat_color(kind) else { continue };
-                for col in [46 + 2 * dot, 47 + 2 * dot] {
+                for col in [hat_at + 2 * dot, hat_at + 1 + 2 * dot] {
                     let y = 6 + row;
                     if y < rows && !hash2(col as u32, y as u32).is_multiple_of(9) {
                         rect(c, col * wide, y * pitch, wide, tall, color);
@@ -564,6 +575,11 @@ fn unix(c: &mut Canvas, ms: i64) {
         }
     }
 }
+
+/// Where the hat is in the loader's menu, on a screen 80 letters across (the letter its left side's at), and how many
+/// letters across it is: two for each of its dots.
+const HAT_AT: usize = 46;
+const HAT_ACROSS: usize = 34;
 
 /// The PIMPBOX's hat (pms-pimpbox/boot's `HAT_DOTS`, the one that drops onto its mark), as dots: its crown and brim (p), the
 /// shade under the brim (d), its band (g), and a feather (f).
@@ -809,7 +825,7 @@ mod tests {
 
     #[test]
     fn every_word_has_its_letters_and_fits() {
-        for line in ["HEADEND 069", "UPTOWN CABLE", "PIMPCAST", "TODAY: WET", "HOOD", "NOW", "69", CRAWL] {
+        for line in ["HEADEND 069", "UPTOWN CABLE", "PIMPCAST", NAME[0], NAME[1], "TODAY: WET", "HOOD", "NOW", "69", CRAWL] {
             for ch in line.chars().filter(|c| *c != ' ') {
                 assert_ne!(glyph(ch), [0; 5], "{ch}");
             }
@@ -951,6 +967,44 @@ mod tests {
         assert!(*out.last().unwrap() > PROBES, "rc gets its turn");
         let lengths: Vec<usize> = (0..100).map(|n| long(DMESG, n)).collect();
         assert!(lengths.iter().any(|l| *l < 12) && lengths.iter().any(|l| *l > 70));
+    }
+
+    #[test]
+    fn the_hat_in_the_loaders_menu_is_all_on_the_screen_however_narrow_and_where_freebsd_has_it_on_a_wide_one() {
+        let hat = [VGA_PINK, VGA_MAGENTA, VGA_YELLOW, VGA_LIGHT_RED];
+        // Where the hat's pixels are, across: the first and the last; and how many there are.
+        let seen = |w: usize, h: usize| {
+            let mut px = vec![0u8; w * h * 4];
+            unix(&mut Canvas { w, h, px: &mut px }, MENU + 100);
+            let xs: Vec<usize> = (0..w * h).filter(|i| hat.contains(&[px[i * 4 + 2], px[i * 4 + 1], px[i * 4]])).map(|i| i % w).collect();
+            (*xs.iter().min().unwrap(), *xs.iter().max().unwrap(), xs.len())
+        };
+        // A set's screen, 64 across: a letter's a pixel, so the hat's 34 pixels, and all of them are there, by the right side.
+        let (left, right, on_a_set) = seen(64, 48);
+        assert!(left >= 30 && (58..=63).contains(&right), "from {left} to {right}");
+        // One that's 80 letters across, at a pixel a letter and at two: where FreeBSD has its daemon, from the 46th letter.
+        let (left, right, on_80) = seen(80, 48);
+        assert!(left >= 46 && right <= 79, "from {left} to {right}");
+        let (left, right, _) = seen(160, 96);
+        assert!(left >= 92 && right <= 159, "from {left} to {right}");
+        // As much hat on the narrow one as on the wide: none of it's lost off the side. (The gaps in it fall differently.)
+        assert!(on_a_set.abs_diff(on_80) <= on_80 / 6, "{on_a_set} on a set, {on_80} on 80 across");
+        // And the smallest set there is still has a box to its left.
+        let (left, right, _) = seen(53, 40);
+        assert!(left >= 19 && right <= 52, "from {left} to {right}");
+    }
+
+    #[test]
+    fn the_strip_says_the_hustle_channel_in_two_halves() {
+        assert!(NAME.iter().all(|half| text_width(half, 1) <= 44), "each half fits the strip, with a pixel to spare each side");
+        let strip = |ms: i64| {
+            let mut px = vec![0u8; W * H * 4];
+            forecast(&mut Canvas { w: W, h: H, px: &mut px }, ms);
+            (18..64).flat_map(|x| (0..6).map(move |y| (x, y))).filter(|(x, y)| at(&px, *x, *y) == WHITE).count()
+        };
+        let (first, second) = (strip(0), strip(NAME_MS.0));
+        assert!(first > 60 && second > 40 && first != second, "{first} and {second} white pixels");
+        assert_eq!(strip(NAME_MS.0 + NAME_MS.1), first, "and round again");
     }
 
     #[test]
