@@ -854,6 +854,7 @@ const CARD_STYLES: [&str; 2] = ["standard", "pimped"];
 const CONFIRMS: [&str; 3] = ["card", "window", "off"];
 const SOURCES: [&str; 2] = ["windows", "database"];
 const PTV_STYLES: [&str; 3] = ["space", "same", "pimped"];
+const RINGS: [&str; 3] = ["some", "many", "off"];
 const MIC_POSITIONS: [&str; 2] = ["tray", "start"];
 
 /// Whether `s` is a color as the taskbar takes one: #RRGGBB, or #AARRGGBB.
@@ -918,7 +919,7 @@ fn not_usable(c: &Config) -> Option<String> {
         ]);
     }
     if let Some(t) = &c.toasts {
-        found.extend([choice("toasts.position", &t.position, &CARD_POSITIONS), choice("toasts.style", &t.style, &CARD_STYLES), choice("toasts.confirm_clicks", &t.confirm_clicks, &CONFIRMS), choice("toasts.source", &t.source, &SOURCES), choice("toasts.ptv_style", &t.ptv_style, &PTV_STYLES)]);
+        found.extend([choice("toasts.position", &t.position, &CARD_POSITIONS), choice("toasts.style", &t.style, &CARD_STYLES), choice("toasts.confirm_clicks", &t.confirm_clicks, &CONFIRMS), choice("toasts.source", &t.source, &SOURCES), choice("toasts.ptv_style", &t.ptv_style, &PTV_STYLES), choice("toasts.pimped_rings", &t.pimped_rings, &RINGS)]);
     }
     if let Some(h) = &c.hotmic {
         found.extend([color("hotmic.color", &h.color), choice("hotmic.position", &h.position, &MIC_POSITIONS)]);
@@ -1508,6 +1509,18 @@ pub struct Toasts {
     /// gold, whatever the rest are.
     #[serde(default = "default_ptv_style", skip_serializing_if = "is_space")]
     pub ptv_style: String,
+    /// The rings of light that go out from a pimped card's logo: "some" (one every quarter of a second or so), "many"
+    /// (twice as many) or "off".
+    #[serde(default = "default_rings", skip_serializing_if = "is_some_rings")]
+    pub pimped_rings: String,
+}
+
+fn default_rings() -> String {
+    "some".to_string()
+}
+
+fn is_some_rings(rings: &String) -> bool {
+    rings == "some"
 }
 
 fn default_ptv_style() -> String {
@@ -1599,13 +1612,22 @@ impl AppGlow {
 
 impl Default for Toasts {
     fn default() -> Self {
-        Toasts { enabled: true, duration_ms: 7000, ignore: Vec::new(), position: default_position(), style: "standard".into(), confirm_clicks: "card".into(), source: default_source(), ptv_style: default_ptv_style() }
+        Toasts { enabled: true, duration_ms: 7000, ignore: Vec::new(), position: default_position(), style: "standard".into(), confirm_clicks: "card".into(), source: default_source(), ptv_style: default_ptv_style(), pimped_rings: default_rings() }
     }
 }
 
 impl Toasts {
     pub fn pimped(&self) -> bool {
         self.style == "pimped"
+    }
+
+    /// How many rings a pimped card's logo sends out, as the TAP's `rings=` has it: 0 none, 1 some, 2 many.
+    pub fn rings(&self) -> u8 {
+        match self.pimped_rings.as_str() {
+            "off" => 0,
+            "many" => 2,
+            _ => 1,
+        }
     }
 
     pub fn ignores(&self, app: &str, aumid: &str) -> bool {

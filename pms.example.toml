@@ -203,6 +203,7 @@ duration_ms = 7000    # each toast in front (one that comes forward again with m
 # style     = "pimped"  # gold cards with a sheen sweeping across (default: "standard")
 # confirm_clicks = "window"  # before a notification opens something, ask in a window with room for every detail
                              # (default: "card", in the notification itself; "off": don't ask)
+# pimped_rings = "many" # the rings of light from a pimped card's logo: "some" (default), "many" or "off"
 # ptv_style = "same"   # what PTV tells you (Number One's news) comes on its own cards by default ("space": a window on
 #                      # space, with a yellow sea that rises when somebody's gone and drains when the tank's flushed);
 #                      # "same" has them as `style` has the rest, "pimped" gold whatever the rest are

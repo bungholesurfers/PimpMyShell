@@ -166,6 +166,7 @@ pub fn setting(id: &str) -> (&str, &str) {
         "toasts.ptv_style" => (s::TOASTS_PTV_STYLE.t(), s::TOASTS_PTV_STYLE_HELP.t()),
         "toasts.position" => (s::TOASTS_POSITION.t(), s::TOASTS_POSITION_HELP.t()),
         "toasts.style" => (s::TOASTS_STYLE.t(), s::TOASTS_STYLE_HELP.t()),
+        "toasts.pimped_rings" => (s::TOASTS_PIMPED_RINGS.t(), s::TOASTS_PIMPED_RINGS_HELP.t()),
         "toasts.ignore" => (s::TOASTS_IGNORE.t(), s::TOASTS_IGNORE_HELP.t()),
 
         _ => (id, ""),
@@ -303,6 +304,7 @@ pub const TOAST_STYLES: &[(&str, Id)] = &[("standard", s::TOAST_STYLES_STANDARD)
 pub const TOAST_POSITIONS: &[(&str, Id)] = &[("clock", s::TOAST_POSITIONS_CLOCK), ("tray", s::TOAST_POSITIONS_TRAY), ("tv", s::TOAST_POSITIONS_TV), ("mic", s::TOAST_POSITIONS_MIC)];
 pub const CONFIRMS: &[(&str, Id)] = &[("card", s::CONFIRMS_CARD), ("window", s::CONFIRMS_WINDOW), ("off", s::CONFIRMS_OFF)];
 pub const SOURCES: &[(&str, Id)] = &[("windows", s::SOURCES_WINDOWS), ("database", s::SOURCES_DATABASE)];
+pub const RINGS: &[(&str, Id)] = &[("some", s::RINGS_SOME), ("many", s::RINGS_MANY), ("off", s::RINGS_OFF)];
 pub const PTV_STYLES: &[(&str, Id)] = &[("space", s::PTV_STYLES_SPACE), ("same", s::PTV_STYLES_SAME), ("pimped", s::PTV_STYLES_PIMPED)];
 pub const MIC_POSITIONS: &[(&str, Id)] = &[("tray", s::MIC_POSITIONS_TRAY), ("start", s::MIC_POSITIONS_START)];
 pub const STYLES: &[(&str, Id)] = &[

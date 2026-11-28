@@ -149,7 +149,7 @@ fn give_back(v: windows::UI::Composition::Visual) {
     if !v.Comment().is_ok_and(|c| c == POOLED) {
         return;
     }
-    for p in ["Opacity", "Offset", "Offset.X", "Offset.Y", "Size", "Scale", "Scale.X", "Scale.Y", "RelativeOffsetAdjustment", "RelativeSizeAdjustment", "RotationAngle"] {
+    for p in ["Opacity", "Offset", "Offset.X", "Offset.Y", "Size", "Scale", "Scale.X", "Scale.Y", "RelativeOffsetAdjustment", "RelativeSizeAdjustment", "RotationAngle", "TransformMatrix"] {
         let _ = v.StopAnimation(&windows_core::HSTRING::from(p));
     }
     let _ = v.SetClip(None::<&CompositionClip>);
@@ -158,6 +158,8 @@ fn give_back(v: windows::UI::Composition::Visual) {
     let _ = v.SetSize(Vector2::default());
     let _ = v.SetScale(Vector3 { X: 1.0, Y: 1.0, Z: 1.0 });
     let _ = v.SetRotationAngle(0.0);
+    let _ = v.SetTransformMatrix(windows_numerics::Matrix4x4::translation(0.0, 0.0, 0.0));
+    let _ = v.SetBorderMode(windows::UI::Composition::CompositionBorderMode::Inherit);
     let _ = v.SetCenterPoint(Vector3::default());
     let _ = v.SetAnchorPoint(Vector2::default());
     let _ = v.SetRelativeOffsetAdjustment(Vector3::default());

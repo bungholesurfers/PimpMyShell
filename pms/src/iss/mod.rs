@@ -48,6 +48,7 @@ pub mod look;
 mod metal;
 mod news;
 pub mod plan;
+mod planets;
 mod reel;
 mod solid;
 mod throne;
@@ -106,6 +107,17 @@ pub struct Reading {
     pub drinking: Option<f32>,
     /// Whether the ground has the station's signal.
     pub signal: Option<bool>,
+    /// Where the station was and how it was moving, and when.
+    pub orbit: Option<Orbit>,
+}
+
+/// The station's place (km from the Earth's middle) and its velocity (km/s), along axes fixed to the stars, as of `at`
+/// (seconds since 1970).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Orbit {
+    pub r: [f64; 3],
+    pub v: [f64; 3],
+    pub at: i64,
 }
 
 impl Reading {
@@ -116,6 +128,7 @@ impl Reading {
         self.urine = self.urine.or(before.urine);
         self.processor = self.processor.or(before.processor);
         self.signal = self.signal.or(before.signal);
+        self.orbit = self.orbit.or(before.orbit);
         self.waste = self.waste.or(before.waste);
         self.drinking = self.drinking.or(before.drinking);
         if self.urine_at.is_none() {
@@ -139,7 +152,18 @@ fn reading(known: &tlcp::Known, now: i64) -> Reading {
         waste: level(tlcp::WASTE),
         drinking: level(tlcp::DRINKING),
         signal: known.get(tlcp::CLOCK, "Status.Class").map(|c| c == tlcp::SIGNAL),
+        orbit: orbit(known, now),
     }
+}
+
+/// Where the station is, if all six numbers of it came, and they're a station's: some way above the ground, going round.
+fn orbit(known: &tlcp::Known, now: i64) -> Option<Orbit> {
+    let three = |items: [&str; 3]| -> Option<[f64; 3]> { Some([known.number(items[0], "Value")?, known.number(items[1], "Value")?, known.number(items[2], "Value")?]) };
+    let (r, metres) = (three(tlcp::POSITION)?, three(tlcp::VELOCITY)?);
+    let v = metres.map(|m| m / 1000.0);
+    let size = |a: [f64; 3]| (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
+    let at = known.number(tlcp::POSITION[0], "TimeStamp").and_then(|s| tlcp::when(s, now))?;
+    ((6500.0..7500.0).contains(&size(r)) && (6.5..8.5).contains(&size(v))).then_some(Orbit { r, v, at })
 }
 
 /// How it is now, for the sets to show.
@@ -298,6 +322,21 @@ fn aired(rise: Rise) {
     if let Ok(mut feed) = FEED.lock() {
         feed.now.flashes.aired(rise);
     }
+}
+
+/// The planets in the sky of somebody standing under the station just now, and where each is, as the TAP's `sky=` has it
+/// (`name:across:down`, with commas between; nothing at all if none's up): for PTV's cards, which are a window on that sky.
+/// From where the station was at the last look, carried on along its orbit to now (planets.rs). None if no look's said where
+/// it is yet, or the last that did is too old to go by: the card then has every planet, in a row.
+pub fn sky_now() -> Option<String> {
+    let orbit = FEED.lock().ok()?.now.reading.as_ref()?.orbit?;
+    let now = unix();
+    // Three hours on, what's left out of the working (the Earth's bulge, the air's drag) is still under a degree.
+    if !(-600..=3 * 3600).contains(&(now - orbit.at)) {
+        return None;
+    }
+    let (r, v) = planets::later(orbit.r, orbit.v, (now - orbit.at) as f64);
+    Some(planets::sky(r, v, now).iter().map(|(planet, across, down)| format!("{}:{across:.3}:{down:.3}", planet.name())).collect::<Vec<_>>().join(","))
 }
 
 /// How long a flush's notification waits for the TVs, in seconds: the alarm, and the homage on a toilet.
@@ -1692,7 +1731,7 @@ mod tests {
         // A refusal counts for three: 8 minutes, an hour, then six hours at a time.
         assert_eq!([3, 6, 9].map(mins), [8, 60, 360]);
         // What live doesn't ask for is as the last look had it; a level that's changed has changed now.
-        let before = Reading { urine: Some(7.0), urine_at: Some(100), processor: Some(16), processor_at: Some(50), waste: Some(81.0), drinking: Some(66.0), signal: Some(true) };
+        let before = Reading { urine: Some(7.0), urine_at: Some(100), processor: Some(16), processor_at: Some(50), waste: Some(81.0), drinking: Some(66.0), signal: Some(true), orbit: None };
         let same = Reading { urine: Some(7.0), processor: Some(16), signal: Some(true), ..Default::default() }.keeping(&before);
         assert_eq!(same, before);
         // A look that came back with only the waste water in it: the rest is as it was.

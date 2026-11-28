@@ -1943,6 +1943,7 @@ fn toasts(ui: &mut egui::Ui, t: &mut Option<Toasts>) {
         row(ui, "toasts.source", &mut t.source, d.source.clone(), |ui, v| choice(ui, "toast-source", v, copy::SOURCES));
         row(ui, "toasts.position", &mut t.position, d.position.clone(), |ui, v| choice(ui, "toast-position", v, copy::TOAST_POSITIONS));
         row(ui, "toasts.style", &mut t.style, d.style.clone(), |ui, v| choice(ui, "toast-style", v, copy::TOAST_STYLES));
+        row(ui, "toasts.pimped_rings", &mut t.pimped_rings, d.pimped_rings.clone(), |ui, v| choice(ui, "toast-rings", v, copy::RINGS));
         row(ui, "toasts.ptv_style", &mut t.ptv_style, d.ptv_style.clone(), |ui, v| choice(ui, "toast-ptv-style", v, copy::PTV_STYLES));
         row(ui, "toasts.ignore", &mut t.ignore, Vec::new(), |ui, v| string_list(ui, "toast-ignore", v, s::TOASTS_FOR_EXAMPLE_TEAMS.t()));
     });

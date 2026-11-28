@@ -26,8 +26,13 @@ pub const WASTE: &str = "NODE3000008";
 pub const DRINKING: &str = "NODE3000009";
 /// The station's clock: its `Status.Class` is 24 while the ground has the station's signal.
 pub const CLOCK: &str = "TIME_000001";
+/// Where the station is and how it's moving: its position (km) and its velocity (m/s), each along three axes fixed to the
+/// stars, not to the turning Earth (its speed comes to 7.65 km/s, which is what it is going round the Earth, not over the
+/// ground), from the Earth's middle. For which planets are in the sky under it (planets.rs).
+pub const POSITION: [&str; 3] = ["USLAB000032", "USLAB000033", "USLAB000034"];
+pub const VELOCITY: [&str; 3] = ["USLAB000035", "USLAB000036", "USLAB000037"];
 /// What a check asks for, in this order: the item numbers in its answer are places in it.
-pub const ITEMS: [&str; 5] = [URINE, PROCESSOR, WASTE, DRINKING, CLOCK];
+pub const ITEMS: [&str; 11] = [URINE, PROCESSOR, WASTE, DRINKING, CLOCK, POSITION[0], POSITION[1], POSITION[2], VELOCITY[0], VELOCITY[1], VELOCITY[2]];
 const FIELDS: [&str; 3] = ["Value", "TimeStamp", "Status.Class"];
 /// Live, the urine tank and its processor are one subscription, their `Value` and nothing else, and the clock another, with
 /// only its `Status.Class`: a long poll is answered when anything it subscribes to changes, and the clock's `Value` (the time)
@@ -262,7 +267,7 @@ mod tests {
     fn the_check_is_the_address_that_worked() {
         assert_eq!(
             snapshot(),
-            "https://push.lightstreamer.com/lightstreamer/create_session.txt?LS_protocol=TLCP-2.5.0&LS_adapter_set=ISSLIVE&LS_cid=mgQkwtwdysogQz2BJ4Ji%20kOj2Bg&LS_polling=true&LS_polling_millis=0&LS_idle_millis=2000&LS_op=add&LS_subId=1&LS_group=NODE3000005%20NODE3000004%20NODE3000008%20NODE3000009%20TIME_000001&LS_schema=Value%20TimeStamp%20Status.Class&LS_mode=MERGE&LS_snapshot=true"
+            "https://push.lightstreamer.com/lightstreamer/create_session.txt?LS_protocol=TLCP-2.5.0&LS_adapter_set=ISSLIVE&LS_cid=mgQkwtwdysogQz2BJ4Ji%20kOj2Bg&LS_polling=true&LS_polling_millis=0&LS_idle_millis=2000&LS_op=add&LS_subId=1&LS_group=NODE3000005%20NODE3000004%20NODE3000008%20NODE3000009%20TIME_000001%20USLAB000032%20USLAB000033%20USLAB000034%20USLAB000035%20USLAB000036%20USLAB000037&LS_schema=Value%20TimeStamp%20Status.Class&LS_mode=MERGE&LS_snapshot=true"
         );
         for url in [snapshot(), live(), add_signal("S1"), poll("S1", 30_000), destroy("S1")] {
             assert!(url.starts_with("https://") && !url.contains(' '), "{url}");

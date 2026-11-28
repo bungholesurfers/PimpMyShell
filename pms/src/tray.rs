@@ -518,12 +518,32 @@ pub(crate) fn ptv_logo_file() -> Result<PathBuf, String> {
 
 /// The pictures in PTV's own cards (the TAP's scene.rs: the planets and the ball, as pms-art's space.rs drew them), by the
 /// names the TAP knows them by.
-pub(crate) const PTV_ART: [(&str, &[u8]); 5] = [
+pub(crate) const PTV_ART: [(&str, &[u8]); 25] = [
+    ("ptv-mercury.png", include_bytes!("../../assets/toast/ptv-mercury.png")),
+    ("ptv-venus.png", include_bytes!("../../assets/toast/ptv-venus.png")),
+    ("ptv-mars.png", include_bytes!("../../assets/toast/ptv-mars.png")),
+    ("ptv-jupiter.png", include_bytes!("../../assets/toast/ptv-jupiter.png")),
     ("ptv-saturn.png", include_bytes!("../../assets/toast/ptv-saturn.png")),
+    ("ptv-uranus.png", include_bytes!("../../assets/toast/ptv-uranus.png")),
+    ("ptv-neptune.png", include_bytes!("../../assets/toast/ptv-neptune.png")),
     ("ptv-eight.png", include_bytes!("../../assets/toast/ptv-eight.png")),
-    ("ptv-rock.png", include_bytes!("../../assets/toast/ptv-rock.png")),
-    ("ptv-ice.png", include_bytes!("../../assets/toast/ptv-ice.png")),
     ("ptv-ball.png", include_bytes!("../../assets/toast/ptv-ball.png")),
+    ("ptv-ball-00.png", include_bytes!("../../assets/toast/ptv-ball-00.png")),
+    ("ptv-ball-01.png", include_bytes!("../../assets/toast/ptv-ball-01.png")),
+    ("ptv-ball-02.png", include_bytes!("../../assets/toast/ptv-ball-02.png")),
+    ("ptv-ball-03.png", include_bytes!("../../assets/toast/ptv-ball-03.png")),
+    ("ptv-ball-04.png", include_bytes!("../../assets/toast/ptv-ball-04.png")),
+    ("ptv-ball-05.png", include_bytes!("../../assets/toast/ptv-ball-05.png")),
+    ("ptv-ball-06.png", include_bytes!("../../assets/toast/ptv-ball-06.png")),
+    ("ptv-ball-07.png", include_bytes!("../../assets/toast/ptv-ball-07.png")),
+    ("ptv-ball-08.png", include_bytes!("../../assets/toast/ptv-ball-08.png")),
+    ("ptv-ball-09.png", include_bytes!("../../assets/toast/ptv-ball-09.png")),
+    ("ptv-ball-10.png", include_bytes!("../../assets/toast/ptv-ball-10.png")),
+    ("ptv-ball-11.png", include_bytes!("../../assets/toast/ptv-ball-11.png")),
+    ("ptv-ball-12.png", include_bytes!("../../assets/toast/ptv-ball-12.png")),
+    ("ptv-ball-13.png", include_bytes!("../../assets/toast/ptv-ball-13.png")),
+    ("ptv-ball-14.png", include_bytes!("../../assets/toast/ptv-ball-14.png")),
+    ("ptv-ball-15.png", include_bytes!("../../assets/toast/ptv-ball-15.png")),
 ];
 
 /// Puts those pictures in %LOCALAPPDATA%\PimpMyShell, where the TAP shows them from: each only if it isn't there as it

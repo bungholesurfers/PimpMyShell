@@ -2000,7 +2000,11 @@ impl Daemon {
                 _ if cfg.pimped() => "pimped",
                 _ => "",
             };
-            match send(&n.command(ms, style, &asks)) {
+            let sky = if style.starts_with("ptv-") { crate::iss::sky_now() } else { None };
+            if let Some(sky) = &sky {
+                log(format!("PTV's card: in the sky under the station, {}", if sky.is_empty() { "no planet" } else { sky.as_str() }));
+            }
+            match send(&n.command(ms, style, cfg.rings(), sky.as_deref(), &asks)) {
                 Ok(r) if !r.starts_with("error") => {
                     if n.more > 0 {
                         log(format!("toast from {}, standing for {} more", n.app, n.more));

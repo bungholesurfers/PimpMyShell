@@ -998,7 +998,7 @@ pub(super) mod tests {
     use super::*;
 
     pub(crate) fn reading(level: f32) -> super::super::Reading {
-        super::super::Reading { urine: Some(level), urine_at: Some(1000), processor: Some(32), processor_at: Some(1000 - 5 * 3600), waste: Some(81.0), drinking: Some(67.0), signal: Some(true) }
+        super::super::Reading { urine: Some(level), urine_at: Some(1000), processor: Some(32), processor_at: Some(1000 - 5 * 3600), waste: Some(81.0), drinking: Some(67.0), signal: Some(true), orbit: None }
     }
 
     pub(crate) fn now_at(level: f32) -> Now {

@@ -2373,6 +2373,23 @@ impl Settings {
                     }),
                 ),
                 row(
+                    "toasts.pimped_rings",
+                    t.pimped_rings != d.pimped_rings,
+                    {
+                        let to = d.pimped_rings.clone();
+                        Some(act(cx, move |s| {
+                            if let Some(t) = s.m.config.toasts.as_mut() {
+                                t.pimped_rings = to.clone();
+                            }
+                        }))
+                    },
+                    choice(cx, &t.pimped_rings, copy::RINGS, |s, v| {
+                        if let Some(t) = s.m.config.toasts.as_mut() {
+                            t.pimped_rings = v;
+                        }
+                    }),
+                ),
+                row(
                     "toasts.ptv_style",
                     t.ptv_style != d.ptv_style,
                     {

@@ -152,6 +152,11 @@ struct Content {
     pimped: bool,
     /// `style=ptv-fill` or `style=ptv-drain`: PTV's own, a window on space with a sea in it (scene.rs).
     scene: Option<crate::scene::Kind>,
+    /// `sky=`: the planets in that scene's sky, each `name:across:down` (0 to 1 each way), with commas between. None: nobody's
+    /// said, and it has them all.
+    sky: Option<Vec<(String, f32, f32)>>,
+    /// `rings=`: how many rings of light go out from a pimped card's logo: 0 none, 1 some (as it is when nothing's said), 2 many.
+    rings: Option<u8>,
     /// What to ask before each thing that can be clicked (`ask=`).
     asks: Vec<Ask>,
 }
@@ -415,6 +420,8 @@ pub fn command(ctx: &Ctx, args: &[String]) -> R<String> {
                     "b" => c.buttons.push(v.into()),
                     "progress" => c.progress = v.parse().ok(),
                     "style" => (c.pimped, c.scene) = (v == "pimped", crate::scene::Kind::of(v)),
+                    "sky" => c.sky = Some(sky(v)),
+                    "rings" => c.rings = v.parse().ok(),
                     "ask" => {
                         let mut parts = v.splitn(3, '\u{1f}').map(String::from);
                         if let (Some(what), Some(question), Some(detail)) = (parts.next(), parts.next(), parts.next()) {
@@ -633,6 +640,17 @@ pub(crate) fn picture(path: &str, width: f64, height: f64, clip: Clip, px: f64) 
     b.SetBackground(&brush).map_err(w)?;
     fill_later(brush, path.to_owned(), pw, ph, fit, Some(key));
     Ok(b)
+}
+
+/// What `sky=` says: each planet's name, and where it is across the card and down it. What can't be read is left out.
+fn sky(said: &str) -> Vec<(String, f32, f32)> {
+    said.split(',')
+        .filter_map(|one| {
+            let mut parts = one.split(':');
+            let (name, across, down) = (parts.next()?.trim(), parts.next()?.trim().parse::<f32>().ok()?, parts.next()?.trim().parse::<f32>().ok()?);
+            (!name.is_empty() && across.is_finite() && down.is_finite()).then(|| (name.to_string(), across, down))
+        })
+        .collect()
 }
 
 /// Words over PTV's scene, and their shadow, a DIP down and to the right: they're read over stars, and over a sea that's
@@ -866,7 +884,7 @@ fn build_card(id: u32, c: &Content, px: f64) -> R<Built> {
         card.SetBorderThickness(Thickness { Left: 1.5, Top: 1.5, Right: 1.5, Bottom: 1.5 }).map_err(w)?;
     }
     // PTV's scene: what there is of it, or none if it couldn't be made (the card's still a card).
-    let scene = match c.scene.map(|kind| crate::scene::parts(kind, px)) {
+    let scene = match c.scene.map(|kind| crate::scene::parts(kind, px, c.sky.as_deref())) {
         Some(Ok(parts)) => Some(parts),
         Some(Err(e)) => {
             crate::log(format!("toast scene: {e}"));
@@ -1062,7 +1080,7 @@ fn make_card(id: u32, c: &Content, host: &Grid) -> R<Card> {
     let clip = card_v.Compositor().and_then(|c| c.CreateInsetClip()).map_err(w)?;
     card_v.SetClip(&clip).map_err(w)?;
     if c.pimped {
-        bling(&card_el, &card_v)?;
+        bling(&card_el, &card_v, c.rings.unwrap_or(1), c.logo.is_some() || c.icon.is_some())?;
     }
     // PTV's scene's set going: without it (it couldn't be), the card's a black one with its words on it.
     let scene = match b.scene.as_ref().map(|parts| crate::scene::animate(parts, &card_v)) {
@@ -1139,7 +1157,7 @@ fn fading(c: &Compositor, start: Vector2, end: Vector2, stops: &[(f32, Color)]) 
 /// content without taking its clicks. Every visual's one used before, if there's one (a visual once on screen is never
 /// freed), and `unbuild` gives the layer and all that's in it back as the card goes; so only what it knows to stop is
 /// animated here (stage.rs's `give_back`).
-fn bling(card: &UIElement, v: &Visual) -> R<()> {
+fn bling(card: &UIElement, v: &Visual, rings: u8, logo: bool) -> R<()> {
     let c = v.Compositor().map_err(w)?;
     let layer = crate::stage::container(&c)?;
     // As big as the card, whatever size that comes to be: by the card's own visual, since what XAML hangs this on has no
@@ -1154,6 +1172,49 @@ fn bling(card: &UIElement, v: &Visual) -> R<()> {
     gloss.SetBrush(&fading(&c, Vector2 { X: 0.0, Y: 0.0 }, Vector2 { X: 0.0, Y: 1.0 }, &[(0.0, shine(0x34)), (0.42, shine(0x0E)), (0.5, shine(0x00)), (1.0, shine(0x00))])?).map_err(w)?;
     gloss.SetRelativeSizeAdjustment(Vector2 { X: 1.0, Y: 1.0 }).map_err(w)?;
     on_it.InsertAtTop(&gloss).map_err(w)?;
+    // The rings: out from the logo, one after another and quickly, each a thin circle of gold light that grows as it goes.
+    // Each comes out of nothing, to a fifth of its light at the most, in its own time (half a second to a whole one, dealt
+    // by its number: the same card always does the same), and is gone again by the time it's as big as it gets. They're
+    // under the sweep and the glints, and so faint that the words read through them.
+    if rings > 0 && logo {
+        // How long a ring lasts, how big it gets, and how many there are at once: one sets off every `RING_MS` / `n`.
+        const RING_MS: i64 = 2600;
+        const REACH: f32 = 150.0;
+        let n: u32 = if rings >= 2 { 22 } else { 11 };
+        let ring = c.CreateRadialGradientBrush().map_err(w)?;
+        for (at, alpha) in [(0.0, 0x00), (0.950, 0x00), (0.972, 0xFF), (0.994, 0x00), (1.0, 0x00)] {
+            ring.ColorStops().map_err(w)?.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, Color { A: alpha, ..GOLD_RIM_LIT }).map_err(w)?).map_err(w)?;
+        }
+        for i in 0..n {
+            let one = crate::stage::sprite(&c)?;
+            one.SetBrush(&ring).map_err(w)?;
+            one.SetSize(Vector2 { X: 2.0 * REACH, Y: 2.0 * REACH }).map_err(w)?;
+            // About the logo's middle: it's 8 DIPs in from the card's left, and half way down it.
+            one.SetRelativeOffsetAdjustment(Vector3 { X: 0.0, Y: 0.5, Z: 0.0 }).map_err(w)?;
+            one.SetOffset(Vector3 { X: 8.0 + LOGO as f32 / 2.0 - REACH, Y: -REACH, Z: 0.0 }).map_err(w)?;
+            one.SetCenterPoint(Vector3 { X: REACH, Y: REACH, Z: 0.0 }).map_err(w)?;
+            // A number from the ring's own, 0 to 1: how long it takes to come up, between half a second and a whole one.
+            let dealt = (i.wrapping_mul(0x9E37_79B9) ^ 0x85EB_CA6B).wrapping_mul(0x2C1B_3C6D) >> 16 & 0xFFFF;
+            let comes = (500.0 + 500.0 * dealt as f32 / 65535.0) / RING_MS as f32;
+            let seen = c.CreateScalarKeyFrameAnimation().map_err(w)?;
+            seen.InsertKeyFrame(0.0, 0.0).map_err(w)?;
+            seen.InsertKeyFrameWithEasingFunction(comes, 0.20, &c.CreateLinearEasingFunction().map_err(w)?).map_err(w)?;
+            seen.InsertKeyFrameWithEasingFunction(0.72, 0.20, &c.CreateLinearEasingFunction().map_err(w)?).map_err(w)?;
+            seen.InsertKeyFrameWithEasingFunction(1.0, 0.0, &c.CreateLinearEasingFunction().map_err(w)?).map_err(w)?;
+            let grows = c.CreateVector3KeyFrameAnimation().map_err(w)?;
+            grows.InsertKeyFrame(0.0, Vector3 { X: 0.10, Y: 0.10, Z: 1.0 }).map_err(w)?;
+            grows.InsertKeyFrameWithEasingFunction(1.0, Vector3 { X: 1.0, Y: 1.0, Z: 1.0 }, &c.CreateCubicBezierEasingFunction(Vector2 { X: 0.2, Y: 0.5 }, Vector2 { X: 0.6, Y: 1.0 }).map_err(w)?).map_err(w)?;
+            one.SetOpacity(0.0).map_err(w)?;
+            for (property, animation) in [("Opacity", seen.cast::<KeyFrameAnimation>().map_err(w)?), ("Scale", grows.cast().map_err(w)?)] {
+                animation.SetDuration(ms(RING_MS)).map_err(w)?;
+                animation.SetIterationBehavior(AnimationIterationBehavior::Forever).map_err(w)?;
+                animation.SetDelayTime(ms(RING_MS * i64::from(i) / i64::from(n))).map_err(w)?;
+                animation.SetDelayBehavior(AnimationDelayBehavior::SetInitialValueAfterDelay).map_err(w)?;
+                one.StartAnimation(&HSTRING::from(property), &animation).map_err(w)?;
+            }
+            on_it.InsertAtTop(&one).map_err(w)?;
+        }
+    }
     // The sweep: light crossing polished metal, every SHEEN_MS. Not a band laid flat on the card but a shaft of it, leaning
     // as light off a bevel leans: a broad soft glow, a bright core down its middle, and a hairline of light either side of
     // the core, as a cut edge throws. The shaft is one layer, turned, far taller than the card, with every bar in it fading

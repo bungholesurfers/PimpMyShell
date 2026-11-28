@@ -154,7 +154,7 @@ impl Incoming {
 
     /// `toast show` arguments for the TAP.
     /// `toast show` for this card, over `ms` (0: it has no time limit).
-    pub fn command(&self, ms: u32, style: &str, asks: &[String]) -> String {
+    pub fn command(&self, ms: u32, style: &str, rings: u8, sky: Option<&str>, asks: &[String]) -> String {
         let q = crate::quote;
         let path = |p: &Option<PathBuf>| p.as_ref().map_or(String::new(), |p| p.display().to_string());
         // The ones it stands for are said where the app's own small print goes, after it.
@@ -177,6 +177,10 @@ impl Incoming {
         ];
         fields.extend(self.progress.map(|p| format!("progress={p}")));
         fields.extend((!style.is_empty()).then(|| format!("style={style}")));
+        // PTV's own cards: the planets in their sky, if it's known which are up.
+        fields.extend(sky.filter(|_| style.starts_with("ptv-")).map(|sky| format!("sky={sky}")));
+        // A pimped card's rings, where the settings have them any other way than the TAP would by itself.
+        fields.extend((style == "pimped" && rings != 1).then(|| format!("rings={rings}")));
         fields.extend(asks.iter().map(|a| format!("ask={a}")));
         fields.extend(self.actions.iter().map(|a| format!("b={}", a.label)));
         std::iter::once("toast show".to_string()).chain(fields.iter().map(|f| q(f))).collect::<Vec<_>>().join(" ")

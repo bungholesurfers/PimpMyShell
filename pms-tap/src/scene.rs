@@ -1,16 +1,25 @@
 //! PTV's own notification cards (toast.rs, `style=ptv-fill` and `style=ptv-drain`): the card is a window on space, black, with
-//! stars that blink and a few planets drifting by (Saturn, whose ring glints; one that's an eight ball), and it's a tank. When
-//! somebody's gone, it fills: a yellow sea rises from its floor to its top over exactly as long as the card stays, which is
-//! the card's countdown. When the tank's been flushed, it starts full and drains to nothing, as exactly. A red and white beach
-//! ball is thrown in from the right, lands with a splash that spreads along the sea and dies away, and rides the sea up or down.
+//! stars that blink and the planets that are in the sky just now (the daemon says which, and where: those somebody under the
+//! station would see; Saturn's ring glints), an eight ball that goes round every two minutes by the clock, and it's a tank.
+//! When somebody's gone, it fills: a yellow sea rises from its floor to its top over exactly as long as the card stays, which
+//! is the card's countdown. When the tank's been flushed, it starts full and drains to nothing, as exactly.
 //!
-//! None of it is drawn from here as it goes: it's all the compositor's, set going once as the card's made (keyframes and
-//! expressions), so Explorer's UI thread does nothing for it afterwards. The sea is a row of columns, each riding two motions:
-//! a swell that travels along the row, and the splash, which is worked out here beforehand (`splash`: the wave equation along
-//! the row, struck where the ball lands) and handed over as each column's keyframes. Its level is one number, `Level`, that
-//! the rest hang from by expressions. The planets and the ball are pictures (pms-art's space.rs draws them; the daemon puts
-//! them in PimpMyShell's data folder), shown by XAML, which frees what it shows; everything else is sprites from stage.rs's
-//! pool, given back when the card's taken apart. Nothing's left to chance: every card of a kind is the same card.
+//! And there's a red and white beach ball, turning. Left to itself it floats in space, in from the left of the card and
+//! across it at the pace the countdown's bar runs down. A sea that rises under it picks it up, and carries it the same way
+//! more slowly, up and out of the top of the card if it comes to that. Over a sea that's draining it has weight: it drops
+//! onto it from above, with a splash, rides it down, and when there's no longer sea enough to float it, it's aground, weight
+//! is gone again, and it bounces off the floor and floats on. The card's floor stops it; nothing else does.
+//!
+//! None of it is drawn from here as it goes: it's all the compositor's, set going as the card's made and as its countdown
+//! starts (keyframes and expressions), so Explorer's UI thread does nothing for it afterwards. What moves by rule is worked
+//! out here beforehand and handed over as keyframes: the ball's flight (`flight`: a little mechanics, a step at a time) and
+//! the splash where it meets the sea (`splash`: the wave equation along the sea). The sea's surface is a line through
+//! `COLUMNS` + 1 points, each riding a swell that travels along it and the splash; each column of the sea is leant so that
+//! its top runs from its left point to its right, so the surface is drawn as the line between the points, not as steps. Its
+//! level is one number, `Level`, that the rest hang from by expressions. The planets and the ball are pictures (pms-art's
+//! space.rs draws them, the ball in `BALL_FRAMES` turns; the daemon puts them in PimpMyShell's data folder), shown by XAML,
+//! which frees what it shows; everything else is sprites from stage.rs's pool, given back when the card's taken apart.
+//! Nothing's left to chance: a card of a kind, for as long, at the same time of day, is the same card.
 //!
 //!   outer (toast.rs)
 //!     sky      Canvas: the stars, a layer hung on it
@@ -19,7 +28,7 @@
 //!     float    Canvas: the ball
 //!     ...the card's own insides, over all of it
 
-use pms_xaml::{Border, Canvas, ElementCompositionPreview, UIElement};
+use pms_xaml::{Canvas, ElementCompositionPreview, UIElement};
 use windows::Foundation::TimeSpan;
 use windows::UI::Color;
 use windows::UI::Composition::*;
@@ -28,9 +37,52 @@ use windows_numerics::{Vector2, Vector3};
 
 use crate::commands::R;
 
-/// The pictures, by their files' names in PimpMyShell's data folder: the daemon puts them there (its tray.rs has the same
+/// The planets: what the daemon calls each (`sky=`), its picture's file, how big it's shown, and where it is, across the card
+/// and down it, when the daemon hasn't said which are in the sky (a card made by hand: all of them, in a row).
+const PLANETS: [(&str, &str, f32, f32, f32, f32); 7] = [
+    ("mercury", "ptv-mercury.png", 8.0, 8.0, 0.13, 0.70),
+    ("venus", "ptv-venus.png", 11.0, 11.0, 0.25, 0.30),
+    ("mars", "ptv-mars.png", 10.0, 10.0, 0.37, 0.68),
+    ("jupiter", "ptv-jupiter.png", 22.0, 22.0, 0.52, 0.40),
+    ("saturn", "ptv-saturn.png", 40.0, 24.0, 0.71, 0.50),
+    ("uranus", "ptv-uranus.png", 14.0, 14.0, 0.86, 0.28),
+    ("neptune", "ptv-neptune.png", 14.0, 14.0, 0.95, 0.72),
+];
+/// The eight ball's picture, and its side.
+const ODDITY: (&str, f32) = ("ptv-eight.png", 16.0);
+/// How many pictures the ball's turning is in (`ptv-ball-00.png` on); and the one it is if those aren't there.
+const BALL_FRAMES: usize = 16;
+const BALL_STILL: &str = "ptv-ball.png";
+
+/// Every picture, by its file's name in PimpMyShell's data folder: the daemon puts them there (its tray.rs has the same
 /// names), from what pms-art's space.rs drew.
-pub const ART: [&str; 5] = ["ptv-saturn.png", "ptv-eight.png", "ptv-rock.png", "ptv-ice.png", "ptv-ball.png"];
+pub const ART: [&str; 25] = [
+    "ptv-mercury.png",
+    "ptv-venus.png",
+    "ptv-mars.png",
+    "ptv-jupiter.png",
+    "ptv-saturn.png",
+    "ptv-uranus.png",
+    "ptv-neptune.png",
+    "ptv-eight.png",
+    "ptv-ball.png",
+    "ptv-ball-00.png",
+    "ptv-ball-01.png",
+    "ptv-ball-02.png",
+    "ptv-ball-03.png",
+    "ptv-ball-04.png",
+    "ptv-ball-05.png",
+    "ptv-ball-06.png",
+    "ptv-ball-07.png",
+    "ptv-ball-08.png",
+    "ptv-ball-09.png",
+    "ptv-ball-10.png",
+    "ptv-ball-11.png",
+    "ptv-ball-12.png",
+    "ptv-ball-13.png",
+    "ptv-ball-14.png",
+    "ptv-ball-15.png",
+];
 
 /// Which way the sea goes.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -65,16 +117,18 @@ pub(crate) const SPACE: Color = Color { A: 0xF4, R: 0x04, G: 0x05, B: 0x10 };
 pub(crate) const SPACE_HOVER: Color = Color { A: 0xF8, R: 0x0A, G: 0x0C, B: 0x20 };
 pub(crate) const RIM: Color = Color { A: 0xD0, R: 0x3A, G: 0x4C, B: 0x96 };
 
-/// How many columns the sea's in.
+/// How many columns the sea's in: its surface is a line through one more point than that.
 const COLUMNS: usize = 36;
-/// When the ball lands, in seconds after the card comes, and where, across the card (0 to 1).
-const LANDS_AT: f32 = 0.95;
-const LANDS: f32 = 0.80;
-/// The ball's side, and each planet: its picture (which of `ART`), its size, where its middle is across the card and down it
-/// as the card comes, and how far across it drifts to the left in `DRIFT_S`.
+/// The ball's side, in DIPs; and how much of its height is under when it floats.
 const BALL: f32 = 20.0;
-const PLANETS: [(usize, f32, f32, f32, f32, f32); 4] = [(0, 40.0, 24.0, 0.70, 0.46, 0.10), (1, 15.0, 15.0, 0.45, 0.30, 0.17), (2, 10.0, 10.0, 0.91, 0.74, 0.07), (3, 14.0, 14.0, 0.25, 0.64, 0.13)];
-const DRIFT_S: i64 = 40;
+const FLOATS: f32 = 0.36;
+/// The card's height that the ball's flight is worked out for, in DIPs: the card's own is this or near it, and where the
+/// ball is, is handed over as a share of the height.
+const TALL: f32 = 44.0;
+/// The eight ball's round: how long it is, in seconds, and how much of it is spent crossing the card. On the even minute
+/// it's coming in at the left; half a minute on, it's half way across; on the odd minute it's gone, for a minute.
+const ROUND_S: f32 = 120.0;
+const CROSSING_S: f32 = 60.0;
 /// The splash: how long it's worked out for, in seconds, and how many times a second it's handed over.
 const SPLASH_S: f32 = 2.6;
 const SPLASH_HZ: usize = 15;
@@ -102,12 +156,12 @@ fn dealt(k: u32) -> f32 {
     (h & 0xFFFF) as f32 / 65535.0
 }
 
-/// How the sea moves when the ball lands on column `k` of `n`: each column's height above where it lay, in DIPs (down is
-/// more), `SPLASH_HZ` times a second for `SPLASH_S` seconds, the first when it lands. The wave equation along the row, with
-/// the row's ends as walls, struck downwards where the ball lands, losing a little all the time, and brought to rest by the
-/// end, so that what follows it starts from still water.
+/// How the sea moves when it's struck at point `k` of `n`: each point's height above where it lay, in DIPs (down is more),
+/// `SPLASH_HZ` times a second for `SPLASH_S` seconds, the first as it's struck. The wave equation along the row, with the
+/// row's ends as walls, struck downwards, losing a little all the time, and brought to rest by the end, so that what follows
+/// it starts from still water.
 pub(crate) fn splash(n: usize, k: usize) -> Vec<Vec<f32>> {
-    // Columns a second the waves travel, how fast they die, and how hard it's struck (DIPs a second, at the middle of it).
+    // Points a second the waves travel, how fast they die, and how hard it's struck (DIPs a second, at the middle of it).
     const SPEED: f32 = 13.0;
     const DIES: f32 = 1.5;
     const STRUCK: f32 = 95.0;
@@ -138,6 +192,96 @@ pub(crate) fn splash(n: usize, k: usize) -> Vec<Vec<f32>> {
     out
 }
 
+/// The ball's flight over a card that stays `total` seconds: where its middle is, across the card (0 to 1; it starts off
+/// the card's left) and down it (as a share of the card's height: under 0 is above the card), and how far it's turned (in
+/// turns of its pictures), each `hz` times a second from the card's coming; and when and where it met the sea, and how hard
+/// (DIPs a second), if it did.
+pub(crate) struct Flight {
+    hz: f32,
+    across: Vec<f32>,
+    down: Vec<f32>,
+    turned: Vec<f32>,
+    met: Option<(f32, f32, f32)>,
+}
+
+/// Works the flight out, a 120th of a second at a time. In space nothing pushes it: it goes as it's going. In the sea, what
+/// floats is pushed towards floating (a spring, to where `FLOATS` of it is under) and dragged along with the water, up or
+/// down and to the right, at under half its own pace. Over a draining sea it has weight until it's aground.
+pub(crate) fn flight(kind: Kind, total: f32) -> Flight {
+    const STEPS_A_SECOND: f32 = 120.0;
+    let total = total.clamp(0.5, 600.0);
+    let dt = 1.0 / STEPS_A_SECOND;
+    let half = BALL / 2.0;
+    let (from, to) = kind.levels();
+    let level = |t: f32| from + (to - from) * (t / total).clamp(0.0, 1.0);
+    // How fast the surface is going down the card, in DIPs a second (up, for a sea that's filling).
+    let surface_speed = -TALL * (to - from) / total;
+    // Its own pace: off the left of the card to off its right in the time the card has. And the sea's.
+    let own = 1.12 / total;
+    let carried = 0.45 * own;
+    let (mut x, mut y, mut vx, mut vy) = match kind {
+        Kind::Fill => (-0.06, 0.36 * TALL, own, 0.0),
+        Kind::Drain => (-0.02, -half - 18.0, own, 0.0),
+    };
+    let (mut weight, mut freed, mut met, mut turns) = (kind == Kind::Drain, false, None, 0.0f32);
+    // Handed over 20 times a second, or as often as comes to 400 times in all, if the card stays long.
+    let every = (6.0f32).max((total * STEPS_A_SECOND / 400.0).ceil()) as usize;
+    let steps = (total * STEPS_A_SECOND) as usize;
+    let mut f = Flight { hz: STEPS_A_SECOND / every as f32, across: Vec::new(), down: Vec::new(), turned: Vec::new(), met: None };
+    for step in 0..=steps {
+        let t = step as f32 * dt;
+        if step % every == 0 {
+            f.across.push(x);
+            f.down.push(y / TALL);
+            f.turned.push(turns);
+        }
+        let surface = TALL * (1.0 - level(t));
+        // How much of its height is under the sea.
+        let under = ((y + half - surface) / BALL).clamp(0.0, 1.0);
+        let afloat = under > 0.0 && !freed && level(t) > 0.0;
+        if afloat {
+            if met.is_none() {
+                met = Some((t, x, (vy - surface_speed).abs()));
+            }
+            // Bobbing a little as it rides, as anything afloat does.
+            let bob = (t * 2.7).sin() * 0.03;
+            vy += (-(under - FLOATS - bob) * 520.0 - (vy - surface_speed) * 5.0) * dt;
+            vx += (carried - vx) * (dt / 0.5);
+        } else if weight {
+            vy += 240.0 * dt;
+        }
+        x += vx * dt;
+        y += vy * dt;
+        // The card's floor.
+        if y + half > TALL {
+            y = TALL - half;
+            if weight && met.is_some() {
+                // Aground: there's no sea left to float it. Weight's gone with it, and it's off the floor and on its way.
+                (weight, freed) = (false, true);
+                vy = -(vy.abs() * 0.9).max(15.0);
+                vx = own;
+            } else {
+                vy = -vy.abs() * 0.55;
+            }
+        }
+        // It turns as it goes: faster in space, lazily afloat.
+        turns += (0.18 + 0.42 * (vx / own).clamp(0.0, 1.5)) * dt;
+    }
+    f.met = met;
+    f
+}
+
+/// A planet (or anything else in the sky) as the card has it: its picture, where its middle is across the card and down
+/// it, and its size.
+struct Placed {
+    picture: UIElement,
+    across: f32,
+    down: f32,
+    wide: f32,
+    tall: f32,
+    saturn: bool,
+}
+
 /// What XAML shows of a scene, made with the card: the four layers, bottom first, and what's in them that'll be set going.
 pub(crate) struct Parts {
     pub(crate) kind: Kind,
@@ -145,10 +289,10 @@ pub(crate) struct Parts {
     pub(crate) layers: Vec<UIElement>,
     sky: UIElement,
     sea: UIElement,
-    /// Each planet's picture, and which of `PLANETS` it is.
-    planets: Vec<(UIElement, usize)>,
-    /// The ball's holder, which goes where the ball goes and rocks; and the ball in it, which spins.
-    ball: Option<(UIElement, UIElement)>,
+    planets: Vec<Placed>,
+    oddity: Option<UIElement>,
+    /// The ball's holder, which goes where the ball goes; and the ball's pictures in it, one for each turn of it (or the one).
+    ball: Option<(UIElement, Vec<UIElement>)>,
 }
 
 fn layer() -> R<Canvas> {
@@ -157,69 +301,166 @@ fn layer() -> R<Canvas> {
     Ok(c)
 }
 
-/// The scene's elements, for a display of `px` pixels a DIP. A picture that isn't there (the daemon hasn't put it there) is
-/// left out, and the rest goes on.
-pub(crate) fn parts(kind: Kind, px: f64) -> R<Parts> {
+/// The scene's elements, for a display of `px` pixels a DIP: with the planets that are in the `sky` (each by its name, and
+/// where it is across the card and down it), or all of them in a row if nobody's said. A picture that isn't there (the
+/// daemon hasn't put it there) is left out, and the rest goes on.
+pub(crate) fn parts(kind: Kind, px: f64, sky: Option<&[(String, f32, f32)]>) -> R<Parts> {
     let folder = crate::data_dir();
-    let picture = |which: usize, wide: f32, tall: f32| -> Option<Border> {
-        let path = folder.join(ART[which]);
+    let picture = |file: &str, wide: f32, tall: f32, tell: bool| -> Option<UIElement> {
+        let path = folder.join(file);
         match crate::toast::picture(&path.to_string_lossy(), f64::from(wide), f64::from(tall), crate::toast::Clip::None, px) {
-            Ok(p) => Some(p),
+            Ok(p) => p.cast().ok(),
             Err(e) => {
-                crate::log(format!("toast scene: {e}"));
+                if tell {
+                    crate::log(format!("toast scene: {e}"));
+                }
                 None
             }
         }
     };
-    let (sky, planets_layer, sea, float) = (layer()?, layer()?, layer()?, layer()?);
+    let (sky_layer, planets_layer, sea, float) = (layer()?, layer()?, layer()?, layer()?);
     let mut planets = Vec::new();
-    for (i, (which, wide, tall, ..)) in PLANETS.iter().enumerate() {
-        if let Some(p) = picture(*which, *wide, *tall) {
-            let e: UIElement = p.cast().map_err(w)?;
-            planets_layer.Children().map_err(w)?.Append(&e).map_err(w)?;
-            planets.push((e, i));
+    // The biggest first, so that a small one that's near a big one in the sky (Mars by Jupiter, late in 2026) is in front.
+    let mut by_size = PLANETS;
+    by_size.sort_by(|a, b| b.2.total_cmp(&a.2));
+    for (name, file, wide, tall, across, down) in by_size {
+        let (across, down) = match sky {
+            Some(sky) => match sky.iter().find(|(n, ..)| n == name) {
+                Some((_, across, down)) => (across.clamp(-0.1, 1.1), down.clamp(-0.2, 1.2)),
+                // It isn't in the sky.
+                None => continue,
+            },
+            None => (across, down),
+        };
+        if let Some(p) = picture(file, wide, tall, true) {
+            planets_layer.Children().map_err(w)?.Append(&p).map_err(w)?;
+            planets.push(Placed { picture: p, across, down, wide, tall, saturn: name == "saturn" });
         }
     }
-    let ball = match picture(4, BALL, BALL) {
-        Some(p) => {
-            let holder = layer()?;
-            holder.SetWidth(f64::from(BALL)).map_err(w)?;
-            holder.SetHeight(f64::from(BALL)).map_err(w)?;
-            let (holder_e, ball_e): (UIElement, UIElement) = (holder.cast().map_err(w)?, p.cast().map_err(w)?);
-            holder.Children().map_err(w)?.Append(&ball_e).map_err(w)?;
-            float.Children().map_err(w)?.Append(&holder_e).map_err(w)?;
-            Some((holder_e, ball_e))
+    let oddity = picture(ODDITY.0, ODDITY.1, ODDITY.1, true);
+    if let Some(o) = &oddity {
+        planets_layer.Children().map_err(w)?.Append(o).map_err(w)?;
+    }
+    // The ball: every turn of it, one on another, in a holder that goes where it goes. Without those, the one picture.
+    let mut frames: Vec<UIElement> = (0..BALL_FRAMES).filter_map(|i| picture(&format!("ptv-ball-{i:02}.png"), BALL, BALL, false)).collect();
+    if frames.len() != BALL_FRAMES {
+        frames = picture(BALL_STILL, BALL, BALL, true).into_iter().collect();
+    }
+    let ball = if frames.is_empty() {
+        None
+    } else {
+        let holder = layer()?;
+        holder.SetWidth(f64::from(BALL)).map_err(w)?;
+        holder.SetHeight(f64::from(BALL)).map_err(w)?;
+        for frame in &frames {
+            holder.Children().map_err(w)?.Append(frame).map_err(w)?;
         }
-        None => None,
+        let holder: UIElement = holder.cast().map_err(w)?;
+        float.Children().map_err(w)?.Append(&holder).map_err(w)?;
+        Some((holder, frames))
     };
     let e = |c: &Canvas| -> R<UIElement> { c.cast().map_err(w) };
-    Ok(Parts { kind, layers: vec![e(&sky)?, e(&planets_layer)?, e(&sea)?, e(&float)?], sky: e(&sky)?, sea: e(&sea)?, planets, ball })
+    Ok(Parts { kind, layers: vec![e(&sky_layer)?, e(&planets_layer)?, e(&sea)?, e(&float)?], sky: e(&sky_layer)?, sea: e(&sea)?, planets, oddity, ball })
 }
 
-/// A scene that's going: its numbers, which the card's countdown starts and stops (`run`, `hold`).
+/// A scene that's going: its numbers, which the card's countdown starts and stops (`run`, `hold`), and the splash's drops.
 pub(crate) struct Scene {
     kind: Kind,
     props: CompositionPropertySet,
     compositor: Compositor,
+    drops: Vec<SpriteVisual>,
 }
 
 impl Scene {
-    /// The sea goes from where it starts to where it ends over `ms_`: as the card's countdown does.
+    /// The card's countdown starts, over `ms_`: the sea goes from where it starts to where it ends in that time, and the
+    /// ball sets off on the flight that's worked out for it.
     pub(crate) fn run(&self, ms_: i64) -> R<()> {
+        let c = &self.compositor;
+        let linear = c.CreateLinearEasingFunction().map_err(w)?;
+        let whole = ms(ms_.max(1));
         let (from, to) = self.kind.levels();
-        let level = self.compositor.CreateScalarKeyFrameAnimation().map_err(w)?;
-        level.InsertKeyFrame(0.0, from).map_err(w)?;
-        level.InsertKeyFrameWithEasingFunction(1.0, to, &self.compositor.CreateLinearEasingFunction().map_err(w)?).map_err(w)?;
-        level.SetDuration(ms(ms_.max(1))).map_err(w)?;
-        self.props.StartAnimation(&HSTRING::from("Level"), &level).map_err(w)
+        // A number that goes through `values`, evenly spaced, over `over`, starting `late` ms in.
+        let through = |name: &str, values: &[f32], over: TimeSpan, late: i64| -> R<()> {
+            let a = c.CreateScalarKeyFrameAnimation().map_err(w)?;
+            let last = values.len().saturating_sub(1).max(1) as f32;
+            for (j, v) in values.iter().enumerate() {
+                a.InsertKeyFrameWithEasingFunction(j as f32 / last, *v, &linear).map_err(w)?;
+            }
+            a.SetDuration(over).map_err(w)?;
+            if late > 0 {
+                a.SetDelayTime(ms(late)).map_err(w)?;
+            }
+            self.props.StartAnimation(&HSTRING::from(name), &a).map_err(w)
+        };
+        through("Level", &[from, to], whole, 0)?;
+        let f = flight(self.kind, ms_ as f32 / 1000.0);
+        // As long as its samples go on for, which is the card's time to within one of them.
+        let flown = ms(((f.across.len().saturating_sub(1)) as f32 / f.hz * 1000.0) as i64);
+        through("BallX", &f.across, flown, 0)?;
+        through("BallY", &f.down, flown, 0)?;
+        through("Spin", &f.turned, flown, 0)?;
+        // Where and when it meets the sea: the sea's struck there, as hard as they met, and drops fly if it was hard.
+        if let Some((when, across, hard)) = f.met {
+            let hard = (hard / 85.0).clamp(0.22, 1.25);
+            let late = (when * 1000.0) as i64;
+            let struck = ((across.clamp(0.0, 1.0) * COLUMNS as f32).round() as usize).min(COLUMNS);
+            for (i, series) in splash(COLUMNS + 1, struck).iter().enumerate() {
+                let scaled: Vec<f32> = series.iter().map(|h| h * hard).collect();
+                through(&format!("W{i}"), &scaled, ms((SPLASH_S * 1000.0) as i64), late)?;
+            }
+            if hard > 0.5 {
+                for (i, (drop, (sideways, up, _))) in self.drops.iter().zip(DROPS).enumerate() {
+                    drop.SetRelativeOffsetAdjustment(Vector3 { X: across, Y: 0.0, Z: 0.0 }).map_err(w)?;
+                    // Up and over, as anything thrown goes: evenly sideways, and up by a parabola that's back at the surface.
+                    let flies = c.CreateVector3KeyFrameAnimation().map_err(w)?;
+                    const STEPS: usize = 8;
+                    for s in 0..=STEPS {
+                        let t = s as f32 / STEPS as f32;
+                        flies.InsertKeyFrameWithEasingFunction(t, Vector3 { X: sideways * t, Y: -4.0 * up * hard * t * (1.0 - t), Z: 0.0 }, &linear).map_err(w)?;
+                    }
+                    let seen = c.CreateScalarKeyFrameAnimation().map_err(w)?;
+                    for (at, opacity) in [(0.0, 1.0), (0.8, 1.0), (1.0, 0.0)] {
+                        seen.InsertKeyFrameWithEasingFunction(at, opacity, &linear).map_err(w)?;
+                    }
+                    for (property, animation) in [("Offset", flies.cast::<KeyFrameAnimation>().map_err(w)?), ("Opacity", seen.cast().map_err(w)?)] {
+                        animation.SetDuration(ms(520 + 60 * i as i64)).map_err(w)?;
+                        animation.SetDelayTime(ms(late.max(1))).map_err(w)?;
+                        // Not to be seen until it's thrown.
+                        animation.SetDelayBehavior(AnimationDelayBehavior::SetInitialValueAfterDelay).map_err(w)?;
+                        drop.StartAnimation(&HSTRING::from(property), &animation).map_err(w)?;
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
-    /// The sea stays where it starts: the card's waiting (it's behind another, or has no time limit).
+    /// The card's waiting (it's behind another, or has no time limit): the sea stays where it starts, still, and the ball's
+    /// off the card, where it starts from.
     pub(crate) fn hold(&self) -> R<()> {
-        let _ = self.props.StopAnimation(&HSTRING::from("Level"));
-        self.props.InsertScalar(&HSTRING::from("Level"), self.kind.levels().0).map_err(w)
+        let still = |name: &str, value: f32| -> R<()> {
+            let _ = self.props.StopAnimation(&HSTRING::from(name));
+            self.props.InsertScalar(&HSTRING::from(name), value).map_err(w)
+        };
+        still("Level", self.kind.levels().0)?;
+        still("BallX", -0.3)?;
+        still("BallY", 0.4)?;
+        still("Spin", 0.0)?;
+        for i in 0..=COLUMNS {
+            still(&format!("W{i}"), 0.0)?;
+        }
+        for drop in &self.drops {
+            for property in ["Offset", "Opacity"] {
+                let _ = drop.StopAnimation(&HSTRING::from(property));
+            }
+            drop.SetOpacity(0.0).map_err(w)?;
+        }
+        Ok(())
     }
 }
+
+/// The splash's drops: how far each goes sideways and up, in DIPs, and its size.
+const DROPS: [(f32, f32, f32); 6] = [(-26.0, 15.0, 3.0), (-13.0, 22.0, 2.5), (-3.0, 26.0, 3.5), (9.0, 20.0, 2.5), (21.0, 13.0, 3.0), (30.0, 8.0, 2.0)];
 
 /// A brush of one color; and a round one, solid to `hard` of the way out and gone by the edge.
 fn solid(c: &Compositor, color: Color) -> R<CompositionColorBrush> {
@@ -233,6 +474,24 @@ fn round(c: &Compositor, color: Color, hard: f32) -> R<CompositionRadialGradient
         stops.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, Color { A: a, ..color }).map_err(w)?).map_err(w)?;
     }
     Ok(brush)
+}
+
+/// A cross of light: two bars, `long` by `thin`, each fading to its ends, crossed on the layer's own corner.
+fn cross(c: &Compositor, color: Color, long: f32, thin: f32) -> R<ContainerVisual> {
+    let cross = crate::stage::container(c)?;
+    for upright in [false, true] {
+        let bar = crate::stage::sprite(c)?;
+        let fade = c.CreateLinearGradientBrush().map_err(w)?;
+        fade.SetEndPoint(if upright { Vector2 { X: 0.0, Y: 1.0 } } else { Vector2 { X: 1.0, Y: 0.0 } }).map_err(w)?;
+        for (at, a) in [(0.0, 0), (0.5, 0xFF), (1.0, 0)] {
+            fade.ColorStops().map_err(w)?.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, Color { A: a, ..color }).map_err(w)?).map_err(w)?;
+        }
+        bar.SetBrush(&fade).map_err(w)?;
+        bar.SetSize(if upright { Vector2 { X: thin, Y: long } } else { Vector2 { X: long, Y: thin } }).map_err(w)?;
+        bar.SetOffset(if upright { Vector3 { X: -thin / 2.0, Y: -long / 2.0, Z: 0.0 } } else { Vector3 { X: -long / 2.0, Y: -thin / 2.0, Z: 0.0 } }).map_err(w)?;
+        cross.Children().map_err(w)?.InsertAtTop(&bar).map_err(w)?;
+    }
+    Ok(cross)
 }
 
 /// A layer hung on `on`, as big as the card (`card`, its visual) and cut to its rounded corners.
@@ -270,14 +529,25 @@ fn swaying(c: &Compositor, by: f32, period: i64, late: i64) -> R<ScalarKeyFrameA
     Ok(a)
 }
 
-/// Sets the scene going on the card whose visual is `card`.
+/// How far into the eight ball's round the clock is, in seconds: by the minute's being even or odd, and its second.
+fn round_now() -> f32 {
+    let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    f32::from(t.wMinute % 2) * 60.0 + f32::from(t.wSecond) + f32::from(t.wMilliseconds) / 1000.0
+}
+
+/// Sets the scene going on the card whose visual is `card`: all of it but what waits for the countdown (`Scene::run`).
 pub(crate) fn animate(parts: &Parts, card: &Visual) -> R<Scene> {
     let c = card.Compositor().map_err(w)?;
     let linear = c.CreateLinearEasingFunction().map_err(w)?;
     let (from, _) = parts.kind.levels();
     let props = c.CreatePropertySet().map_err(w)?;
-    for (name, value) in [("Level", from), ("Time", 0.0), ("BallX", 1.12), ("BallDrop", -10.0), ("BallBob", 0.0)] {
+    for (name, value) in [("Level", from), ("Odd", 0.0), ("BallX", -0.3), ("BallY", 0.4), ("Spin", 0.0)] {
         props.InsertScalar(&HSTRING::from(name), value).map_err(w)?;
+    }
+    // Each point of the sea's surface: its swell, and its share of the splash.
+    for i in 0..=COLUMNS {
+        props.InsertScalar(&HSTRING::from(format!("S{i}")), 0.0).map_err(w)?;
+        props.InsertScalar(&HSTRING::from(format!("W{i}")), 0.0).map_err(w)?;
     }
     let expression = |text: &str| -> R<ExpressionAnimation> {
         let e = c.CreateExpressionAnimationWithExpression(&HSTRING::from(text)).map_err(w)?;
@@ -292,24 +562,8 @@ pub(crate) fn animate(parts: &Parts, card: &Visual) -> R<Scene> {
     for i in 0..34u32 {
         let color = colors[(dealt(i * 7 + 3) * 3.99) as usize];
         let side = [1.0, 1.0, 1.0, 1.5, 2.0][(dealt(i * 7 + 4) * 4.99) as usize];
-        let big = i < 4;
-        let star: Visual = if big {
-            // Two bars crossed, each fading to its ends.
-            let cross = crate::stage::container(&c)?;
-            for upright in [false, true] {
-                let bar = crate::stage::sprite(&c)?;
-                let fade = c.CreateLinearGradientBrush().map_err(w)?;
-                fade.SetEndPoint(if upright { Vector2 { X: 0.0, Y: 1.0 } } else { Vector2 { X: 1.0, Y: 0.0 } }).map_err(w)?;
-                for (at, a) in [(0.0, 0), (0.5, 0xFF), (1.0, 0)] {
-                    fade.ColorStops().map_err(w)?.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, Color { A: a, ..color }).map_err(w)?).map_err(w)?;
-                }
-                bar.SetBrush(&fade).map_err(w)?;
-                let (long, thin) = (7.0, 1.0);
-                bar.SetSize(if upright { Vector2 { X: thin, Y: long } } else { Vector2 { X: long, Y: thin } }).map_err(w)?;
-                bar.SetOffset(if upright { Vector3 { X: -thin / 2.0, Y: -long / 2.0, Z: 0.0 } } else { Vector3 { X: -long / 2.0, Y: -thin / 2.0, Z: 0.0 } }).map_err(w)?;
-                cross.Children().map_err(w)?.InsertAtTop(&bar).map_err(w)?;
-            }
-            cross.cast().map_err(w)?
+        let star: Visual = if i < 4 {
+            cross(&c, color, 7.0, 1.0)?.cast().map_err(w)?
         } else {
             let point = crate::stage::sprite(&c)?;
             point.SetBrush(&solid(&c, color)?).map_err(w)?;
@@ -331,35 +585,16 @@ pub(crate) fn animate(parts: &Parts, card: &Visual) -> R<Scene> {
         sky.Children().map_err(w)?.InsertAtTop(&star).map_err(w)?;
     }
 
-    // --- The planets: each where it starts, drifting to the left as `Time` goes from 0 to 1.
-    let time = c.CreateScalarKeyFrameAnimation().map_err(w)?;
-    time.InsertKeyFrame(0.0, 0.0).map_err(w)?;
-    time.InsertKeyFrameWithEasingFunction(1.0, 1.0, &linear).map_err(w)?;
-    time.SetDuration(ms(DRIFT_S * 1000)).map_err(w)?;
-    props.StartAnimation(&HSTRING::from("Time"), &time).map_err(w)?;
-    for (planet, i) in &parts.planets {
-        let (which, wide, tall, across, down, drifts) = PLANETS[*i];
-        ElementCompositionPreview::SetIsTranslationEnabled(planet, true).map_err(w)?;
-        let v = ElementCompositionPreview::GetElementVisual(planet).map_err(w)?;
-        let at = expression(&format!("Vector3(card.Size.X * ({across} - {drifts} * p.Time) - {}, card.Size.Y * {down} - {}, 0)", wide / 2.0, tall / 2.0))?;
+    // --- The planets, each where it is in the sky.
+    for p in &parts.planets {
+        ElementCompositionPreview::SetIsTranslationEnabled(&p.picture, true).map_err(w)?;
+        let v = ElementCompositionPreview::GetElementVisual(&p.picture).map_err(w)?;
+        let at = expression(&format!("Vector3(card.Size.X * {} - {}, card.Size.Y * {} - {}, 0)", p.across, p.wide / 2.0, p.down, p.tall / 2.0))?;
         v.StartAnimation(&HSTRING::from("Translation"), &at).map_err(w)?;
         // Saturn's ring catches the light, at its tip, now and then.
-        if which == 0 {
-            let glint = crate::stage::container(&c)?;
-            glint.SetOffset(Vector3 { X: wide * 0.93, Y: tall * 0.33, Z: 0.0 }).map_err(w)?;
-            for upright in [false, true] {
-                let bar = crate::stage::sprite(&c)?;
-                let fade = c.CreateLinearGradientBrush().map_err(w)?;
-                fade.SetEndPoint(if upright { Vector2 { X: 0.0, Y: 1.0 } } else { Vector2 { X: 1.0, Y: 0.0 } }).map_err(w)?;
-                for (at, a) in [(0.0, 0), (0.5, 0xFF), (1.0, 0)] {
-                    fade.ColorStops().map_err(w)?.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, rgb(0xFF_FA_E0, a)).map_err(w)?).map_err(w)?;
-                }
-                bar.SetBrush(&fade).map_err(w)?;
-                let (long, thin) = (11.0, 1.4);
-                bar.SetSize(if upright { Vector2 { X: thin, Y: long } } else { Vector2 { X: long, Y: thin } }).map_err(w)?;
-                bar.SetOffset(if upright { Vector3 { X: -thin / 2.0, Y: -long / 2.0, Z: 0.0 } } else { Vector3 { X: -long / 2.0, Y: -thin / 2.0, Z: 0.0 } }).map_err(w)?;
-                glint.Children().map_err(w)?.InsertAtTop(&bar).map_err(w)?;
-            }
+        if p.saturn {
+            let glint = cross(&c, rgb(0xFF_FA_E0, 0xFF), 11.0, 1.4)?;
+            glint.SetOffset(Vector3 { X: p.wide * 0.93, Y: p.tall * 0.33, Z: 0.0 }).map_err(w)?;
             let seen = c.CreateScalarKeyFrameAnimation().map_err(w)?;
             for (when, opacity) in [(0.0, 0.0), (0.30, 0.0), (0.36, 1.0), (0.50, 0.0), (1.0, 0.0)] {
                 seen.InsertKeyFrameWithEasingFunction(when, opacity, &linear).map_err(w)?;
@@ -374,8 +609,26 @@ pub(crate) fn animate(parts: &Parts, card: &Visual) -> R<Scene> {
                 animation.SetIterationBehavior(AnimationIterationBehavior::Forever).map_err(w)?;
                 glint.StartAnimation(&HSTRING::from(property), &animation).map_err(w)?;
             }
-            ElementCompositionPreview::SetElementChildVisual(planet, &glint).map_err(w)?;
+            ElementCompositionPreview::SetElementChildVisual(&p.picture, &glint).map_err(w)?;
         }
+    }
+    // And the eight ball, on its round by the clock: across the card in a minute, and gone for a minute.
+    if let Some(oddity) = &parts.oddity {
+        let now = round_now();
+        // Long enough for any card: it goes on from where the clock has it.
+        const GOES_ON_S: f32 = 900.0;
+        let clock = c.CreateScalarKeyFrameAnimation().map_err(w)?;
+        clock.InsertKeyFrame(0.0, now).map_err(w)?;
+        clock.InsertKeyFrameWithEasingFunction(1.0, now + GOES_ON_S, &linear).map_err(w)?;
+        clock.SetDuration(ms((GOES_ON_S * 1000.0) as i64)).map_err(w)?;
+        props.InsertScalar(&HSTRING::from("Odd"), now).map_err(w)?;
+        props.StartAnimation(&HSTRING::from("Odd"), &clock).map_err(w)?;
+        ElementCompositionPreview::SetIsTranslationEnabled(oddity, true).map_err(w)?;
+        let v = ElementCompositionPreview::GetElementVisual(oddity).map_err(w)?;
+        // From just off the card's left to just off its right while it crosses; further off the right, the rest of its round.
+        let side = ODDITY.1;
+        let at = expression(&format!("Vector3((card.Size.X + {side}) * Mod(p.Odd, {ROUND_S}) / {CROSSING_S} - {side}, card.Size.Y * 0.30 - {}, 0)", side / 2.0))?;
+        v.StartAnimation(&HSTRING::from("Translation"), &at).map_err(w)?;
     }
 
     // --- The sea. Its layer's top is the sea's level: all that's in it is placed from the surface down.
@@ -384,44 +637,43 @@ pub(crate) fn animate(parts: &Parts, card: &Visual) -> R<Scene> {
     sea.SetRelativeSizeAdjustment(Vector2 { X: 1.0, Y: 1.0 }).map_err(w)?;
     sea.StartAnimation(&HSTRING::from("Offset"), &expression("Vector3(0, card.Size.Y * (1 - p.Level), 0)")?).map_err(w)?;
     frame.Children().map_err(w)?.InsertAtTop(&sea).map_err(w)?;
-    // In bands, as a game of the day would have drawn it: a line of foam, and four yellows going down to amber, each with a
-    // hard edge. Measured in DIPs from each column's top, so that the foam's the same line whatever the level.
+    // One water for all of it: a line of foam along the top, and yellow going down to amber under it, with no edge in it
+    // anywhere. Measured in DIPs from each column's own top, which is the surface, so the foam and the light follow the
+    // surface's line however it leans. And nothing shows through it: columns overlap, and a sea that could be seen through
+    // would be darker wherever two did.
     let water = c.CreateLinearGradientBrush().map_err(w)?;
     water.SetMappingMode(CompositionMappingMode::Absolute).map_err(w)?;
     water.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 }).map_err(w)?;
-    water.SetEndPoint(Vector2 { X: 0.0, Y: 44.0 }).map_err(w)?;
-    for (at, color) in [(0.0, 0xFF_FC_E0), (0.034, 0xFF_FC_E0), (0.035, 0xFF_EC_55), (0.16, 0xFF_EC_55), (0.161, 0xFF_D4_22), (0.42, 0xFF_D4_22), (0.421, 0xF7_BE_0C), (0.72, 0xF7_BE_0C), (0.721, 0xE6_A6_00), (1.0, 0xDA_98_00)] {
-        water.ColorStops().map_err(w)?.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, rgb(color, 0xEE)).map_err(w)?).map_err(w)?;
+    water.SetEndPoint(Vector2 { X: 0.0, Y: 50.0 }).map_err(w)?;
+    for (at, color) in [(0.0, 0xFF_FD_E4), (0.030, 0xFF_FD_E4), (0.036, 0xFF_EE_60), (0.16, 0xFF_E0_38), (0.45, 0xFB_C8_14), (0.80, 0xEE_B0_04), (1.0, 0xE0_9E_00)] {
+        water.ColorStops().map_err(w)?.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, rgb(color, 0xFF)).map_err(w)?).map_err(w)?;
     }
-    let struck = (LANDS * COLUMNS as f32) as usize;
-    let waves = splash(COLUMNS, struck.min(COLUMNS - 1));
+    // The swell: each point up and down, each a little after the one to its right, so it travels to the left; two of it
+    // along the card.
     const SWELL_MS: i64 = 2400;
-    for (i, series) in waves.iter().enumerate() {
-        // The column's place, riding the swell, which is two wavelengths along the row and travels to the left.
-        let column = crate::stage::container(&c)?;
+    for i in 0..=COLUMNS {
+        let late = (SWELL_MS as f32 * (i as f32 * 2.0 / COLUMNS as f32).fract()) as i64;
+        props.StartAnimation(&HSTRING::from(format!("S{i}")), &swaying(&c, 1.3, SWELL_MS, late)?).map_err(w)?;
+    }
+    for i in 0..COLUMNS {
+        // A column: as wide as its share of the card and a little over (so that no seam shows), taller than the card by
+        // more than any wave is deep. Moved down by its left point's height, and leant so that its top's at its right
+        // point's height by its right edge: the surface is the line from the one to the other.
+        let column = crate::stage::sprite(&c)?;
+        column.SetBrush(&water).map_err(w)?;
         column.SetRelativeOffsetAdjustment(Vector3 { X: i as f32 / COLUMNS as f32, Y: 0.0, Z: 0.0 }).map_err(w)?;
         column.SetRelativeSizeAdjustment(Vector2 { X: 1.0 / COLUMNS as f32, Y: 1.0 }).map_err(w)?;
-        // A DIP over its neighbor, so that no seam shows between them.
-        column.SetSize(Vector2 { X: 1.0, Y: 0.0 }).map_err(w)?;
-        let late = (SWELL_MS as f32 * (i as f32 * 2.0 / COLUMNS as f32).fract()) as i64;
-        column.StartAnimation(&HSTRING::from("Offset.Y"), &swaying(&c, 1.3, SWELL_MS, late)?).map_err(w)?;
-        // And the water in it, riding the splash: taller than the card by more than any wave is deep.
-        let column_of_water = crate::stage::sprite(&c)?;
-        column_of_water.SetBrush(&water).map_err(w)?;
-        column_of_water.SetRelativeSizeAdjustment(Vector2 { X: 1.0, Y: 1.0 }).map_err(w)?;
-        column_of_water.SetSize(Vector2 { X: 0.0, Y: 28.0 }).map_err(w)?;
-        let rides = c.CreateScalarKeyFrameAnimation().map_err(w)?;
-        for (j, height) in series.iter().enumerate() {
-            rides.InsertKeyFrameWithEasingFunction(j as f32 / (series.len() - 1) as f32, *height, &linear).map_err(w)?;
-        }
-        rides.SetDuration(ms((SPLASH_S * 1000.0) as i64)).map_err(w)?;
-        rides.SetDelayTime(ms((LANDS_AT * 1000.0) as i64)).map_err(w)?;
-        column_of_water.StartAnimation(&HSTRING::from("Offset.Y"), &rides).map_err(w)?;
-        column.Children().map_err(w)?.InsertAtTop(&column_of_water).map_err(w)?;
+        column.SetSize(Vector2 { X: 1.5, Y: 30.0 }).map_err(w)?;
+        column.SetBorderMode(CompositionBorderMode::Soft).map_err(w)?;
+        let (a, b) = (i, i + 1);
+        let leant = expression(&format!(
+            "Matrix4x4(1, ((p.S{b} + p.W{b}) - (p.S{a} + p.W{a})) * {COLUMNS} / Max(card.Size.X, 1), 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, p.S{a} + p.W{a}, 0, 1)"
+        ))?;
+        column.StartAnimation(&HSTRING::from("TransformMatrix"), &leant).map_err(w)?;
         sea.Children().map_err(w)?.InsertAtTop(&column).map_err(w)?;
     }
     // Bubbles, coming up through it and gone at the top.
-    let bubble = round(&c, rgb(0xFF_FB_D8, 0xB0), 0.55)?;
+    let bubble = round(&c, rgb(0xFF_FD_E4, 0xB0), 0.55)?;
     for i in 0..7u32 {
         let b = crate::stage::sprite(&c)?;
         let side = 2.0 + 2.0 * dealt(900 + i);
@@ -431,7 +683,7 @@ pub(crate) fn animate(parts: &Parts, card: &Visual) -> R<Scene> {
         let period = 2100 + (dealt(920 + i) * 2200.0) as i64;
         let up = c.CreateScalarKeyFrameAnimation().map_err(w)?;
         up.InsertKeyFrame(0.0, 40.0).map_err(w)?;
-        up.InsertKeyFrameWithEasingFunction(1.0, 3.0, &linear).map_err(w)?;
+        up.InsertKeyFrameWithEasingFunction(1.0, 4.0, &linear).map_err(w)?;
         let seen = c.CreateScalarKeyFrameAnimation().map_err(w)?;
         for (when, opacity) in [(0.0, 0.0), (0.2, 0.9), (0.85, 0.9), (1.0, 0.0)] {
             seen.InsertKeyFrameWithEasingFunction(when, opacity, &linear).map_err(w)?;
@@ -445,85 +697,36 @@ pub(crate) fn animate(parts: &Parts, card: &Visual) -> R<Scene> {
         }
         sea.Children().map_err(w)?.InsertAtTop(&b).map_err(w)?;
     }
-    // The splash's drops: thrown up from where the ball lands, each its own way, and fallen back by the time it's over.
-    let drop_brush = round(&c, rgb(0xFF_EC_55, 0xFF), 0.7)?;
-    for (i, (sideways, up, side)) in [(-26.0f32, 15.0f32, 3.0f32), (-13.0, 22.0, 2.5), (-3.0, 26.0, 3.5), (9.0, 20.0, 2.5), (21.0, 13.0, 3.0), (30.0, 8.0, 2.0)].into_iter().enumerate() {
+    // The splash's drops, not to be seen until the ball meets the sea hard enough to throw them (`Scene::run`).
+    let drop_brush = round(&c, rgb(0xFF_EE_60, 0xFF), 0.7)?;
+    let mut drops = Vec::new();
+    for (.., side) in DROPS {
         let d = crate::stage::sprite(&c)?;
         d.SetBrush(&drop_brush).map_err(w)?;
         d.SetSize(Vector2 { X: side, Y: side }).map_err(w)?;
-        d.SetRelativeOffsetAdjustment(Vector3 { X: LANDS, Y: 0.0, Z: 0.0 }).map_err(w)?;
-        // Up and over, as anything thrown goes: evenly sideways, and up by a parabola that's back at the surface at the end.
-        let flies = c.CreateVector3KeyFrameAnimation().map_err(w)?;
-        const STEPS: usize = 8;
-        for s in 0..=STEPS {
-            let t = s as f32 / STEPS as f32;
-            flies.InsertKeyFrameWithEasingFunction(t, Vector3 { X: sideways * t, Y: -4.0 * up * t * (1.0 - t), Z: 0.0 }, &linear).map_err(w)?;
-        }
-        let seen = c.CreateScalarKeyFrameAnimation().map_err(w)?;
-        for (when, opacity) in [(0.0, 1.0), (0.8, 1.0), (1.0, 0.0)] {
-            seen.InsertKeyFrameWithEasingFunction(when, opacity, &linear).map_err(w)?;
-        }
         d.SetOpacity(0.0).map_err(w)?;
-        for (property, animation) in [("Offset", flies.cast::<KeyFrameAnimation>().map_err(w)?), ("Opacity", seen.cast().map_err(w)?)] {
-            animation.SetDuration(ms(520 + 60 * i as i64)).map_err(w)?;
-            animation.SetDelayTime(ms((LANDS_AT * 1000.0) as i64)).map_err(w)?;
-            // Not to be seen until it's thrown.
-            animation.SetDelayBehavior(AnimationDelayBehavior::SetInitialValueAfterDelay).map_err(w)?;
-            d.StartAnimation(&HSTRING::from(property), &animation).map_err(w)?;
-        }
         sea.Children().map_err(w)?.InsertAtTop(&d).map_err(w)?;
+        drops.push(d);
     }
 
-    // --- The ball: in from the right, over and down onto the sea, under and up again, and then it rides it.
-    if let Some((holder, ball)) = &parts.ball {
-        let seconds = |s: f32, of: f32| (s / of).clamp(0.0, 1.0);
-        // Across: evenly while it flies, then drifting on for as long as a card's likely to stay.
-        const ACROSS_S: f32 = 24.0;
-        let across = c.CreateScalarKeyFrameAnimation().map_err(w)?;
-        across.InsertKeyFrame(0.0, 1.12).map_err(w)?;
-        across.InsertKeyFrameWithEasingFunction(seconds(LANDS_AT, ACROSS_S), LANDS, &linear).map_err(w)?;
-        across.InsertKeyFrameWithEasingFunction(1.0, LANDS - 0.10, &c.CreateCubicBezierEasingFunction(Vector2 { X: 0.1, Y: 0.6 }, Vector2 { X: 0.4, Y: 1.0 }).map_err(w)?).map_err(w)?;
-        across.SetDuration(ms((ACROSS_S * 1000.0) as i64)).map_err(w)?;
-        props.StartAnimation(&HSTRING::from("BallX"), &across).map_err(w)?;
-        // Up and down, from where it would float: over the top of its throw, down faster and faster, and then the sea
-        // takes it: under, up past where it'll lie, and settling.
-        const DROP_S: f32 = LANDS_AT + 1.0;
-        let rising = c.CreateCubicBezierEasingFunction(Vector2 { X: 0.0, Y: 0.0 }, Vector2 { X: 0.4, Y: 1.0 }).map_err(w)?;
-        let falling = c.CreateCubicBezierEasingFunction(Vector2 { X: 0.6, Y: 0.0 }, Vector2 { X: 1.0, Y: 1.0 }).map_err(w)?;
-        let drop = c.CreateScalarKeyFrameAnimation().map_err(w)?;
-        drop.InsertKeyFrame(0.0, -10.0).map_err(w)?;
-        drop.InsertKeyFrameWithEasingFunction(seconds(LANDS_AT * 0.42, DROP_S), -25.0, &rising).map_err(w)?;
-        drop.InsertKeyFrameWithEasingFunction(seconds(LANDS_AT, DROP_S), 0.0, &falling).map_err(w)?;
-        for (after, deep) in [(0.13, 5.5), (0.34, -2.4), (0.56, 1.1), (0.80, -0.4), (1.0, 0.0)] {
-            drop.InsertKeyFrameWithEasingFunction(seconds(LANDS_AT + after, DROP_S), deep, &rising).map_err(w)?;
-        }
-        drop.SetDuration(ms((DROP_S * 1000.0) as i64)).map_err(w)?;
-        props.StartAnimation(&HSTRING::from("BallDrop"), &drop).map_err(w)?;
-        props.StartAnimation(&HSTRING::from("BallBob"), &swaying(&c, 1.0, 2300, (LANDS_AT * 1000.0) as i64)?).map_err(w)?;
-        // It floats with a little under two thirds of it out of the water; never lower than the card's floor; and, once it's
-        // landed, never higher than its ceiling (a sea that's filled the card has it bobbing against the top).
+    // --- The ball: where its flight has it, and whichever of its pictures its turning's come to.
+    if let Some((holder, frames)) = &parts.ball {
         ElementCompositionPreview::SetIsTranslationEnabled(holder, true).map_err(w)?;
         let holder_v = ElementCompositionPreview::GetElementVisual(holder).map_err(w)?;
-        let at = expression(&format!(
-            "Vector3(card.Size.X * p.BallX - {half}, Max(Min(card.Size.Y * (1 - p.Level) + p.BallDrop + p.BallBob - {out}, card.Size.Y - {floor}), p.BallDrop + p.BallBob + 1), 0)",
-            half = BALL / 2.0,
-            out = BALL * 0.64,
-            floor = BALL - 1.0
-        ))?;
+        let at = expression(&format!("Vector3(card.Size.X * p.BallX - {half}, card.Size.Y * p.BallY - {half}, 0)", half = BALL / 2.0))?;
         holder_v.StartAnimation(&HSTRING::from("Translation"), &at).map_err(w)?;
-        // Rocking, about a point below its middle, as what floats does.
-        holder_v.SetCenterPoint(Vector3 { X: BALL / 2.0, Y: BALL * 0.75, Z: 0.0 }).map_err(w)?;
-        holder_v.StartAnimation(&HSTRING::from("RotationAngle"), &swaying(&c, 0.20, 2700, (LANDS_AT * 1000.0) as i64)?).map_err(w)?;
-        // And spinning as it comes: twice round, backwards (it's thrown from the right), slowing as the sea takes it.
-        let ball_v = ElementCompositionPreview::GetElementVisual(ball).map_err(w)?;
-        ball_v.SetCenterPoint(Vector3 { X: BALL / 2.0, Y: BALL / 2.0, Z: 0.0 }).map_err(w)?;
-        let spin = c.CreateScalarKeyFrameAnimation().map_err(w)?;
-        spin.InsertKeyFrame(0.0, 0.0).map_err(w)?;
-        spin.InsertKeyFrameWithEasingFunction(1.0, -4.0 * std::f32::consts::PI, &rising).map_err(w)?;
-        spin.SetDuration(ms(((LANDS_AT + 0.7) * 1000.0) as i64)).map_err(w)?;
-        ball_v.StartAnimation(&HSTRING::from("RotationAngle"), &spin).map_err(w)?;
+        if frames.len() > 1 {
+            let n = frames.len();
+            for (i, frame) in frames.iter().enumerate() {
+                let v = ElementCompositionPreview::GetElementVisual(frame).map_err(w)?;
+                let shown = expression(&format!("Mod(Floor(p.Spin * {n}), {n}) == {i} ? 1 : 0"))?;
+                v.StartAnimation(&HSTRING::from("Opacity"), &shown).map_err(w)?;
+            }
+        }
     }
-    Ok(Scene { kind: parts.kind, props, compositor: c })
+    let scene = Scene { kind: parts.kind, props, compositor: c, drops };
+    scene.hold()?;
+    Ok(scene)
 }
 
 #[cfg(test)]
@@ -531,30 +734,102 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_splash_starts_where_the_ball_lands_spreads_and_comes_to_rest() {
+    fn the_splash_starts_where_it_is_struck_spreads_and_comes_to_rest() {
         let k = 28;
-        let s = splash(COLUMNS, k);
-        assert_eq!(s.len(), COLUMNS);
+        let s = splash(COLUMNS + 1, k);
+        assert_eq!(s.len(), COLUMNS + 1);
         let frames = s[0].len();
         assert_eq!(frames, (SPLASH_S * SPLASH_HZ as f32) as usize + 1);
         assert!(s.iter().all(|series| series.len() == frames));
-        // Still water as the ball arrives, and still again at the end.
+        // Still water as it's struck, and still again at the end.
         assert!(s.iter().all(|series| series[0] == 0.0 && series[frames - 1].abs() < 1e-3));
-        // Pushed down under the ball first, and deepest there.
-        let deepest = |f: usize| (0..COLUMNS).max_by(|a, b| s[*a][f].total_cmp(&s[*b][f])).unwrap();
+        // Pushed down where it's struck first, and deepest there.
+        let deepest = |f: usize| (0..=COLUMNS).max_by(|a, b| s[*a][f].total_cmp(&s[*b][f])).unwrap();
         assert_eq!(deepest(1), k);
         assert!(s[k][1] > 0.3, "{}", s[k][1]);
-        // It gets to the far end later than to the next column, and nowhere does it get out of hand.
+        // It gets to the far end later than to the next point, and nowhere does it get out of hand.
         let reaches = |i: usize| s[i].iter().position(|h| h.abs() > 0.05).unwrap_or(frames);
         assert!(reaches(k - 1) < reaches(4) && reaches(4) < frames, "{} then {}", reaches(k - 1), reaches(4));
         let most = s.iter().flatten().fold(0.0f32, |m, h| m.max(h.abs()));
         assert!((2.0..12.0).contains(&most), "{most}");
         // The same every time.
-        assert_eq!(s, splash(COLUMNS, k));
+        assert_eq!(s, splash(COLUMNS + 1, k));
+    }
+
+    /// Where the sea's surface is, as a share of the card's height down it, `t` seconds into a card of `total`.
+    fn surface(kind: Kind, t: f32, total: f32) -> f32 {
+        let (from, to) = kind.levels();
+        1.0 - (from + (to - from) * (t / total))
     }
 
     #[test]
-    fn what_is_dealt_is_the_same_every_time_and_a_card_knows_its_kind() {
+    fn left_to_itself_the_ball_crosses_the_card_in_the_cards_time_and_a_rising_sea_picks_it_up_and_slows_it() {
+        let total = 8.0;
+        let f = flight(Kind::Fill, total);
+        let at = |t: f32| ((t * f.hz).round() as usize).min(f.across.len() - 1);
+        // It comes from off the card's left, level, at the pace that would have it off the right as the card goes.
+        assert!(f.across[0] < 0.0 && (f.down[0] - f.down[at(1.0)]).abs() < 1e-4, "it starts off the left, and floats level");
+        let pace = (f.across[at(1.0)] - f.across[0]) / 1.0;
+        assert!((pace * total - 1.12).abs() < 0.02, "{pace}");
+        // The sea meets it: gently, part of the way across, a while in.
+        let (when, across, hard) = f.met.expect("the sea rises to it");
+        assert!((1.5..4.0).contains(&when) && (0.15..0.5).contains(&across) && hard < 12.0, "{when} s, {across}, {hard}");
+        // From then it rides the surface, a little under two thirds of it out of the water, carried on at under half the pace.
+        let floats = BALL * (0.5 - FLOATS) / TALL;
+        for t in [5.0, 6.0, 7.0] {
+            let rides = surface(Kind::Fill, t, total) - f.down[at(t)];
+            assert!((rides - floats).abs() < 0.06, "at {t} s it's {rides} above the surface, for {floats}");
+        }
+        let carried = f.across[at(7.0)] - f.across[at(6.0)];
+        assert!(carried > 0.0 && carried < pace * 0.6, "{carried} a second afloat, {pace} in space");
+        // And it's carried out of the top of the card as the sea fills it: nothing stops it there.
+        assert!(*f.down.last().unwrap() < 0.1, "{}", f.down.last().unwrap());
+        // Turning all the while, and never backwards.
+        assert!(f.turned.windows(2).all(|w| w[1] >= w[0]) && *f.turned.last().unwrap() > 1.5);
+        // The same every time.
+        assert_eq!((f.across.clone(), f.down.clone()), { let g = flight(Kind::Fill, total); (g.across, g.down) });
+    }
+
+    #[test]
+    fn over_a_draining_sea_the_ball_has_weight_until_it_is_aground_and_then_bounces_off_the_floor_and_floats_on() {
+        let total = 8.0;
+        let f = flight(Kind::Drain, total);
+        let at = |t: f32| ((t * f.hz).round() as usize).min(f.across.len() - 1);
+        // It starts above the card, and drops onto the sea, hard, within a second.
+        assert!(f.down[0] < -0.2, "{}", f.down[0]);
+        let (when, _, hard) = f.met.expect("it lands");
+        assert!(when < 1.0 && hard > 40.0, "{when} s, {hard}");
+        // It rides the sea down.
+        let floats = BALL * (0.5 - FLOATS) / TALL;
+        for t in [2.0, 4.0, 6.0] {
+            let rides = surface(Kind::Drain, t, total) - f.down[at(t)];
+            assert!((rides - floats).abs() < 0.06, "at {t} s it's {rides} above the surface, for {floats}");
+        }
+        // It never goes through the floor, and it gets to it: before the sea's all gone, as there's too little to float it.
+        let floor = 1.0 - BALL / 2.0 / TALL;
+        assert!(f.down.iter().all(|d| *d <= floor + 1e-3));
+        let aground = f.down.iter().position(|d| *d >= floor - 1e-3).expect("it reaches the floor") as f32 / f.hz;
+        assert!((5.5..7.8).contains(&aground), "{aground}");
+        // And then it's off the floor, with no weight to bring it back, going on at its own pace.
+        let end = f.down.len() - 1;
+        assert!(f.down[end] < floor - 0.1, "{} at the end, off a floor at {floor}", f.down[end]);
+        assert!(f.down[end] < f.down[end - 3], "still rising as the card goes");
+        let (own, carried) = ((f.across[end] - f.across[end - 4]) * f.hz / 4.0, (f.across[at(4.0)] - f.across[at(3.0)]));
+        assert!(own > carried * 1.6, "{own} freed, {carried} afloat");
+    }
+
+    #[test]
+    fn a_card_that_stays_long_has_no_more_of_the_flight_handed_over_and_a_short_one_no_less() {
+        for (total, kind) in [(1.3, Kind::Fill), (7.0, Kind::Drain), (60.0, Kind::Fill), (600.0, Kind::Drain), (0.0, Kind::Fill)] {
+            let f = flight(kind, total);
+            assert!((2..=402).contains(&f.across.len()), "{total} s: {}", f.across.len());
+            assert!(f.across.len() == f.down.len() && f.down.len() == f.turned.len());
+            assert!(f.across.iter().chain(&f.down).chain(&f.turned).all(|v| v.is_finite()));
+        }
+    }
+
+    #[test]
+    fn what_is_dealt_is_the_same_every_time_and_a_card_knows_its_kind_and_its_pictures() {
         let once: Vec<f32> = (0..300).map(dealt).collect();
         assert_eq!(once, (0..300).map(dealt).collect::<Vec<_>>());
         assert!(once.iter().all(|v| (0.0..=1.0).contains(v)));
@@ -562,5 +837,10 @@ mod tests {
         assert!(low > 100 && high > 100, "{low} low, {high} high");
         assert_eq!((Kind::of("ptv-fill"), Kind::of("ptv-drain"), Kind::of("pimped")), (Some(Kind::Fill), Some(Kind::Drain), None));
         assert!(Kind::Fill.levels().0 < Kind::Fill.levels().1 && Kind::Drain.levels().0 > Kind::Drain.levels().1);
+        // Every picture the scene shows is one the daemon's told to put there.
+        for file in PLANETS.iter().map(|p| p.1.to_string()).chain([ODDITY.0.to_string(), BALL_STILL.to_string()]).chain((0..BALL_FRAMES).map(|i| format!("ptv-ball-{i:02}.png"))) {
+            assert!(ART.contains(&file.as_str()), "{file}");
+        }
+        assert_eq!(ART.len(), PLANETS.len() + 2 + BALL_FRAMES);
     }
 }
