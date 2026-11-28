@@ -1457,7 +1457,7 @@ earlier = "Interfaces with a lower LUID index and no PDH instance:"
 top = "Top programs"
 top_engine = "This engine"
 top_processor = "This processor"
-note_processor = "Programs aren't tracked per processor."
+note_processor = "Per-cpu tracking of process time unavailable from non-admin procs"
 # The last row, where what's listed doesn't come to the whole.
 rest = "other"
 # A box with no program using the device enough to show.
