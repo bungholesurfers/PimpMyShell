@@ -19,6 +19,17 @@
 *.toml.full.bak
 *.toml.tmp
 pms-report.txt
+# And what's written beside a config: its other parts (pms-live.toml and the rest), their last good copies, the TVs' and
+# Twatch's state, and the two that are the most personal wherever they are: the proxy and its logins, and the favorites.
+/pms-*.toml
+*.last-good
+/tv.txt
+/twatch.txt
+pms-network.toml
+pms-twatch-watchlist.txt
+
+# Event traces (xperf, cargo xtask ktime --etl): big, and full of what ran on the PC.
+*.etl
 
 # Crash dumps hold what was in memory, and this one injects into Explorer.
 *.dmp
