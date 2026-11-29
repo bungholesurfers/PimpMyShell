@@ -11,6 +11,12 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+mod ktime;
+mod ktime_etw;
+mod sweep;
+
+use sweep::JSON;
+
 const USAGE: &str = "\
 cargo xtask <task>:
   build                release build of every exe and the TAP: target/release
@@ -20,11 +26,14 @@ cargo xtask <task>:
                        build the release exes (unless --no-build; with --pgo, the optimised build from the kept
                        profile), package them with Inno Setup 6 into target/installer/pms-setup-VERSION.exe,
                        and with --install install it silently over the installed copy
-  pgo [SECONDS]        the whole PGO pass: pgo-instrument, pgo-train, pgo-merge, pgo-build (a few minutes)
-  pgo-instrument       the instrumented build, the PIMPBOX's too, into target/pgo-instrumented
-  pgo-train [SECONDS]  runs it on this taskbar for SECONDS (default 180, and about 120 at least) with pgo/train.toml:
-                       every kind of meter, the TVs, the hot-mic alert, notifications, Freedoom fetched and played in
-                       the PIMPBOX. A running daemon is stopped first and started again after. Leave the PC alone meanwhile.
+  pgo [SECONDS]        the whole PGO pass: pgo-instrument, pgo-train, pgo-merge, pgo-build (about 20 minutes)
+  pgo-instrument       the instrumented build (the daemon, the TAP, pms-fetch and the settings, and the PIMPBOX's) into
+                       target/pgo-instrumented
+  pgo-train [SECONDS]  runs it on this taskbar for SECONDS (default 240, and about 215 at least) with pgo/train.toml:
+                       every kind of meter, three TVs (THC's box crashing, PTV's shows, a news flash and a flush from a
+                       staged tank), the hot-mic alert, notifications and every kind of card, the settings window,
+                       Freedoom fetched (through your proxy, as your settings say) and played in the PIMPBOX. A running
+                       daemon is stopped first and started again after. Leave the PC alone meanwhile.
   pgo-merge            merge what it recorded into pgo/pms.profdata and pms-pimpbox/pgo/pimpbox.profdata (needs: rustup
                        component add llvm-tools)
   pgo-build            the optimised release build from those: target/release
@@ -32,6 +41,23 @@ cargo xtask <task>:
   lang [--stamp CODE]  how much of what PimpMyShell says each language in lang/ has, which texts it hasn't, and which it
                        made from English that has changed since. --stamp marks every translation in lang/CODE.toml as
                        made from the English there is now: for once they've been looked over
+  ktime [--seconds N] [--name PREFIX] [--threads N]
+                       where the kernel time goes, over N seconds (default 10), with no admin: each processor's user,
+                       kernel, DPC and interrupt time; each process starting with PREFIX (default pms), and explorer,
+                       dwm, audiodg and System beside them: kernel and user time, context switches, page faults,
+                       handles; and their threads, by the module each started in. It only looks
+  ktime --profile [--seconds N] [--syscalls]
+                       (admin) a sampling profile by ETW: each process's kernel time by driver, and every DPC and ISR
+                       timed, by driver; --syscalls counts system calls by process and where they went
+  ktime --etl PATH [--seconds N]
+                       (admin) Windows Performance Recorder's CPU and GPU profiles into PATH, for Windows Performance
+                       Analyzer
+  sweep [--days N] [--max-gb N] [--dry-run]
+                       removes what Cargo left in target that nothing uses: units no build has used for N days (default
+                       7), those an older compiler made, rustc's incremental caches of crates not compiled since, and with
+                       --max-gb, the least recently used until target's that small. Only Cargo's hashed units and caches,
+                       never the exes copied up to target/release. build, check, installer and the pgo tasks do it after
+                       themselves, with 7 days; --dry-run lists what would go
   help                 this
 ";
 
@@ -101,23 +127,30 @@ type Result<T = ()> = std::result::Result<T, String>;
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let rest: Vec<&str> = args.iter().skip(1).map(String::as_str).collect();
-    let result = match args.first().map(String::as_str) {
+    let task = args.first().map(String::as_str);
+    let result = match task {
         Some("build") => build(),
         Some("check") => check(),
         Some("lang") => lang(&rest),
         Some("art") => art(),
+        Some("ktime") => ktime::ktime(&rest),
         Some("installer") => installer(rest.contains(&"--no-build"), rest.contains(&"--pgo"), rest.contains(&"--install")),
         Some("pgo") => seconds(&rest).and_then(pgo),
         Some("pgo-instrument") => pgo_instrument(),
         Some("pgo-train") => seconds(&rest).and_then(pgo_train),
         Some("pgo-merge") => pgo_merge(),
         Some("pgo-build") => pgo_build(),
+        Some("sweep") => sweep::task(&rest),
         Some("help" | "--help" | "-h") | None => {
             print!("{USAGE}");
             Ok(())
         }
         Some(other) => Err(format!("no task {other:?}; cargo xtask help lists them")),
     };
+    // What the builds used goes in the sweep's ledger, and what nothing's used for a week, out of target.
+    if matches!(task, Some("build" | "check" | "installer" | "pgo" | "pgo-instrument" | "pgo-build")) {
+        sweep::after(result.is_ok());
+    }
     if let Err(e) = result {
         eprintln!("xtask: {e}");
         std::process::exit(1);
@@ -135,11 +168,29 @@ fn cargo() -> Command {
     c
 }
 
-/// Runs `cmd`, its output shown as it comes, and fails if it does.
+/// Runs `cmd`, its output shown as it comes, and fails if it does. A Cargo run given `JSON` says on stdout which units it
+/// used, for the sweep's ledger: that's taken, and anything else there is passed on (diagnostics come rendered, on stderr).
 fn run(cmd: &mut Command) -> Result {
-    let shown = format!("{} {}", cmd.get_program().to_string_lossy(), cmd.get_args().map(|a| a.to_string_lossy()).collect::<Vec<_>>().join(" "));
+    let json = cmd.get_args().any(|a| a == JSON);
+    let shown = format!("{} {}", cmd.get_program().to_string_lossy(), cmd.get_args().filter(|a| *a != JSON).map(|a| a.to_string_lossy()).collect::<Vec<_>>().join(" "));
     println!("> {shown}");
-    let status = cmd.status().map_err(|e| format!("{shown}: {e}"))?;
+    if !json {
+        let status = cmd.status().map_err(|e| format!("{shown}: {e}"))?;
+        return if status.success() { Ok(()) } else { Err(format!("{shown}: {status}")) };
+    }
+    use std::io::{BufRead, Write};
+    let mut child = cmd.stdout(std::process::Stdio::piped()).spawn().map_err(|e| format!("{shown}: {e}"))?;
+    let out = std::io::BufReader::new(child.stdout.take().expect("piped"));
+    for line in out.split(b'\n').map_while(std::result::Result::ok) {
+        let text = String::from_utf8_lossy(&line);
+        if text.starts_with("{\"reason\":") {
+            sweep::note(&text);
+        } else {
+            let mut stdout = std::io::stdout().lock();
+            let _ = stdout.write_all(&line).and_then(|_| stdout.write_all(b"\n")).and_then(|_| stdout.flush());
+        }
+    }
+    let status = child.wait().map_err(|e| format!("{shown}: {e}"))?;
     if status.success() { Ok(()) } else { Err(format!("{shown}: {status}")) }
 }
 
@@ -172,7 +223,7 @@ fn art() -> Result {
 fn build() -> Result {
     step("release build");
     free();
-    run(cargo().args(["build", "--release", "-p", "pms", "-p", "pms-gui", "-p", "pms-tap", "-p", "pms-twatch", "-p", "pms-fetch"]))?;
+    run(cargo().args(["build", "--release", JSON, "-p", "pms", "-p", "pms-gui", "-p", "pms-tap", "-p", "pms-twatch", "-p", "pms-fetch"]))?;
     doom(false)
 }
 
@@ -182,7 +233,7 @@ fn doom(release: bool) -> Result {
     step("pms-pimpbox");
     let target = pimpbox_target();
     let mut cmd = pimpbox();
-    cmd.args(["build", "--release", "--target-dir"]).arg(&target);
+    cmd.args(["build", "--release", JSON, "--target-dir"]).arg(&target);
     if release {
         release_profile(&mut cmd);
         let kept = kept_pimpbox_profile();
@@ -217,17 +268,23 @@ fn check() -> Result {
     network_in_its_place()?;
     step("panels");
     panels_parsed()?;
+    step("helpers");
+    helpers_through_the_door()?;
     step("clippy");
-    run(cargo().args(["clippy", "--release", "--workspace", "--all-targets", "--", "-D", "warnings"]))?;
+    run(cargo().args(["clippy", "--release", JSON, "--workspace", "--all-targets", "--", "-D", "warnings"]))?;
     step("tests");
+    // Built first, saying what with, for the sweep's ledger, so that the tests then run as ever, their output straight to the
+    // console.
+    run(cargo().args(["test", "--release", JSON, "--workspace", "--no-run"]))?;
     run(cargo().args(["test", "--release", "--workspace"]))?;
     // The PIMPBOX is a workspace of its own, which the two above never see. Both are for what's ours in it, the console, its
     // boot animation and the game's program. The engine is somebody else's code, kept as it came: it has its warnings, and its tests are for
     // where it came from (they want `fmemopen`, and a module of C to compare with that isn't here), so they don't build on
     // Windows. It's still compiled, as what the console's made of.
     step("pms-pimpbox: clippy");
-    run(pimpbox().args(["clippy", "--release"]).args(PIMPBOX_OURS).args(["--no-deps", "--all-targets", "--target-dir"]).arg(pimpbox_target()).args(["--", "-D", "warnings"]))?;
+    run(pimpbox().args(["clippy", "--release", JSON]).args(PIMPBOX_OURS).args(["--no-deps", "--all-targets", "--target-dir"]).arg(pimpbox_target()).args(["--", "-D", "warnings"]))?;
     step("pms-pimpbox: tests");
+    run(pimpbox().args(["test", "--release", JSON, "--no-run"]).args(PIMPBOX_OURS).arg("--target-dir").arg(pimpbox_target()))?;
     run(pimpbox().args(["test", "--release"]).args(PIMPBOX_OURS).arg("--target-dir").arg(pimpbox_target()))
 }
 
@@ -251,7 +308,7 @@ fn pimpbox_target() -> PathBuf {
 /// The files that may reach the network, and how, by what they call. Anything that goes online is listed on the settings'
 /// Network page with the programs that do it (net::USES, and pms-gui's copy::programs): a file not here that starts to
 /// reach the network fails the check, as the reminder to put it on that page (and to say whether the proxy can carry it).
-const NETWORK_FILES: &[&str] = &["pms/src/net.rs", "pms/src/relay.rs", "pms-twatch/src/main.rs", "pms-fetch/src/main.rs", "pms-fetch/src/broker.rs", "pms-fetch/src/relay.rs"];
+const NETWORK_FILES: &[&str] = &["pms/src/net.rs", "pms/src/relay.rs", "pms-twatch/src/net.rs", "pms-twatch/src/winrt.rs", "pms-fetch/src/main.rs", "pms-fetch/src/broker.rs", "pms-fetch/src/relay.rs"];
 const NETWORK_CALLS: &[&str] = &["ureq::", "TcpStream", "UdpSocket", "TcpListener", "socket2", "AdaptiveMediaSource", "WinHttp", "InternetOpen", "URLDownloadToFile", "HttpClient", "reqwest", "WSASocket"];
 
 fn network_in_its_place() -> Result {
@@ -309,6 +366,81 @@ fn panels_parsed() -> Result {
     }
     println!("{} files looked at; every panel, path and font family is made the way that's freed", files.len());
     Ok(())
+}
+
+/// A helper is started through pms-spawn (`pms_spawn::Command`), which makes its environment from a short list (its
+/// environment.rs) and can't hand on this process's. Anything else that starts a program hands it this process's whole
+/// environment, which is yours, with whatever key, token or proxy is in it. That's as it should be for a program of yours
+/// (Explorer, Notepad, the browser, an installer) and for PimpMyShell's own windows and daemon, which are counted here, file
+/// by file, with what they are. One more of them, or one in a file that isn't here, fails the check: that's the reminder to
+/// start a helper through pms-spawn, not a count to quietly raise.
+const LAUNCHES: &[(&str, usize, &str)] = &[
+    ("pms-gui/src/model.rs", 8, "Explorer (a folder, a file, a link), the daemon, the settings again (the other look, the welcome)"),
+    ("pms-gui/src/winui.rs", 1, "the settings again, at Twatch TV's page"),
+    ("pms-pimpbox/engine/src/doom/i_system.rs", 2, "the engine's own, as it came (zenity, on Linux): the game may start nothing, and is told -nogui"),
+    ("pms/src/daemon.rs", 2, "the settings (welcome, what's new); the watchdog's drill"),
+    ("pms/src/explorer.rs", 1, "Explorer, restarted"),
+    ("pms/src/main.rs", 2, "the daemon and the settings, from the command line"),
+    ("pms/src/notices.rs", 3, "Explorer (a file), Notepad"),
+    ("pms/src/supervisor.rs", 1, "the daemon itself, supervised"),
+    ("pms/src/toasts.rs", 3, "whatever opens a notification's link: yours to choose"),
+    ("pms/src/tray.rs", 3, "the settings, their questions, Notepad"),
+    ("pms/src/tv.rs", 1, "the settings, at a TV's page"),
+    ("pms/src/twatch/mod.rs", 1, "the browser, for a channel's page"),
+    ("pms/src/update.rs", 1, "the installer"),
+    ("pms/src/watchdog.rs", 1, "Explorer, after a crash that Windows didn't bring it back from"),
+];
+/// What starts a program some other way than pms-spawn's.
+const LAUNCH_CALLS: &[&str] = &["Command::new(", "CreateProcess", "ShellExecute", "WinExec"];
+
+fn helpers_through_the_door() -> Result {
+    let mut files = Vec::new();
+    for top in ["pms", "pms-gui", "pms-tap", "pms-twatch", "pms-fetch", "pms-screen", "pms-ui", "pms-lang", "pms-pimpbox/src", "pms-pimpbox/boot/src", "pms-pimpbox/poom/src", "pms-pimpbox/engine/src"] {
+        rust_files(&root().join(top), &mut files);
+    }
+    let (mut found, mut total): (Vec<String>, usize) = (Vec::new(), 0);
+    let mut counted: Vec<&str> = Vec::new();
+    for file in &files {
+        let shown = file.strip_prefix(root()).unwrap_or(file).to_string_lossy().replace('\\', "/");
+        // The tools beside the programs (toast_lab, the drills) aren't what ships.
+        if shown.contains("/examples/") {
+            continue;
+        }
+        let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
+        let lines: Vec<usize> = text.lines().enumerate().filter(|(_, line)| launches(line)).map(|(n, _)| n + 1).collect();
+        let known = LAUNCHES.iter().find(|(name, ..)| *name == shown);
+        if let Some((name, ..)) = known {
+            counted.push(name);
+        }
+        let allowed = known.map_or(0, |(_, count, _)| *count);
+        if lines.len() != allowed {
+            found.push(format!("{shown}: {} where {allowed} are counted, at lines {}", lines.len(), lines.iter().map(usize::to_string).collect::<Vec<_>>().join(", ")));
+        }
+        total += lines.len();
+    }
+    found.extend(LAUNCHES.iter().filter(|(name, ..)| !counted.contains(name)).map(|(name, ..)| format!("{name}: counted here, and not there any more")));
+    // And the door itself: the one place a process is made hands it the block that was made for it. With none, it would
+    // have this process's.
+    let door = root().join("pms-spawn").join("src").join("lib.rs");
+    let text = std::fs::read_to_string(&door).map_err(|e| format!("{}: {e}", door.display()))?;
+    let made: Vec<&str> = text.lines().map(|line| line.split("//").next().unwrap_or_default()).filter(|code| code.contains("CreateProcess") && !code.trim_start().starts_with("fn ")).collect();
+    if made.len() != 1 || !made[0].contains("environment.as_mut_ptr()") || !text.contains("let mut environment = self.environment()") {
+        found.push("pms-spawn/src/lib.rs: a helper is made in one place, with the environment made for it (environment.rs): CreateProcessW once, given `environment`".into());
+    }
+    if !found.is_empty() {
+        return Err(format!(
+            "these start a program with this process's whole environment, which is yours (or aren't as LAUNCHES in xtask counts them). A helper is started with pms_spawn::Command, which gives it only what it needs; a program of yours, or a window of PimpMyShell's own, is counted in LAUNCHES with what it is, and listed in ARCHITECTURE.md:\n  {}",
+            found.join("\n  ")
+        ));
+    }
+    println!("{} files looked at; {total} lines start a program of yours or a window of PimpMyShell's own with your environment, each counted; every helper is started through pms-spawn, with an environment made for it", files.len());
+    Ok(())
+}
+
+/// Whether `line` starts a program some other way than through pms-spawn: comments aside.
+fn launches(line: &str) -> bool {
+    let code = line.split("//").next().unwrap_or_default();
+    LAUNCH_CALLS.iter().any(|call| code.match_indices(call).any(|(at, _)| !code[..at].ends_with("pms_spawn::")))
 }
 
 /// Every .rs file under `dir`, but not under a `target` folder.
@@ -432,8 +564,18 @@ fn installer(no_build: bool, pgo: bool, install: bool) -> Result {
 // Profile-guided optimisation
 
 fn seconds(rest: &[&str]) -> Result<u64> {
-    rest.first().map_or(Ok(180), |s| s.parse().map_err(|_| format!("{s:?}: the training's length, in seconds")))
+    rest.first().map_or(Ok(240), |s| s.parse().map_err(|_| format!("{s:?}: the training's length, in seconds")))
 }
+
+/// The instrumented build without LTO, which takes a third of its time and much of its memory (pms.exe: 311 s against 512).
+/// The profile's settings stay the release's: Cargo puts them in every crate's hash, which is in every function's name in a
+/// profile, so a profile recorded with `lto = "off"` matched 3 functions of 25,297 in the release build. RUSTFLAGS it leaves
+/// out of the hash (since Cargo 1.39), and rustc takes an option's last value, so these, after Cargo's own, turn LTO off with
+/// every name the same: and the dependencies back from bitcode alone (Cargo's way for LTO) to code a plain linker takes. Tried
+/// 2026-11-28 on pms.exe: 25,000 of the 25,297 functions recorded the same (the rest are dependencies' that never run), and its
+/// release build found no profile for 1,158 functions and another shape for 5, against 1,158 and 2 with LTO on. For the same
+/// reason there's no `--target` here: it changes every crate's hash too. Not for the PIMPBOX, whose game came out otherwise.
+const NO_LTO: &str = "-Clto=off -Clinker-plugin-lto=no -Cembed-bitcode=no";
 
 /// A release takes every last percent: fat LTO over one codegen unit, and no incremental compilation.
 fn release_profile(cmd: &mut Command) -> &mut Command {
@@ -488,21 +630,26 @@ fn pgo_instrument() -> Result {
     step("PGO: instrumented build");
     // `pms_pgo` gives the TAP its pgo-dump command (it lives in explorer, which never exits to write it), and has the daemon let
     // go of the console rather than end it.
-    let flags = format!("-Cprofile-generate={} --cfg pms_pgo", profiles_dir().display());
+    let flags = format!("-Cprofile-generate={} --cfg pms_pgo {NO_LTO}", profiles_dir().display());
     // The exes and the TAP, then what the training does things with (naming an example builds only that): those record into the
     // same profile, which is how fetching a game, in the library, gets measured.
-    for targets in [&["-p", "pms", "-p", "pms-tap"][..], &["-p", "pms", "--example", "hold_mic", "--example", "pgo_poke"]] {
+    for targets in [&["-p", "pms", "-p", "pms-tap", "-p", "pms-fetch", "-p", "pms-gui"][..], &["-p", "pms", "--example", "hold_mic", "--example", "pgo_poke"]] {
         let mut cmd = cargo();
-        release_profile(&mut cmd).env("RUSTFLAGS", &flags).args(["build", "--release", "--target-dir", "target/pgo-instrumented"]).args(targets);
+        release_profile(&mut cmd).env("RUSTFLAGS", &flags).args(["build", "--release", JSON, "--target-dir", "target/pgo-instrumented"]).args(targets);
         run(&mut cmd)?;
     }
+    // pgo_poke fetches the game, and the fetcher is looked for beside whatever fetches.
+    let fetcher = instrumented().join("examples").join("pms-fetch.exe");
+    std::fs::copy(instrumented().join("pms-fetch.exe"), &fetcher).map_err(|e| format!("{}: {e}", fetcher.display()))?;
     // The PIMPBOX, a workspace of its own, recording into a folder of its own, and put beside the daemon that starts it.
     let poom = root().join("target").join("pgo-instrumented-poom");
     let mut cmd = cargo();
     release_profile(&mut cmd)
         .current_dir(root().join("pms-pimpbox"))
+        // With LTO, unlike the rest: it saves the PIMPBOX's build 20 s of its two minutes, and without it the game's G_Ticker and ten
+        // more of its functions came out another shape than in the release build (2026-11-28), and lost what they recorded.
         .env("RUSTFLAGS", format!("-Cprofile-generate={} --cfg pms_pgo", pimpbox_profiles_dir().display()))
-        .args(["build", "--release", "--target-dir"])
+        .args(["build", "--release", JSON, "--target-dir"])
         .arg(&poom);
     run(&mut cmd)?;
     for exe in PIMPBOX_EXES {
@@ -510,7 +657,7 @@ fn pgo_instrument() -> Result {
         std::fs::copy(poom.join("release").join(exe), &to).map_err(|e| format!("{}: {e}", to.display()))?;
     }
     // The notifications come from toast_lab, which isn't what's measured: an ordinary build.
-    run(cargo().args(["build", "--release", "-p", "pms", "--example", "toast_lab"]))?;
+    run(cargo().args(["build", "--release", JSON, "-p", "pms", "--example", "toast_lab"]))?;
     // Build scripts and proc macros were instrumented too, and ran: what they recorded is no use.
     fresh(&profiles_dir())?;
     fresh(&pimpbox_profiles_dir())
@@ -585,6 +732,12 @@ fn pgo_train(seconds: u64) -> Result {
         }
     }
     let game = fetched || has_wad(&wads);
+    // Number One's telemetry, from a file the training writes: the tank filling, then a rise (the news flash), then a flush.
+    let iss = home.join("iss.txt");
+    let stage = |urine: f64| {
+        let _ = std::fs::write(&iss, staged_iss(urine));
+    };
+    stage(44.0);
     if !game {
         println!("warning: no game, so the PIMPBOX isn't trained (and keeps the profile it had)");
     }
@@ -606,11 +759,19 @@ fn pgo_train(seconds: u64) -> Result {
     if !lab_ok {
         println!("warning: toast_lab isn't there to send notifications, so toasts aren't trained");
     }
-    let mut d = Command::new(&daemon).arg(&config).env("PMS_POOM_HOME", &poom_home).spawn().map_err(|e| format!("{}: {e}", daemon.display()))?;
+    // PMS_ISS_HERE: somebody's taken to be at the PC, which a news flash and PTV's shows wait for.
+    let mut d = Command::new(&daemon)
+        .arg(&config)
+        .env("PMS_POOM_HOME", &poom_home)
+        .env("PMS_ISS_SOURCE", &iss)
+        .env("PMS_ISS_HERE", "1")
+        .spawn()
+        .map_err(|e| format!("{}: {e}", daemon.display()))?;
     let start = Instant::now();
     let until = |t: u64| std::thread::sleep((start + Duration::from_secs(t)).saturating_duration_since(Instant::now()));
     let pause = |ms: u64| std::thread::sleep(Duration::from_millis(ms));
     let poke = |args: &[&str]| quietly(&poke, args);
+    let pms = |args: &[&str]| quietly(&cli, args);
     let mic = |s: &str| hold.exists() && quietly(&hold, &[s]);
 
     // 0 s: both TVs flip up through their channels, from 1295 round to the console on 304, which comes on and plays its demos.
@@ -652,16 +813,62 @@ fn pgo_train(seconds: u64) -> Result {
         pause(4000);
         poke(&["close"]);
     }
-    // 95 s: the second set shuffles, every 5 s; the first goes up the channels, and back to the console.
-    until(95);
+    // 100 s: every set came up in Smart-o-Matic after its run through the channels. The second's key, off and on again: it
+    // stays in it. The first goes up the channels (which leaves Smart-o-Matic), then to THC, where the box crashes and boots
+    // again 42 s into the visit.
+    until(100);
     println!("the TVs' remotes");
+    poke(&["press", "TV 2", "shuffle"]);
+    pause(1000);
     poke(&["press", "TV 2", "shuffle"]);
     for _ in 0..3 {
         poke(&["press", "TV", "up"]);
         pause(3000);
     }
+    poke(&["tune", "TV", "5"]);
+    // 112 s: PTV's shows on the third set, one after another, cut short.
+    until(112);
+    println!("PTV's shows");
+    pms(&["bump", "news", "TV 3"]);
+    // 122 s: the tank rises by two: the alarm, the news flash (the second set cut to Number One for it), and the card that fills.
+    until(122);
+    println!("somebody went");
+    stage(46.0);
+    until(140);
+    // "throne" alone is the homage on a toilet: the show is "show-throne".
+    pms(&["bump", "show-throne", "TV 3"]);
+    // 150 s: every kind of card, as the settings' Try buttons send them.
+    until(150);
+    println!("every kind of card");
+    for kind in ["standard", "pimped", "ptv-fill", "ptv-drain"] {
+        pms(&["card", kind]);
+        pause(5000);
+    }
+    pms(&["bump", "crib", "TV 3"]);
+    // 175 s: the flush: its alarm, the homage, and the card that drains.
+    until(175);
+    println!("the flush");
+    stage(3.0);
+    // 185 s: the settings window, on its General page, for ten seconds, and closed as its close button does.
+    until(185);
+    let gui = dir.join("pms-gui.exe");
+    if let Ok(mut window) = Command::new(&gui).arg(&config).arg("--page=general").spawn() {
+        println!("the settings window");
+        pause(10_000);
+        quietly(Path::new("taskkill"), &["/PID", &window.id().to_string()]);
+        let until = Instant::now() + Duration::from_secs(10);
+        while window.try_wait().ok().flatten().is_none() && Instant::now() < until {
+            pause(250);
+        }
+        if window.try_wait().ok().flatten().is_none() {
+            println!("warning: the settings window didn't close, so it didn't write its profile");
+            let _ = window.kill();
+        }
+    }
+    pms(&["bump", "metal", "TV 3"]);
+    // 210 s: the first set back to the console. Then everyday running, for the rest of the time asked for.
+    until(210);
     poke(&["press", "TV", "game"]);
-    // Then everyday running, for the rest of the time asked for.
     until(seconds);
 
     println!("writing the profiles");
@@ -695,6 +902,57 @@ fn pgo_train(seconds: u64) -> Result {
         quietly(&cli, &["detach"]);
     }
     Ok(())
+}
+
+/// What Number One's server would answer, with the urine tank at `urine` percent: the rest of what a look asks for (tlcp.rs's
+/// ITEMS) as it was once, the station's clock with its signal, and a position and velocity a station could have, all stamped
+/// now (the hours of the year, from 24 on the first of January, in UTC), so that the sky over it is worked out too.
+fn staged_iss(urine: f64) -> String {
+    staged_iss_at(urine, std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) as i64)
+}
+
+/// The station's stamp for `now` (seconds since 1970): the hours of the year, from 24 on the first of January, in UTC.
+fn iss_stamp(now: i64) -> f64 {
+    let days = now.div_euclid(86_400);
+    // The year it is (the days from 1970 to a date, the other way about: Howard Hinnant's civil_from_days).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let year = yoe + era * 400 + i64::from(mp >= 10);
+    // And the days from 1970 to its first of January (days_from_civil).
+    let y = year - 1;
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + 306;
+    let first = era * 146_097 + doe - 719_468;
+    24.0 + (now - first * 86_400) as f64 / 3600.0
+}
+
+/// `staged_iss`, as of `now`.
+fn staged_iss_at(urine: f64, now: i64) -> String {
+    let stamp = iss_stamp(now);
+    let items: [String; 11] = [
+        format!("{urine}"),
+        "32".into(),
+        "81.42".into(),
+        "66.69".into(),
+        "27789650398".into(),
+        "-4500.0".into(),
+        "3500.0".into(),
+        "3000.0".into(),
+        "5478.0".into(),
+        "3913.0".into(),
+        "3652.0".into(),
+    ];
+    let mut out = String::from("CONOK,Spgotraining,50000,0,*\r\nSERVNAME,Lightstreamer HTTP Server\r\nCLIENTIP,203.0.113.7\r\nCONS,unlimited\r\nSUBOK,1,11,3\r\nCONF,1,unlimited,filtered\r\n");
+    for (i, value) in items.iter().enumerate() {
+        out.push_str(&format!("U,1,{},{value}|{stamp}|24\r\n", i + 1));
+    }
+    out.push_str("LOOP,15000\r\n");
+    out
 }
 
 /// The running daemon's exe, if one runs (to start the same one again after the training).
@@ -760,7 +1018,7 @@ fn pgo_build() -> Result {
     let mut cmd = cargo();
     release_profile(&mut cmd)
         .env("RUSTFLAGS", format!("-Cprofile-use={}", kept.display()))
-        .args(["build", "--release", "-p", "pms", "-p", "pms-gui", "-p", "pms-tap", "-p", "pms-twatch", "-p", "pms-fetch"]);
+        .args(["build", "--release", JSON, "-p", "pms", "-p", "pms-gui", "-p", "pms-tap", "-p", "pms-twatch", "-p", "pms-fetch"]);
     run(&mut cmd)?;
     doom(true)
 }
@@ -774,7 +1032,28 @@ fn pgo(seconds: u64) -> Result {
 
 #[cfg(test)]
 mod tests {
-    use super::handlers;
+    use super::{handlers, iss_stamp, launches, staged_iss_at};
+
+    #[test]
+    fn the_staged_telemetry_is_stamped_as_the_station_stamps() {
+        // A real look's, 2026-11-17 at 15:20 GMT: its clock said 7719.347 (tlcp.rs's FIXTURE).
+        assert!((iss_stamp(1_794_928_800) - 7719.333).abs() < 0.01, "{}", iss_stamp(1_794_928_800));
+        assert_eq!(iss_stamp(1_767_225_600), 24.0, "the first of January 2026, at midnight");
+        let staged = staged_iss_at(46.0, 1_794_928_800);
+        assert!(staged.contains("\r\nU,1,1,46|7719.33") && staged.contains("\r\nU,1,11,3652.0|") && staged.ends_with("LOOP,15000\r\n"), "{staged}");
+    }
+
+    #[test]
+    fn what_starts_a_program_another_way_than_pms_spawn_is_found() {
+        assert!(launches("let c = std::process::Command::new(exe).spawn();"));
+        assert!(launches("    Command::new(\"explorer.exe\")"));
+        assert!(launches("let r = unsafe { ShellExecuteW(None, w!(\"open\"), &uri, None, None, SW_SHOWNORMAL) };"));
+        assert!(launches("CreateProcessW(app, line, null(), null(), 1, 0, null(), null(), &si, &mut pi);"), "and with no environment at that");
+        // The door itself isn't one, nor is a mention in a comment; but another beside it on the line still is.
+        assert!(!launches("let command = pms_spawn::Command::new(exe).stdin(pms_spawn::Stdio::Piped);"));
+        assert!(!launches("// as std::process::Command::new would"));
+        assert!(launches("pms_spawn::apart(|| std::process::Command::new(&exe).spawn()); let c = pms_spawn::Command::new(exe);"));
+    }
 
     #[test]
     fn a_handler_without_its_guard_is_found() {

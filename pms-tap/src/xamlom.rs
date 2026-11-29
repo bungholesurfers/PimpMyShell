@@ -86,6 +86,13 @@ pub struct CollectionElementValue {
     pub MetadataBits: i64,
 }
 
+/// What a XAML island's host says of it (windows.ui.xaml.hosting.desktopwindowxamlsource.h): the window it's in.
+#[interface("3CBCF1BF-2F76-4E9C-96AB-E84B37972554")]
+pub unsafe trait IDesktopWindowXamlSourceNative: IUnknown {
+    pub fn AttachToWindow(&self, parent: windows::Win32::Foundation::HWND) -> HRESULT;
+    pub fn get_WindowHandle(&self, window: *mut windows::Win32::Foundation::HWND) -> HRESULT;
+}
+
 #[interface("AA7A8931-80E4-4FEC-8F3B-553F87B4966E")]
 pub unsafe trait IVisualTreeServiceCallback: IUnknown {
     pub fn OnVisualTreeChange(

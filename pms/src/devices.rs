@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{CloseHandle, GENERIC_ACCESS_RIGHTS};
 use windows::Win32::NetworkManagement::IpHelper::{
-    ConvertInterfaceLuidToNameW, FreeMibTable, GAA_FLAG_INCLUDE_GATEWAYS, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_MULTICAST, GetAdaptersAddresses, GetBestInterfaceEx, GetIfTable2, IP_ADAPTER_ADDRESSES_LH,
+    ConvertInterfaceLuidToNameW, FreeMibTable, GAA_FLAG_INCLUDE_GATEWAYS, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_MULTICAST, GetAdaptersAddresses, GetBestInterfaceEx, GetIfEntry2, GetIfTable2, GetNumberOfInterfaces, IP_ADAPTER_ADDRESSES_LH, MIB_IF_ROW2,
 };
 use windows::Win32::Networking::WinSock::{AF_INET, AF_INET6, AF_UNSPEC, IN_ADDR, IN_ADDR_0, SOCKADDR, SOCKADDR_IN, SOCKADDR_IN6};
 use windows::Win32::Storage::FileSystem::{CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, GetDiskFreeSpaceExW, OPEN_EXISTING, FILE_FLAGS_AND_ATTRIBUTES};
@@ -197,6 +197,8 @@ pub struct Nic {
     pub label: String,
     /// What Windows calls the interface inside: its LUID's name, `ethernet_32773`.
     pub id: String,
+    /// The interface's LUID, to ask it for its byte counts (`octets`): None for an instance with no adapter to match.
+    pub luid: Option<u64>,
     /// The interfaces of its type with a lower LUID index and no counters to read, so no bar: why it's `eth5` on a PC
     /// with one adapter.
     pub earlier: Vec<String>,
@@ -286,6 +288,7 @@ pub fn nics(instances: &[String]) -> Vec<Nic> {
                 label: short_interface(&id).unwrap_or(fallback),
                 earlier: earlier_interfaces(&id, &all, instances),
                 id,
+                luid: a.map(|a| a.luid),
                 name: a.map_or_else(|| instance.clone(), |a| a.name.clone()),
                 description: a.map_or_else(String::new, |a| a.description.clone()),
                 speed: a.map_or(0, |a| a.speed),
@@ -315,6 +318,21 @@ fn interfaces() -> Vec<(String, String)> {
     }
     unsafe { FreeMibTable(table as *const _) };
     out
+}
+
+/// The bytes interface `luid` has sent and received since it started, as `\Network Interface(*)`'s byte rates count them
+/// (both are NDIS's statistics): None if it's gone.
+pub fn octets(luid: u64) -> Option<[u64; 2]> {
+    let mut row = MIB_IF_ROW2::default();
+    row.InterfaceLuid.Value = luid;
+    (unsafe { GetIfEntry2(&mut row) }.is_ok()).then_some([row.OutOctets, row.InOctets])
+}
+
+/// How many interfaces Windows has: cheap to ask, and it changes when an interface comes or goes.
+pub fn interface_count() -> u32 {
+    let mut n = 0u32;
+    unsafe { GetNumberOfInterfaces(&mut n) };
+    n
 }
 
 /// The interfaces of `id`'s type with a lower LUID index, in order, as the lines of a table for a fixed-width font: its
@@ -379,6 +397,7 @@ struct Adapter {
     indexes: [u32; 2],
     /// Its interface LUID's name: `ethernet_32773`, `wireless_32768`.
     luid_name: String,
+    luid: u64,
     if_type: u32,
     name: String,
     description: String,
@@ -416,6 +435,7 @@ fn adapters() -> Vec<Adapter> {
         out.push(Adapter {
             indexes: [unsafe { a.Anonymous1.Anonymous.IfIndex }, a.Ipv6IfIndex],
             luid_name,
+            luid: unsafe { a.Luid.Value },
             if_type: a.IfType,
             name: unsafe { a.FriendlyName.to_string() }.unwrap_or_default(),
             description: unsafe { a.Description.to_string() }.unwrap_or_default(),

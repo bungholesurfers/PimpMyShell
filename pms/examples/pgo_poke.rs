@@ -4,6 +4,7 @@
 //!   pgo_poke wad                       fetches Freedoom into the console's home (PMS_POOM_HOME), through your proxy if you
 //!                                      have one, and chooses it
 //!   pgo_poke press <screen> <button>   a remote's button: up down shuffle power game-power game
+//!   pgo_poke tune <screen> <channel>   a channel picked from a remote's list
 //!   pgo_poke click <screen>            a click on the picture (on the console, `pimpbox`, that opens its window)
 //!   pgo_poke keys <key[:ms]>..         keys for the PIMPBOX's window, each held `ms` (120 if not said): esc enter up down left right
 //!                                      fire use tab, or wait:ms
@@ -25,6 +26,10 @@ fn main() {
             (Some(name), Some(b)) => Screen::open(name).map(|s| s.press(b)),
             _ => Err("press <screen> <button>".into()),
         },
+        Some("tune") => match (arg(1), arg(2).and_then(|c| c.parse::<u32>().ok())) {
+            (Some(name), Some(channel)) => Screen::open(name).map(|s| s.tune(channel)),
+            _ => Err("tune <screen> <channel>".into()),
+        },
         Some("click") => match arg(1) {
             Some(name) => Screen::open(name).map(|s| {
                 s.click();
@@ -33,7 +38,7 @@ fn main() {
         },
         Some("keys") => keys(&args[1..]),
         Some("close") => pimpbox().map(|h| drop(unsafe { PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0)) })),
-        _ => Err("pgo_poke wad | press <screen> <button> | click <screen> | keys <key[:ms]>.. | close".into()),
+        _ => Err("pgo_poke wad | press <screen> <button> | tune <screen> <channel> | click <screen> | keys <key[:ms]>.. | close".into()),
     };
     if let Err(e) = result {
         eprintln!("pgo_poke: {e}");
@@ -42,11 +47,12 @@ fn main() {
 }
 
 /// Freedoom, fetched as the settings fetch it: through the proxy your network settings ask for, or nowhere when they don't load.
+/// The fetcher alone is out of its sandbox, as the training's own settings have it: a sandboxed one can't write what it recorded.
 fn wad() -> Result<(), String> {
     let mine = pms::config::default_path();
-    if mine.is_file() {
-        pms::net::follow(&pms::config::load(&mine).map_err(|e| format!("your settings didn't load, so nothing's fetched: {e}"))?);
-    }
+    let mut settings = if mine.is_file() { pms::config::load(&mine).map_err(|e| format!("your settings didn't load, so nothing's fetched: {e}"))? } else { pms::config::parse(pms::config::EXAMPLE)? };
+    settings.sandbox.get_or_insert_with(Default::default).fetch = false;
+    pms::net::follow(&settings);
     let last = std::cell::Cell::new(0);
     let path = pms::wads::get(pms::wads::Wad::Freedoom, &|got, of| {
         let quarter = got * 4 / of.max(1);

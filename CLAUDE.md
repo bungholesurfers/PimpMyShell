@@ -7,6 +7,8 @@ inside: ARCHITECTURE.md. This file is the rules that aren't obvious from either.
 
 - `cargo xtask check`: clippy with warnings as errors, every test, the PIMPBOX's own, and the checks below.
 - `cargo xtask build` for the release binaries. Everyday builds are quick ones; PGO and LTO are for releases only.
+- xtask's builds sweep `target` after themselves: what no build has used for 7 days, or an older compiler made. Disk space
+  is short here: for more room, `cargo xtask sweep --max-gb N` rather than `cargo clean`, which costs a whole rebuild.
 - There's no rustfmt here: follow the code's own style (long lines, comments in plain sentences).
 
 ## What people read goes in `lang/`
@@ -46,6 +48,9 @@ inside: ARCHITECTURE.md. This file is the rules that aren't obvious from either.
 - A helper dies with the daemon (a job object), gets only the handles it needs, and has no console.
 - A helper starts in efficiency mode unless the settings say not: pms-spawn's `power`, with `pms::efficiency::flags` for its
   part. It isn't inherited, so whatever starts a process says so for it (the PIMPBOX does for its game).
+- A helper's environment is made for it (pms-spawn's environment.rs: six variables, and what it's given by name), never the
+  user's: nothing inherits it, sandboxed or not. A helper that needs one more variable is given it by name, with the reason.
+  Only the user's own programs (the browser, Explorer, Notepad) are started with the user's environment.
 
 ## XAML in Explorer (the TAP)
 

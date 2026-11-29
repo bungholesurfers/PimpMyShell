@@ -20,6 +20,9 @@ pub const AGAIN: Duration = Duration::from_secs(5 * 60);
 /// Cards of our own take ids from here up, far above the notification platform's (which count up from 1), and
 /// below `u32::MAX` (the id `toast show` takes without one).
 const FIRST_ID: u32 = 0xFFF0_0000;
+/// The sample cards (`Sample`) take the ids from here, one for each kind: ours too (`Notices::is_ours`), far above any a notice
+/// will ever get, and far below the ones the TAP gives a card shown without one, which count down from `u32::MAX`.
+const SAMPLE_ID: u32 = 0xFFFF_0000;
 
 #[derive(Clone)]
 pub struct Notice {
@@ -35,6 +38,17 @@ pub struct Notice {
     pub fix: Option<(&'static str, String)>,
     /// A second button, "Keep Windows notifications": the taskbar's toasts off, so the notice is over too.
     pub keep_native: bool,
+    /// Another thing to do about it, as `fix` is: a button's label, and what it does.
+    pub also: Option<(&'static str, String)>,
+    /// It's PTV telling you (Number One's news, say), not PimpMyShell: its card has PTV's logo, and PTV's style if the
+    /// settings give it one (`[toasts] ptv_style`).
+    pub ptv: bool,
+    /// The card of PTV's own that it comes on, if the settings have PTV's cards their own way (`[toasts] ptv_style =
+    /// "space"`): the TAP's `style=`, "ptv-fill" (the sea rises) or "ptv-drain" (it falls). scene.rs there.
+    pub scene: Option<&'static str>,
+    /// A picture of who it's about, for the card to show round where its logo would be, the logo small beside the name: a
+    /// favorite's own, on the card that says they're live (twatch/faces.rs).
+    pub face: Option<std::path::PathBuf>,
     /// What a click opens, in place of an explanation: there's nothing to explain.
     pub opens: Option<String>,
     /// A file to show in File Explorer, with a button of its own.
@@ -47,8 +61,13 @@ pub struct Notice {
     pub brief: bool,
 }
 
+/// What the news of favorites going live is known by.
+pub const FAVORITE_LIVE: &str = "favorite live";
+
 /// Favorites that have just gone live, best first. There's nothing to do about it, so a click goes to the first one's channel.
-pub fn favorite_live(handles: &[String]) -> Notice {
+/// `face`: the first one's own picture, if there's one to show.
+pub fn favorite_live(handles: &[String], face: Option<std::path::PathBuf>) -> Notice {
+    debug_assert!(!handles.is_empty());
     let title = match handles {
         [one] => t::LIVE_ONE.with(&[("one", one)]),
         [one, two] => t::LIVE_TWO.with(&[("one", one), ("two", two)]),
@@ -56,13 +75,17 @@ pub fn favorite_live(handles: &[String]) -> Notice {
         [] => String::new(),
     };
     Notice {
-        key: "favorite live",
+        key: FAVORITE_LIVE,
         title,
         body: t::LIVE_BODY.t().into(),
         heading: String::new(),
         detail: String::new(),
         fix: None,
         keep_native: false,
+        also: None,
+        ptv: false,
+        scene: None,
+        face,
         opens: handles.first().map(|h| format!("https://www.twitch.tv/{h}")),
         reveal: None,
         hint: t::LIVE_HINT.t().into(),
@@ -81,6 +104,10 @@ pub fn console_spared() -> Notice {
         detail: t::SPARED_DETAIL.t().into(),
         fix: None,
         keep_native: false,
+        also: None,
+        ptv: false,
+        scene: None,
+        face: None,
         opens: None,
         reveal: None,
         hint: t::SPARED_BODY.t().into(),
@@ -90,6 +117,29 @@ pub fn console_spared() -> Notice {
 }
 
 /// The ISS has emptied its urine tank, down to `level` percent: Number One saw it (channel 37), and you asked to be told.
+/// Somebody on the station's gone: the tank's up `by`, to `level`.
+pub fn iss_went(level: f32, by: f32) -> Notice {
+    let (level, by) = (level.round() as i64, (by.round() as i64).max(1));
+    Notice {
+        key: "iss went",
+        title: t::ISS_WENT_TITLE.t().into(),
+        body: t::ISS_WENT_BODY.with(&[("by", &by), ("level", &level)]),
+        heading: t::ISS_WENT_HEADING.t().into(),
+        detail: t::ISS_WENT_DETAIL.with(&[("by", &by), ("level", &level)]),
+        fix: None,
+        keep_native: false,
+        also: None,
+        ptv: true,
+        scene: Some("ptv-fill"),
+        face: None,
+        opens: None,
+        reveal: None,
+        hint: t::ISS_FLUSHED_HINT.t().into(),
+        again: None,
+        brief: true,
+    }
+}
+
 pub fn iss_flushed(level: f32) -> Notice {
     let level = level.round() as i64;
     Notice {
@@ -100,12 +150,173 @@ pub fn iss_flushed(level: f32) -> Notice {
         detail: t::ISS_FLUSHED_DETAIL.with(&[("level", &level)]),
         fix: None,
         keep_native: false,
+        also: None,
+        ptv: true,
+        scene: Some("ptv-drain"),
+        face: None,
         opens: None,
         reveal: None,
         hint: t::ISS_FLUSHED_HINT.t().into(),
         again: None,
         brief: false,
     }
+}
+
+/// A sample card, for seeing how a kind of card looks without waiting for one (the settings' Test buttons, `pms card`): the
+/// daemon shows it as it does any other card (`daemon::sample_card` asks it to), for as long as the settings give notifications.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Sample {
+    /// The plain card.
+    Standard,
+    /// The gold one, with the rings the settings give it.
+    Pimped,
+    /// PTV's own, a window on space: somebody went, and the sea rises.
+    Went,
+    /// And the tank's flushed: the sea drains.
+    Flushed,
+}
+
+impl Sample {
+    pub const ALL: [Sample; 4] = [Sample::Standard, Sample::Pimped, Sample::Went, Sample::Flushed];
+
+    /// What it's called on the command line, and in the name of the event that asks the daemon for it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Sample::Standard => "standard",
+            Sample::Pimped => "pimped",
+            Sample::Went => "ptv-fill",
+            Sample::Flushed => "ptv-drain",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Sample> {
+        Sample::ALL.into_iter().find(|kind| kind.name() == name)
+    }
+
+    /// The TAP's `style=` for it, whatever styles the settings give cards: none is the plain card.
+    pub fn style(self) -> &'static str {
+        if self == Sample::Standard { "" } else { self.name() }
+    }
+
+    /// One of PTV's cards: it has PTV's name and logo on it, not PimpMyShell's.
+    pub fn ptv(self) -> bool {
+        matches!(self, Sample::Went | Sample::Flushed)
+    }
+
+    /// Its card's id, the same every time: one asked for again takes the place of the one that's up.
+    pub fn id(self) -> u32 {
+        SAMPLE_ID + self as u32
+    }
+
+    /// What its card says, a title and a body: PTV's in the words of the real news, with figures the tank could have.
+    pub fn words(self) -> (String, String) {
+        match self {
+            Sample::Standard => (t::SAMPLE_TITLE.t().into(), t::SAMPLE_STANDARD_BODY.t().into()),
+            Sample::Pimped => (t::SAMPLE_TITLE.t().into(), t::SAMPLE_PIMPED_BODY.t().into()),
+            Sample::Went => {
+                let n = iss_went(43.0, 2.0);
+                (n.title, n.body)
+            }
+            Sample::Flushed => {
+                let n = iss_flushed(4.0);
+                (n.title, n.body)
+            }
+        }
+    }
+}
+
+/// Where restarting one of PimpMyShell's programs is the fix (`leak`): followed by `once` or `always`, and the process's
+/// number.
+const END_LEAK: &str = "pms:end-leak:";
+
+/// So many bytes, in gigabytes to one place.
+fn gigabytes(bytes: u64) -> String {
+    format!("{:.1}", bytes as f64 / (1u64 << 30) as f64)
+}
+
+/// One of PimpMyShell's programs is holding far more memory than it needs (leaks.rs). What to do about it is for you to
+/// choose: restart it, or have that done by itself from now on. The settings window is yours to close: nothing's offered.
+pub fn leak(found: &crate::leaks::Leak) -> Notice {
+    let ours_to_end = !found.program.eq_ignore_ascii_case("pms-gui.exe") && !found.program.eq_ignore_ascii_case("pms.exe");
+    let target = |how: &str| format!("{END_LEAK}{how}:{}", found.pid);
+    let words = [("program", found.program.clone()), ("gigabytes", gigabytes(found.bytes)), ("usual", gigabytes(found.usual))];
+    let words: Vec<(&str, &dyn std::fmt::Display)> = words.iter().map(|(key, value)| (*key, value as &dyn std::fmt::Display)).collect();
+    Notice {
+        key: "leak",
+        title: t::LEAK_TITLE.with(&words),
+        body: t::LEAK_BODY.t().into(),
+        heading: t::LEAK_HEADING.with(&words),
+        detail: if ours_to_end { t::LEAK_DETAIL } else { t::LEAK_DETAIL_SETTINGS }.with(&words),
+        fix: ours_to_end.then(|| (t::LEAK_FIX.t(), target("once"))),
+        keep_native: false,
+        also: ours_to_end.then(|| (t::LEAK_ALWAYS.t(), target("always"))),
+        ptv: false,
+        scene: None,
+        face: None,
+        opens: None,
+        reveal: None,
+        hint: t::LEAK_HINT.t().into(),
+        again: None,
+        brief: false,
+    }
+}
+
+/// One of PimpMyShell's programs was holding far more memory than it needs, and was restarted, as the settings say to.
+pub fn leak_ended(found: &crate::leaks::Leak) -> Notice {
+    let words = [("program", found.program.clone()), ("gigabytes", gigabytes(found.bytes))];
+    let words: Vec<(&str, &dyn std::fmt::Display)> = words.iter().map(|(key, value)| (*key, value as &dyn std::fmt::Display)).collect();
+    Notice {
+        key: "leak",
+        title: t::LEAK_ENDED_TITLE.with(&words),
+        body: t::LEAK_ENDED_BODY.with(&words),
+        heading: t::LEAK_ENDED_TITLE.with(&words),
+        detail: t::LEAK_ENDED_DETAIL.with(&words),
+        fix: Some((t::SAVE_REPORT.t(), REPORT.to_string())),
+        keep_native: false,
+        also: None,
+        ptv: false,
+        scene: None,
+        face: None,
+        opens: None,
+        reveal: None,
+        hint: t::LEAK_ENDED_BODY.with(&words),
+        again: None,
+        brief: false,
+    }
+}
+
+/// Windows' own notification service is writing or holding far more than notifications need (leaks.rs): said, with the
+/// figures, and a report offered, as PimpMyShell asks things of it and may be part of why.
+pub fn service_busy(busy: &crate::leaks::Busy) -> Notice {
+    let words: [(&str, &dyn std::fmt::Display); 3] = [("megabytes", &(busy.wrote >> 20)), ("holds", &(busy.holds >> 20)), ("arrived", &busy.arrived)];
+    Notice {
+        key: "notification service",
+        title: t::SERVICE_TITLE.t().into(),
+        body: t::SERVICE_BODY.with(&words),
+        heading: t::SERVICE_HEADING.t().into(),
+        detail: t::SERVICE_DETAIL.with(&words),
+        fix: Some((t::SAVE_REPORT.t(), REPORT.to_string())),
+        keep_native: false,
+        also: None,
+        ptv: false,
+        scene: None,
+        face: None,
+        opens: None,
+        reveal: None,
+        hint: t::SERVICE_HINT.t().into(),
+        again: None,
+        brief: false,
+    }
+}
+
+/// What a notice's button for a leak says to do (`END_LEAK`'s rest): which process, and whether always.
+fn leak_asked(rest: &str) -> Option<(u32, bool)> {
+    let (how, pid) = rest.split_once(':')?;
+    Some((pid.parse().ok()?, match how {
+        "once" => false,
+        "always" => true,
+        _ => return None,
+    }))
 }
 
 /// Where a restart of Explorer is the fix.
@@ -121,6 +332,10 @@ pub fn explorer_heavy(taps: usize, megabytes: u64) -> Notice {
         detail: t::EXPLORER_DETAIL.with(&[("taps", &taps), ("megabytes", &megabytes)]),
         fix: Some((t::EXPLORER_FIX.t(), RESTART_EXPLORER.into())),
         keep_native: false,
+        also: None,
+        ptv: false,
+        scene: None,
+        face: None,
         opens: None,
         reveal: None,
         hint: t::EXPLORER_HINT.t().into(),
@@ -152,6 +367,10 @@ pub fn watchlist(path: &Path, bad: &[(usize, String)]) -> Notice {
         detail: t::WATCHLIST_DETAIL.with(&[("lines", &lines)]),
         fix: Some((t::WATCHLIST_FIX.t(), path.display().to_string())),
         keep_native: false,
+        also: None,
+        ptv: false,
+        scene: None,
+        face: None,
         opens: None,
         reveal: Some(path.display().to_string()),
         hint: t::FIX_AND_SAVE.with(&[("name", &name)]),
@@ -178,9 +397,37 @@ pub fn settings_issues(path: &Path, issues: &[String]) -> Notice {
         detail: t::ISSUES_DETAIL.with(&[("issues", &said)]),
         fix: Some((t::OPEN_SETTINGS.t(), format!("{SETTINGS_ON}{page}"))),
         keep_native: false,
+        also: None,
+        ptv: false,
+        scene: None,
+        face: None,
         opens: None,
         reveal: Some(path.display().to_string()),
         hint: t::ISSUES_HINT.t().into(),
+        again: None,
+        brief: false,
+    }
+}
+
+/// The settings file at `path` is from a newer PimpMyShell (config.rs, `newer`): it loaded, as far as this one knows it, but this
+/// one won't save over it.
+pub fn newer_settings(path: &Path) -> Notice {
+    let name = file_name(path, "pms.toml");
+    Notice {
+        key: "newer settings",
+        title: t::NEWER_TITLE.t().into(),
+        body: t::NEWER_BODY.with(&[("name", &name)]),
+        heading: t::NEWER_HEADING.with(&[("name", &name)]),
+        detail: t::NEWER_DETAIL.with(&[("name", &name)]),
+        fix: None,
+        keep_native: false,
+        also: None,
+        ptv: false,
+        scene: None,
+        face: None,
+        opens: None,
+        reveal: Some(path.display().to_string()),
+        hint: t::NEWER_HINT.t().into(),
         again: None,
         brief: false,
     }
@@ -199,6 +446,10 @@ pub fn network_settings(path: &Path, error: &str) -> Notice {
         detail: t::NETWORK_DETAIL.with(&[("problem", &problem)]),
         fix: Some((t::OPEN_FILE.t(), path.display().to_string())),
         keep_native: false,
+        also: None,
+        ptv: false,
+        scene: None,
+        face: None,
         opens: None,
         reveal: Some(path.display().to_string()),
         hint: t::NETWORK_HINT.with(&[("name", &name)]),
@@ -217,6 +468,10 @@ pub fn notification_access() -> Notice {
         detail: t::ACCESS_DETAIL.t().into(),
         fix: Some((t::ACCESS_FIX.t(), "ms-settings:privacy-notifications".into())),
         keep_native: true,
+        also: None,
+        ptv: false,
+        scene: None,
+        face: None,
         opens: None,
         reveal: None,
         hint: t::ACCESS_HINT.t().into(),
@@ -240,6 +495,10 @@ pub fn newer_streamlink(version: &str, have: &str) -> Notice {
         detail: t::NEWER_STREAMLINK_DETAIL.with(&[("have", &have), ("url", &crate::streamlink::URL)]),
         fix: Some((t::TWATCH_SETTINGS.t(), TWATCH_SETTINGS.into())),
         keep_native: false,
+        also: None,
+        ptv: false,
+        scene: None,
+        face: None,
         opens: None,
         reveal: None,
         hint: t::NEWER_STREAMLINK_HINT.with(&[("version", &version)]),
@@ -259,6 +518,10 @@ pub fn no_streamlink() -> Notice {
         detail: t::NO_STREAMLINK_DETAIL.with(&[("url", &crate::streamlink::URL)]),
         fix: Some((t::TWATCH_SETTINGS.t(), TWATCH_SETTINGS.into())),
         keep_native: false,
+        also: None,
+        ptv: false,
+        scene: None,
+        face: None,
         opens: None,
         reveal: None,
         hint: t::NO_STREAMLINK_HINT.t().into(),
@@ -280,9 +543,37 @@ pub fn missing_part(file: &'static str) -> Notice {
         detail: t::MISSING_DETAIL.with(with),
         fix: Some((t::MISSING_FIX.t(), crate::update::RELEASES_PAGE.into())),
         keep_native: false,
+        also: None,
+        ptv: false,
+        scene: None,
+        face: None,
         opens: None,
         reveal: crate::parts::path("pmsd.exe").map(|p| p.display().to_string()),
         hint: t::MISSING_HINT.with(with),
+        again: None,
+        brief: false,
+    }
+}
+
+/// The last run of the daemon stopped without being asked to (lastrun.rs), at `time` (as Windows says the time), of `cause` if
+/// it's known (`pmsd.exe, 0xC0000005`, `daemon.rs:2050`): it's running again, and the log says what it was doing. Once.
+pub fn stopped_unexpectedly(time: &str, cause: Option<&str>) -> Notice {
+    let cause = cause.map(|c| format!("\n\n{}", t::CRASHED_CAUSE.with(&[("cause", &c)]))).unwrap_or_default();
+    Notice {
+        key: "stopped unexpectedly",
+        title: t::CRASHED_TITLE.with(&[("time", &time)]),
+        body: t::CRASHED_BODY.t().into(),
+        heading: t::CRASHED_HEADING.t().into(),
+        detail: t::CRASHED_DETAIL.with(&[("time", &time), ("cause", &cause)]),
+        fix: Some((t::OPEN_LOG.t(), pms_tap::logfile::Log::Daemon.path().display().to_string())),
+        keep_native: false,
+        also: None,
+        ptv: false,
+        scene: None,
+        face: None,
+        opens: None,
+        reveal: None,
+        hint: t::CRASHED_HINT.t().into(),
         again: None,
         brief: false,
     }
@@ -304,6 +595,10 @@ pub fn problem(what: &str, error: &str) -> Notice {
         detail: t::PROBLEM_DETAIL.with(&[("what", &what), ("error", &error)]),
         fix: Some((t::SAVE_REPORT.t(), REPORT.to_string())),
         keep_native: false,
+        also: None,
+        ptv: false,
+        scene: None,
+        face: None,
         opens: None,
         reveal: None,
         hint: t::PROBLEM_HINT.t().into(),
@@ -318,7 +613,7 @@ pub fn save_report(config: &Path) {
     match crate::system::write_report(config) {
         Ok(file) => {
             crate::log(format!("report saved: {}", file.display()));
-            let _ = std::process::Command::new("explorer.exe").arg("/select,").arg(&file).spawn();
+            let _ = pms_spawn::apart(|| std::process::Command::new("explorer.exe").arg("/select,").arg(&file).spawn());
             if wants_to_post() {
                 let _ = crate::toasts::open(NEW_ISSUE);
             }
@@ -368,6 +663,10 @@ pub fn taskbar_replaced(name: Option<&str>) -> Notice {
         detail: t::REPLACED_DETAIL.with(&[("running", &running), ("way_back", &way_back)]),
         fix: Some((t::REPLACED_FIX.t(), SUPPORTED.to_string())),
         keep_native: false,
+        also: None,
+        ptv: false,
+        scene: None,
+        face: None,
         opens: None,
         reveal: None,
         hint: t::REPLACED_HINT.with(&[("way_back", &way_back)]),
@@ -393,6 +692,10 @@ pub fn toasts_refused(error: &str, around: &[&str]) -> Notice {
         detail: t::REFUSED_DETAIL.with(&[("why", &why), ("error", &error)]),
         fix: Some((t::SAVE_REPORT.t(), REPORT.to_string())),
         keep_native: false,
+        also: None,
+        ptv: false,
+        scene: None,
+        face: None,
         opens: None,
         reveal: None,
         hint: t::REFUSED_HINT.t().into(),
@@ -411,6 +714,10 @@ pub fn toasts_failed(error: &str) -> Notice {
         detail: t::FAILED_DETAIL.with(&[("error", &error)]),
         fix: None,
         keep_native: false,
+        also: None,
+        ptv: false,
+        scene: None,
+        face: None,
         opens: None,
         reveal: None,
         hint: t::FAILED_HINT.t().into(),
@@ -434,6 +741,10 @@ pub fn config(path: &Path, error: &str, kept: bool) -> Notice {
         detail: t::CONFIG_DETAIL.with(&[("now", &now), ("error", &error)]),
         fix: Some((t::CONFIG_FIX.t(), path.display().to_string())),
         keep_native: false,
+        also: None,
+        ptv: false,
+        scene: None,
+        face: None,
         opens: None,
         reveal: Some(path.display().to_string()),
         hint: t::CONFIG_HINT.with(&[("now", &now), ("name", &name)]),
@@ -456,7 +767,8 @@ struct Raised {
 }
 
 impl Notices {
-    /// Raise `n`: on screen at once, unless the same notice is already up (then it keeps its turn).
+    /// Raise `n`: on screen at once, unless the same notice is already up (then it keeps its turn). News (`brief`: a favorite's
+    /// gone live, the tank's been flushed) is never the same notice twice: it's told every time it's raised.
     pub fn raise(&mut self, n: Notice) {
         self.raise_in(n, Duration::ZERO);
     }
@@ -466,7 +778,9 @@ impl Notices {
     pub fn raise_in(&mut self, n: Notice, delay: Duration) {
         let due = Some(Instant::now() + delay);
         if let Some(r) = self.list.iter_mut().find(|r| r.notice.key == n.key) {
-            if r.notice.detail != n.detail {
+            // News has no explanation to tell one from the next by, so the second favorite to go live in a run of the daemon was
+            // taken for the first one again, and never told.
+            if n.brief || r.notice.detail != n.detail {
                 r.notice = n;
                 r.due = due;
             }
@@ -480,6 +794,12 @@ impl Notices {
     /// It's over (the config loaded, access was given).
     pub fn clear(&mut self, key: &str) {
         self.list.retain(|r| r.notice.key != key);
+    }
+
+    /// Whether the notice about `key` is still to come on screen: raised, and not shown yet (Windows is holding notifications
+    /// back, or the loop hasn't got to it).
+    pub fn is_waiting(&self, key: &str) -> bool {
+        self.list.iter().any(|r| r.notice.key == key && r.due.is_some())
     }
 
     pub fn is_raised(&self, key: &str) -> bool {
@@ -515,15 +835,19 @@ impl Notices {
 
 /// A click on the notice's card: its explanation, and the fix if it's asked for. Waits, so: on a thread of its own.
 pub fn explain(n: &Notice) {
-    match choose(n) {
+    let asked = choose(n);
+    match asked {
         Choice::KeepNative => crate::tray::queue(crate::tray::Command::KeepNativeToasts),
         Choice::Reveal => {
             if let Some(file) = &n.reveal {
                 show_file(Path::new(file));
             }
         }
-        Choice::Fix => {
-            let Some((_, target)) = &n.fix else { return };
+        Choice::Fix | Choice::Also => {
+            let Some((_, target)) = (if asked == Choice::Also { &n.also } else { &n.fix }) else { return };
+            if let Some((pid, always)) = target.strip_prefix(END_LEAK).and_then(leak_asked) {
+                return crate::tray::queue(crate::tray::Command::EndLeak(pid, always));
+            }
             if target == REPORT {
                 return crate::tray::queue(crate::tray::Command::SaveReport);
             }
@@ -562,6 +886,8 @@ pub fn explain(n: &Notice) {
 pub enum Choice {
     /// Its fix (`fix`).
     Fix,
+    /// The other thing to do about it (`also`).
+    Also,
     /// *Keep Windows notifications* (`keep_native`).
     KeepNative,
     /// *Show in File Explorer* (`reveal`).
@@ -574,6 +900,7 @@ pub enum Choice {
 pub fn choose(n: &Notice) -> Choice {
     // Told apart by which they are, not by what they say: the words are the language's.
     let mut choices: Vec<(&str, Choice)> = n.fix.iter().map(|(label, _)| (*label, Choice::Fix)).collect();
+    choices.extend(n.also.iter().map(|(label, _)| (*label, Choice::Also)));
     if n.keep_native {
         choices.push((t::KEEP_NATIVE.t(), Choice::KeepNative));
     }
@@ -589,13 +916,13 @@ pub fn choose(n: &Notice) -> Choice {
 
 /// A file, picked out in a File Explorer window.
 pub fn show_file(path: &Path) {
-    let _ = std::process::Command::new("explorer.exe").arg("/select,").arg(path).spawn();
+    let _ = pms_spawn::apart(|| std::process::Command::new("explorer.exe").arg("/select,").arg(path).spawn());
 }
 
 /// A file in whatever opens it, or Notepad where nothing does (a .toml often has no app).
 pub fn open_file(path: &str) -> Result<(), String> {
     crate::toasts::open(path).or_else(|_| {
-        std::process::Command::new("notepad.exe").arg(path).spawn().map(drop).map_err(|e| format!("notepad {path}: {e}"))
+        pms_spawn::apart(|| std::process::Command::new("notepad.exe").arg(path).spawn()).map(drop).map_err(|e| format!("notepad {path}: {e}"))
     })
 }
 
@@ -604,12 +931,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn each_sample_card_has_a_name_an_id_of_ours_and_its_own_look() {
+        for kind in Sample::ALL {
+            assert_eq!(Sample::from_name(kind.name()), Some(kind));
+            assert!(Notices::is_ours(kind.id()), "a click on one opens nothing, and it never waits its turn");
+            assert_eq!(Sample::ALL.iter().filter(|other| other.id() == kind.id()).count(), 1);
+            let (title, body) = kind.words();
+            assert!(!title.is_empty() && !body.is_empty() && !body.contains('{'));
+        }
+        assert_eq!(Sample::from_name("gold"), None);
+        // A notice's id never gets as far as theirs.
+        let mut notices = Notices::default();
+        notices.raise(console_spared());
+        assert!(notices.due(Instant::now()).iter().all(|(id, _)| *id < Sample::Standard.id()));
+        // PTV's two come on the same cards as the news they borrow the words of.
+        assert_eq!((Sample::Standard.style(), Sample::Pimped.style()), ("", "pimped"));
+        assert_eq!(iss_went(43.0, 2.0).scene, Some(Sample::Went.style()));
+        assert_eq!(iss_flushed(4.0).scene, Some(Sample::Flushed.style()));
+        assert!(Sample::Went.ptv() && Sample::Flushed.ptv() && !Sample::Standard.ptv() && !Sample::Pimped.ptv());
+    }
+
+    #[test]
     fn favorites_going_live_are_said_in_few_words() {
         let names = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(favorite_live(&names(&["crab"])).title, "crab is live");
-        assert_eq!(favorite_live(&names(&["crab", "lobster"])).title, "crab and lobster are live");
-        assert_eq!(favorite_live(&names(&["crab", "lobster", "shrimp"])).title, "crab and 2 more are live");
-        assert_eq!(favorite_live(&names(&["crab", "lobster"])).opens.as_deref(), Some("https://www.twitch.tv/crab"));
+        assert_eq!(favorite_live(&names(&["crab"]), None).title, "crab is live");
+        assert_eq!(favorite_live(&names(&["crab", "lobster"]), None).title, "crab and lobster are live");
+        assert_eq!(favorite_live(&names(&["crab", "lobster", "shrimp"]), None).title, "crab and 2 more are live");
+        assert_eq!(favorite_live(&names(&["crab", "lobster"]), None).opens.as_deref(), Some("https://www.twitch.tv/crab"));
+        // The first one's picture goes with it, when there's one; no other notice has anybody's.
+        let face = std::path::PathBuf::from(r"C:\faces\crab.png");
+        assert_eq!(favorite_live(&names(&["crab", "lobster"]), Some(face.clone())).face, Some(face));
+        assert!(favorite_live(&names(&["crab"]), None).face.is_none() && console_spared().face.is_none());
     }
 
     #[test]
@@ -622,8 +974,17 @@ mod tests {
 
     #[test]
     fn a_favorite_going_live_is_up_for_the_usual_time_and_a_problem_for_the_long_one() {
-        assert!(favorite_live(&["one".into()]).brief);
+        assert!(favorite_live(&["one".into()], None).brief);
         assert!(!console_spared().brief && !notification_access().brief);
+    }
+
+    #[test]
+    fn a_stop_nobody_asked_for_says_when_and_opens_the_log() {
+        let n = stopped_unexpectedly("14:03", Some("pmsd.exe, 0xC0000005"));
+        assert!(n.title.contains("14:03") && n.detail.contains("pmsd.exe, 0xC0000005"), "{} / {}", n.title, n.detail);
+        assert!(n.fix.as_ref().is_some_and(|(_, target)| target.ends_with("daemon.log")));
+        assert_eq!(n.again, None, "once");
+        assert!(!stopped_unexpectedly("14:03", None).detail.contains("\n\n\n"));
     }
 
     #[test]
@@ -667,6 +1028,33 @@ mod tests {
         n.clear("config");
         assert!(!n.is_raised("config"));
         assert!(n.by_card(due[0].0).is_some());
+    }
+
+    #[test]
+    fn news_is_told_every_time_and_what_waits_is_known_to() {
+        let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let mut n = Notices::default();
+        let now = Instant::now();
+        n.raise(favorite_live(&names(&["crab"]), None));
+        assert!(n.is_waiting(FAVORITE_LIVE), "raised, and not on screen yet");
+        let first = n.due(now + Duration::from_secs(1));
+        assert_eq!(first.len(), 1);
+        assert!(!n.is_waiting(FAVORITE_LIVE) && n.is_raised(FAVORITE_LIVE), "shown: it doesn't come again by itself");
+        assert!(n.due(now + Duration::from_secs(3600)).is_empty());
+        // Another favorite, later in the same run: told too (it was taken for the first one's news again, and dropped), on the
+        // same card's id, so it takes the place of the old one if that's still up.
+        n.raise(favorite_live(&names(&["lobster"]), None));
+        let second = n.due(now + Duration::from_secs(3601));
+        assert_eq!(second.len(), 1);
+        assert!(second[0].1.title.contains("lobster") && second[0].0 == first[0].0, "{}", second[0].1.title);
+        // And the same one again, off and back on: news again.
+        n.raise(favorite_live(&names(&["lobster"]), None));
+        assert_eq!(n.due(now + Duration::from_secs(7200)).len(), 1);
+        // What isn't news keeps its turn, as ever.
+        n.raise(notification_access());
+        assert_eq!(n.due(now + Duration::from_secs(7200)).len(), 1);
+        n.raise(notification_access());
+        assert!(n.due(now + Duration::from_secs(7201)).is_empty());
     }
 
 }

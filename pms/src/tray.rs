@@ -46,6 +46,9 @@ pub enum Command {
     UpdateConsent(Option<bool>),
     /// Turn the taskbar's toasts off, notifications staying Windows' (asked from a notice: notices.rs).
     KeepNativeToasts,
+    /// Restart one of PimpMyShell's programs that's holding far too much memory (leaks.rs), as its notice was answered:
+    /// which process, and whether it's to be done without asking from now on.
+    EndLeak(u32, bool),
     /// *Shut up, computer*: stop asking before a notification opens something.
     StopConfirmingClicks,
     /// A notification did what it was clicked for: out of the notification center, as Windows does.
@@ -230,7 +233,7 @@ fn modern_ask(heading: &str, text: &str, link: Option<&str>, buttons: &[&str], c
     ask.arg("--ask").stdin(std::process::Stdio::piped());
     // Its window comes up in front: the daemon may give it the foreground (it can't take it itself).
     let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
-    let mut child = match ask.spawn() {
+    let mut child = match pms_spawn::apart(|| ask.spawn()) {
         Ok(child) => child,
         Err(e) => {
             log(format!("tray: pms-gui --ask: {e}"));
@@ -382,7 +385,7 @@ fn read_in_notepad(heading: &str, content: &str) -> Option<String> {
     }
     let file = std::env::temp_dir().join("PimpMyShell, to read.txt");
     std::fs::write(&file, format!("{heading}\r\n\r\n{}", content.replace('\n', "\r\n"))).ok()?;
-    std::process::Command::new("notepad.exe").arg(&file).spawn().ok()?;
+    pms_spawn::apart(|| std::process::Command::new("notepad.exe").arg(&file).spawn()).ok()?;
     Some(t::IN_NOTEPAD.t().into())
 }
 
@@ -499,7 +502,66 @@ pub(crate) fn logo_file() -> Result<PathBuf, String> {
     Ok(logo)
 }
 
-fn toast(title: &str, text: &str) -> Result<(), String> {
+/// PTV's mark as the notifications show it: what PTV tells you comes with its own logo, not PimpMyShell's.
+const PTV_128: &[u8] = include_bytes!("../../assets/icon/ptv-128.png");
+
+/// PTV's logo as a file (`ptv-128.png` in %LOCALAPPDATA%\PimpMyShell), for its notifications in the taskbar.
+pub(crate) fn ptv_logo_file() -> Result<PathBuf, String> {
+    let dir = pms_tap::data_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let logo = dir.join("ptv-128.png");
+    if std::fs::read(&logo).ok().as_deref() != Some(PTV_128) {
+        std::fs::write(&logo, PTV_128).map_err(|e| format!("{}: {e}", logo.display()))?;
+    }
+    Ok(logo)
+}
+
+/// The pictures in PTV's own cards (the TAP's scene.rs: the planets and the ball, as pms-art's space.rs drew them), by the
+/// names the TAP knows them by.
+pub(crate) const PTV_ART: [(&str, &[u8]); 25] = [
+    ("ptv-mercury.png", include_bytes!("../../assets/toast/ptv-mercury.png")),
+    ("ptv-venus.png", include_bytes!("../../assets/toast/ptv-venus.png")),
+    ("ptv-mars.png", include_bytes!("../../assets/toast/ptv-mars.png")),
+    ("ptv-jupiter.png", include_bytes!("../../assets/toast/ptv-jupiter.png")),
+    ("ptv-saturn.png", include_bytes!("../../assets/toast/ptv-saturn.png")),
+    ("ptv-uranus.png", include_bytes!("../../assets/toast/ptv-uranus.png")),
+    ("ptv-neptune.png", include_bytes!("../../assets/toast/ptv-neptune.png")),
+    ("ptv-eight.png", include_bytes!("../../assets/toast/ptv-eight.png")),
+    ("ptv-ball.png", include_bytes!("../../assets/toast/ptv-ball.png")),
+    ("ptv-ball-00.png", include_bytes!("../../assets/toast/ptv-ball-00.png")),
+    ("ptv-ball-01.png", include_bytes!("../../assets/toast/ptv-ball-01.png")),
+    ("ptv-ball-02.png", include_bytes!("../../assets/toast/ptv-ball-02.png")),
+    ("ptv-ball-03.png", include_bytes!("../../assets/toast/ptv-ball-03.png")),
+    ("ptv-ball-04.png", include_bytes!("../../assets/toast/ptv-ball-04.png")),
+    ("ptv-ball-05.png", include_bytes!("../../assets/toast/ptv-ball-05.png")),
+    ("ptv-ball-06.png", include_bytes!("../../assets/toast/ptv-ball-06.png")),
+    ("ptv-ball-07.png", include_bytes!("../../assets/toast/ptv-ball-07.png")),
+    ("ptv-ball-08.png", include_bytes!("../../assets/toast/ptv-ball-08.png")),
+    ("ptv-ball-09.png", include_bytes!("../../assets/toast/ptv-ball-09.png")),
+    ("ptv-ball-10.png", include_bytes!("../../assets/toast/ptv-ball-10.png")),
+    ("ptv-ball-11.png", include_bytes!("../../assets/toast/ptv-ball-11.png")),
+    ("ptv-ball-12.png", include_bytes!("../../assets/toast/ptv-ball-12.png")),
+    ("ptv-ball-13.png", include_bytes!("../../assets/toast/ptv-ball-13.png")),
+    ("ptv-ball-14.png", include_bytes!("../../assets/toast/ptv-ball-14.png")),
+    ("ptv-ball-15.png", include_bytes!("../../assets/toast/ptv-ball-15.png")),
+];
+
+/// Puts those pictures in %LOCALAPPDATA%\PimpMyShell, where the TAP shows them from: each only if it isn't there as it
+/// should be. A card that's short of one is still a card, without it.
+pub(crate) fn ptv_art() {
+    let dir = pms_tap::data_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    for (name, bytes) in PTV_ART {
+        let file = dir.join(name);
+        if std::fs::read(&file).ok().as_deref() != Some(bytes)
+            && let Err(e) = std::fs::write(&file, bytes)
+        {
+            crate::log(format!("{}: {e}", file.display()));
+        }
+    }
+}
+
+pub(crate) fn toast(title: &str, text: &str) -> Result<(), String> {
     use windows::Data::Xml::Dom::XmlDocument;
     use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
     let logo = logo_file()?.display().to_string();
@@ -600,16 +662,43 @@ fn run() {
     }
 }
 
-/// The logo, at the small-icon size, from the exe's own icon (the build puts assets/icon/pms.ico in it).
+/// How many pixels a small icon is where the taskbar is. The daemon isn't DPI-aware (its windows are Windows' own dialogs),
+/// so Windows tells it 16 whatever the display's scale, and Explorer stretched the 16 it was given to 24 or 32: a blur at
+/// 150% and 200%. Asked as a thread that is aware, for the moment of asking, it's told what the taskbar's display has.
+fn small_icon_side() -> i32 {
+    use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForSystem, GetDpiForWindow, GetSystemMetricsForDpi, SetThreadDpiAwarenessContext};
+    unsafe {
+        let before = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let dpi = FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()).ok().map(|taskbar| GetDpiForWindow(taskbar)).filter(|dpi| *dpi > 0).unwrap_or_else(|| GetDpiForSystem());
+        let side = GetSystemMetricsForDpi(SM_CXSMICON, dpi);
+        if !before.0.is_null() {
+            SetThreadDpiAwarenessContext(before);
+        }
+        side.max(16)
+    }
+}
+
+/// The side the tray's icon was last made at: for telling when the display's scale has changed.
+static ICON_SIDE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+/// The logo, at the small-icon size where the taskbar is, from the exe's own icon (the build puts assets/icon/pms.ico in it,
+/// with a picture for each size from 16 to 256: Windows takes the nearest). Made again when that size changes.
 fn icon() -> HICON {
-    static ICON: OnceLock<isize> = OnceLock::new();
-    HICON(*ICON.get_or_init(|| {
-        let side = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16);
+    static ICON: Mutex<(i32, isize)> = Mutex::new((0, 0));
+    let side = small_icon_side();
+    let mut kept = ICON.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if kept.0 != side {
         let module = unsafe { windows::Win32::System::LibraryLoader::GetModuleHandleW(PCWSTR::null()) }.unwrap_or_default();
         // Resource number 1: the icon group pms-res writes.
         let handle = unsafe { LoadImageW(Some(module.into()), PCWSTR(std::ptr::without_provenance(1)), IMAGE_ICON, side, side, LR_DEFAULTCOLOR) };
-        handle.map_or(0, |h| h.0 as isize)
-    }) as *mut _)
+        if kept.1 != 0 {
+            let _ = unsafe { DestroyIcon(HICON(kept.1 as *mut _)) };
+        }
+        *kept = (side, handle.map_or(0, |h| h.0 as isize));
+        log(format!("tray: its icon is {side} px a side"));
+    }
+    ICON_SIDE.store(side, std::sync::atomic::Ordering::Relaxed);
+    HICON(kept.1 as *mut _)
 }
 
 extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -629,11 +718,28 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
             }
             LRESULT(0)
         }
+        // The display's changed (its scale, or which one the taskbar's on): the icon at its new size, if that's another.
+        WM_DISPLAYCHANGE | WM_SETTINGCHANGE if small_icon_side() != ICON_SIDE.load(std::sync::atomic::Ordering::Relaxed) => {
+            let mut data = icon_data(hwnd);
+            data.uFlags = NIF_ICON;
+            data.hIcon = icon();
+            let _ = unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) };
+            LRESULT(0)
+        }
         WM_STATE => {
             let mut data = icon_data(hwnd);
             data.uFlags = NIF_TIP | NIF_SHOWTIP;
             data.szTip = wide(&tooltip());
             let _ = unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) };
+            LRESULT(0)
+        }
+        WM_ENDSESSION if wparam.0 != 0 => {
+            // A sign-out or a shutdown: the process is ended once this returns, with no stop of its own. The banners go back to
+            // Windows now (the next start would, but sign-out can be the last of it), and the run marker says it wasn't a crash.
+            let why = if lparam.0 as u32 & ENDSESSION_LOGOFF != 0 { "a sign-out" } else { "a shutdown or restart" };
+            log(format!("Windows is ending the session ({why}): banners back to Windows"));
+            crate::toasts::Banners::load().restore();
+            crate::lastrun::ended();
             LRESULT(0)
         }
         WM_BALLOON => {
@@ -735,7 +841,7 @@ pub(crate) fn open_settings_on(page: &str) {
 }
 
 fn spawn(exe: &str, args: &[std::ffi::OsString]) {
-    if let Err(e) = std::process::Command::new(exe).args(args).spawn() {
+    if let Err(e) = pms_spawn::apart(|| std::process::Command::new(exe).args(args).spawn()) {
         log(format!("tray: couldn't start {exe}: {e}"));
     }
 }

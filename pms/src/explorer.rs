@@ -175,7 +175,7 @@ pub fn restart() -> Result<(), Trouble> {
     // Started with a shell already there, it would only open a folder window.
     if !has_taskbar() {
         let windows = std::env::var_os("WINDIR").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
-        std::process::Command::new(windows.join("explorer.exe")).spawn().map_err(|e| Trouble::NotStarted(e.to_string()))?;
+        pms_spawn::apart(|| std::process::Command::new(windows.join("explorer.exe")).spawn()).map_err(|e| Trouble::NotStarted(e.to_string()))?;
     }
     let waited = Instant::now();
     while !has_taskbar() {

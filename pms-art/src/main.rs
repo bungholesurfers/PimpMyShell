@@ -16,6 +16,7 @@
 #![windows_subsystem = "windows"]
 
 mod art;
+mod space;
 #[path = "../../pms-gui/src/flag.rs"]
 mod flag;
 /// The PIMPBOX's icon, as it draws it (MIT, in its boot animation's crate): for its previews here, in the colors chosen.

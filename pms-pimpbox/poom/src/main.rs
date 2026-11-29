@@ -269,6 +269,8 @@ fn main() {
     // Which of the demos it was given it's showing, said to the console as that changes (for the PIMPBOX card to say whose run
     // it is): `pms-poom: showing demo <n>`, counting from 0, or `showing no demo`.
     let mut showing: Option<Option<usize>> = None;
+    // What the console said while it rested, which woke it: taken first, before what's said since.
+    let mut woken: Option<Said> = None;
     loop {
         let now_showing = showing_demo(demos.len());
         if showing != Some(now_showing) {
@@ -278,7 +280,7 @@ fn main() {
                 None => eprintln!("pms-poom: showing no demo"),
             }
         }
-        for said in said.try_iter() {
+        for said in woken.take().into_iter().chain(said.try_iter()) {
             match said {
                 Said::Key { down, key } => KEYS.with_borrow_mut(|k| k.push_back((down, key))),
                 // Turning only: pushing the mouse forward walking you into things isn't what anyone expects now.
@@ -299,11 +301,18 @@ fn main() {
             }
         }
         // With no one watching and no one playing it rests, and carries on from there when someone tunes back in.
+        // Nothing moves while it rests, so it waits for the console to say something, rather than looking 50 times a second.
         if resting {
-            let rest = Duration::from_millis(20);
-            std::thread::sleep(rest);
-            RESTED.set(RESTED.get() + rest);
+            let began = Instant::now();
+            let heard = said.recv_timeout(Duration::from_secs(1));
+            RESTED.set(RESTED.get() + began.elapsed());
             next = Instant::now();
+            match heard {
+                Ok(s) => woken = Some(s),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                // The console's gone: so is this (as the thread that heard it is making it).
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => leave(),
+            }
             continue;
         }
         room::doom::d_main::doomgeneric_Tick();

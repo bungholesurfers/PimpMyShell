@@ -14,5 +14,6 @@ path = "src/main.rs"
 [dependencies]
 ureq = { version = "=3.5.2", default-features = false, features = ["rustls", "socks-proxy"] }
 jpeg-decoder = { version = "0.3", default-features = false }
+png = "0.18.1"
 # Speed demos come zipped: unzipped here, not in the daemon, since nothing vouches for them before they're checked.
 zip = { version = "9.5", default-features = false, features = ["deflate-flate2-zlib-rs"] }

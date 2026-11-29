@@ -8,12 +8,15 @@
 //! The bills are the original ones or flags (flag.rs), as `settings_bill` in pms-art's design says. Flags wave: the bill is
 //! drawn flat once, and each frame the tile is put together again from it, a pixel's width at a time, and blurred again.
 //! The tile being small, that's little work.
+//!
+//! The window can hold it still (`Layer::hold`): while the settings count what each process asks of Windows, of which the
+//! settings are one, and this is most of what they ask of the graphics card.
 
 use std::f32::consts::TAU;
 use std::ffi::c_void;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use reactor_core::Interface as _;
@@ -21,7 +24,7 @@ use windows::Win32::Foundation::{HMODULE, HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D_SIZE_F, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_COMPOSITE_MODE_SOURCE_OVER, D2D1_PIXEL_FORMAT};
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
-use windows::Win32::Graphics::Direct3D11::{D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device};
+use windows::Win32::Graphics::Direct3D11::{D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_QUERY_DESC, D3D11_QUERY_EVENT, D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device, ID3D11Query};
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
@@ -70,15 +73,78 @@ pub struct Layer {
     started: bool,
     /// How wide the nav pane is (DIPs): the crisp part, left of the blurred.
     pane: Arc<AtomicU32>,
+    /// Holding still, as the window asks and the drawing thread answers.
+    hold: Arc<Hold>,
+}
+
+/// Between the window, which asks for the dollars to hold still or move again, and the thread that draws them, which says
+/// when it's holding.
+#[derive(Default)]
+struct Hold {
+    state: Mutex<Holding>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct Holding {
+    /// The window wants them still.
+    asked: bool,
+    /// They are: the last frame is presented and through the graphics card, and nothing more is drawn until they're let go.
+    held: bool,
+    /// There's a thread drawing them, to answer.
+    drawing: bool,
+}
+
+impl Hold {
+    fn state(&self) -> MutexGuard<'_, Holding> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The drawing thread's word: holding or not, or (`drawing` false) not there at all any more.
+    fn say(&self, held: bool, drawing: bool) {
+        let mut state = self.state();
+        (state.held, state.drawing) = (held, drawing);
+        self.changed.notify_all();
+    }
+
+    /// The drawing thread's rest while nothing on screen needs drawing again: until the window asks something else of it,
+    /// or `most` has gone by, for it to see whether the window's size has changed. Whether it's asked to hold still.
+    fn rest(&self, most: Duration) -> bool {
+        let state = self.state();
+        let asked = state.asked;
+        self.changed.wait_timeout_while(state, most, |s| s.asked == asked).map_or(asked, |(state, _)| state.asked)
+    }
+}
+
+/// The thread's saying it's gone, however it goes: nobody waits on it for an answer then.
+struct Gone(Arc<Hold>);
+
+impl Drop for Gone {
+    fn drop(&mut self) {
+        self.0.say(false, false);
+    }
 }
 
 impl Layer {
+    /// Holds the dollars still where they are, or lets them move on from there. Holding comes back only once the drawing
+    /// thread has said it's holding: its last frame presented and through the graphics card, and nothing more to come. So what's
+    /// counted after it (pms::activity) has none of their frames in it. Half a second at most, which a frame never takes; and
+    /// nothing to wait for where nothing's drawing (not started yet, or failed), whose first frame, if it comes, is held.
+    pub fn hold(&self, still: bool) {
+        let mut state = self.hold.state();
+        state.asked = still;
+        self.hold.changed.notify_all();
+        if still {
+            let _ = self.hold.changed.wait_timeout_while(state, Duration::from_millis(500), |s| s.drawing && !s.held);
+        }
+    }
+
     /// Starts the layer if it hasn't been, and hands the panel its swap chain. Call until it's done: the panel may not
     /// be published yet.
     pub fn attach(&mut self, panel: &ElementRef<SwapChainPanel>) {
         if !self.started && let Some(window) = window() {
             self.started = true;
-            self.chain = start(window, self.pane.clone());
+            self.chain = start(window, self.pane.clone(), self.hold.clone());
         }
         if let Some(chain) = &self.chain
             && panel.request_set_swap_chain(chain.clone(), |_| {})
@@ -111,10 +177,12 @@ fn window() -> Option<isize> {
 }
 
 /// Starts the drawing thread, and returns its swap chain.
-fn start(window: isize, pane: Arc<AtomicU32>) -> Option<reactor_core::IUnknown> {
+fn start(window: isize, pane: Arc<AtomicU32>, hold: Arc<Hold>) -> Option<reactor_core::IUnknown> {
     let (tx, rx) = channel();
     std::thread::spawn(move || {
-        let _ = run(HWND(window as *mut c_void), &pane, &tx);
+        hold.say(false, true);
+        let gone = Gone(hold);
+        let _ = run(HWND(window as *mut c_void), &pane, &gone.0, &tx);
     });
     let raw = rx.recv().ok()?;
     Some(unsafe { reactor_core::IUnknown::from_raw(raw as *mut c_void) })
@@ -134,7 +202,31 @@ fn animating() -> bool {
     on.as_bool()
 }
 
-fn run(hwnd: HWND, pane: &AtomicU32, tx: &Sender<usize>) -> Result<()> {
+/// Waits, a tenth of a second at most, for the graphics card to have done everything it's been handed: so that the frame last
+/// presented has gone through, and nothing of it is still to come.
+unsafe fn settle(device: &ID3D11Device) {
+    unsafe {
+        let Ok(context) = device.GetImmediateContext() else { return };
+        let mut query: Option<ID3D11Query> = None;
+        if device.CreateQuery(&D3D11_QUERY_DESC { Query: D3D11_QUERY_EVENT, MiscFlags: 0 }, Some(&mut query)).is_err() {
+            return;
+        }
+        let Some(query) = query else { return };
+        context.End(&query);
+        context.Flush();
+        let began = Instant::now();
+        // It says it's done by writing true; until then it writes nothing.
+        let mut done = BOOL(0);
+        while began.elapsed() < Duration::from_millis(100) {
+            if context.GetData(&query, Some((&raw mut done).cast()), size_of::<BOOL>() as u32, 0).is_ok() && done.as_bool() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
+fn run(hwnd: HWND, pane: &AtomicU32, hold: &Hold, tx: &Sender<usize>) -> Result<()> {
     unsafe {
         let mut device: Option<ID3D11Device> = None;
         D3D11CreateDevice(None, D3D_DRIVER_TYPE_HARDWARE, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut device), None, None)?;
@@ -159,8 +251,12 @@ fn run(hwnd: HWND, pane: &AtomicU32, tx: &Sender<usize>) -> Result<()> {
 
         let d2d: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
         let dc = d2d.CreateDevice(&dxgi)?.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
-        let moving = animating();
+        let animated = animating();
         let began = Instant::now();
+        // Since when they've been held still, if they are; and for how long they were before, which their clock leaves out, so
+        // that they move on from just where they stopped.
+        let mut held_at: Option<Instant> = None;
+        let mut stood = Duration::ZERO;
         // What depends on the window's size and DPI, made again when they change.
         let mut tile_for = 0.0;
         let mut tile: Option<Tiles> = None;
@@ -171,7 +267,19 @@ fn run(hwnd: HWND, pane: &AtomicU32, tx: &Sender<usize>) -> Result<()> {
             if !IsWindow(Some(hwnd)).as_bool() {
                 return Ok(());
             }
-            if IsIconic(hwnd).as_bool() {
+            let iconic = IsIconic(hwnd).as_bool();
+            // Asked to hold still, with the last frame up (or none to be drawn while the window's down): once the card's through
+            // with it, they're held. Let go, they move on.
+            let asked = hold.state().asked;
+            if asked && held_at.is_none() && (drawn || iconic) {
+                settle(&device);
+                held_at = Some(Instant::now());
+                hold.say(true, true);
+            } else if !asked && let Some(at) = held_at.take() {
+                stood += at.elapsed();
+                hold.say(false, true);
+            }
+            if iconic {
                 std::thread::sleep(Duration::from_millis(250));
                 continue;
             }
@@ -201,15 +309,19 @@ fn run(hwnd: HWND, pane: &AtomicU32, tx: &Sender<usize>) -> Result<()> {
                 }
             }
             let nav = pane.load(Ordering::Relaxed);
+            let moving = animated && held_at.is_none();
             if drawn && !moving && nav == drawn_pane {
-                std::thread::sleep(Duration::from_millis(100));
+                // Nothing to draw till something changes: held, the window's asked at once for what it wants next.
+                hold.rest(Duration::from_millis(if held_at.is_some() { 250 } else { 100 }));
                 continue;
             }
             let frame = Instant::now();
-            let drift = if moving { began.elapsed().as_secs_f32() * DRIFT } else { 0.0 };
+            // How far along they are: held, where they stopped, which is what they're drawn at again should the window change.
+            let clock = held_at.unwrap_or(frame).duration_since(began).saturating_sub(stood).as_secs_f32();
+            let drift = if animated { clock * DRIFT } else { 0.0 };
             let (dips_w, dips_h) = (w as f32 * 96.0 / d, h as f32 * 96.0 / d);
-            if moving && let Some(wave) = tile.as_ref().and_then(|t| t.wave.as_ref()) {
-                wave.draw(&dc, flag::REST - began.elapsed().as_secs_f32() * TAU / flag::PERIOD, d)?;
+            if animated && let Some(wave) = tile.as_ref().and_then(|t| t.wave.as_ref()) {
+                wave.draw(&dc, flag::REST - clock * TAU / flag::PERIOD, d)?;
             }
             dc.BeginDraw();
             dc.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));

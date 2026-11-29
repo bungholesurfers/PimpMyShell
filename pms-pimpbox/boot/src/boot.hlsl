@@ -599,6 +599,19 @@ float words(Texture2D<float> of, float2 size, float x, float y, float cy) {
     return lerp(lerp(a, b, tx), lerp(c, d, tx), ty);
 }
 
+// The hat, its dots `big` across, its top left at (`left`, `top`), leaning a little to the right as it goes up.
+void hat(float x, float y, float left, float top, float big, inout float3 px) {
+    float row = floor((y - top) / big);
+    float col = floor((x - left - (8.0 - row) * big * (2.5 / 12.0)) / big);
+    if (row >= 0.0 && row < 9.0 && col >= 0.0 && col < 17.0) {
+        uint code = HAT_DOTS[(int)row * 17 + (int)col];
+        if (code == 1u) lay(px, float3(0.48, 0.24, 0.8), 1.0);
+        else if (code == 2u) lay(px, DEEP, 1.0);
+        else if (code == 3u) lay(px, GOLD, 1.0);
+        else if (code == 4u) lay(px, PINK, 1.0);
+    }
+}
+
 void lockup(float x, float y, inout float3 px) {
     if (T < NAME) {
         return;
@@ -618,16 +631,7 @@ void lockup(float x, float y, inout float3 px) {
         float s = T - HAT;
         float fall = s < 0.3 ? -sq(1.0 - s / 0.3) * 260.0 : -exp(-(s - 0.3) * 9.0) * abs(sin((s - 0.3) * 22.0)) * 14.0;
         const float BIG = 12.0;
-        float top = cy - ROWS / 2.0 * DOT - 6.6 * BIG + fall, left = CX - 8.6 * BIG;
-        float row = floor((y - top) / BIG);
-        float col = floor((x - left - (8.0 - row) * 2.5) / BIG);
-        if (row >= 0.0 && row < 9.0 && col >= 0.0 && col < 17.0) {
-            uint code = HAT_DOTS[(int)row * 17 + (int)col];
-            if (code == 1u) lay(px, float3(0.48, 0.24, 0.8), 1.0);
-            else if (code == 2u) lay(px, DEEP, 1.0);
-            else if (code == 3u) lay(px, GOLD, 1.0);
-            else if (code == 4u) lay(px, PINK, 1.0);
-        }
+        hat(x, y, CX - 8.6 * BIG, cy - ROWS / 2.0 * DOT - 6.6 * BIG + fall, BIG, px);
     }
 
     chain(x, y, cy, true, px);
@@ -668,7 +672,12 @@ void lockup(float x, float y, inout float3 px) {
         }
     }
     if (T >= MADE) {
-        lay(px, float3(1.0, 1.0, 1.0), words(Maker, float2(MAKER_W, MAKER_H), x, y, 0.885 * H));
+        // The maker's name with its hat beside it, the way Red Hat's sits beside theirs: the one that dropped, small. The
+        // lettering has room past its end for letters that lean, so the hat's tucked in closer than the gap says.
+        const float SMALL_DOT = 3.2, GAP = -8.0;
+        float beside = 17.0 * SMALL_DOT + GAP, mid = 0.885 * H;
+        hat(x, y, CX - (beside + MAKER_W / 2.0) / 2.0, mid - 5.5 * SMALL_DOT, SMALL_DOT, px);
+        lay(px, float3(1.0, 1.0, 1.0), words(Maker, float2(MAKER_W, MAKER_H), x - beside / 2.0, y, mid));
         lay(px, float3(0.8, 0.8, 0.8), words(Small, float2(SMALL_W, SMALL_H), x, y, 0.95 * H));
     }
 }

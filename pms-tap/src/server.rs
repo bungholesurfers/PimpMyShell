@@ -2,7 +2,7 @@
 
 use std::fs::File;
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_PIPE_CONNECTED, GetLastError, HANDLE, HLOCAL, LocalFree};
@@ -14,6 +14,9 @@ use windows_core::{HSTRING, w};
 
 use crate::ipc::{pipe_name, read_frame, write_frame};
 use crate::{DETACHED, commands, log};
+
+/// When the last request came, in `ticks`: 0 before the first. Whoever's asking (the daemon, every second) is still there.
+pub(crate) static LAST_REQUEST: AtomicU64 = AtomicU64::new(0);
 
 pub fn start() {
     std::thread::spawn(|| {
@@ -76,6 +79,7 @@ fn serve() -> windows_core::Result<()> {
                 std::thread::sleep(Duration::from_millis(50));
             }
             while let Ok(Some(request)) = read_frame(&mut conn) {
+                LAST_REQUEST.store(crate::ticks(), Ordering::Release);
                 let response = commands::execute(&request);
                 if write_frame(&mut conn, &response).is_err() || DETACHED.load(Ordering::Acquire) {
                     break;

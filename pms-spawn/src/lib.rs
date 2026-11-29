@@ -5,10 +5,12 @@
 //!   can also cap how many processes the helper may have (itself only, for most), and keep it from the clipboard, global
 //!   atoms, the desktop and the display settings.
 //! - **Only the handles it's given.** Its pipes, and whatever's named in `inherit` (shared memory, say), and nothing else
-//!   the parent happens to have open: `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`.
+//!   the parent happens to have open: `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`. And they're its alone: a program started some other
+//!   way gets none of them, as long as it's started through `apart`.
 //! - **No console**: `DETACHED_PROCESS`. Its standard handles are pipes, or the null device.
-//! - **An environment without proxies or PimpMyShell's own variables**, but for the ones it's given: a helper is told what
-//!   it needs, and Windows' or a shell's proxy settings never decide where its traffic goes.
+//! - **An environment of its own**, made from a short list (environment.rs) and never its parent's, which is yours: where
+//!   Windows is, a `PATH` of Windows' own folders, where it may write, and what it's given by name. So no key or token of
+//!   yours is handed to it, and no proxy variable decides where its traffic goes.
 //! - **Mitigations** chosen per helper: no injected AppInit DLLs or global hooks (extension points), strict handle checks,
 //!   the heap ending the process when it's corrupted, no DLLs from network shares, and, for one that draws nothing, no
 //!   win32k at all.
@@ -28,6 +30,9 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{FromRawHandle, RawHandle};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
+
+mod environment;
+pub use environment::{FROM_PARENT, SYSTEM};
 
 type Handle = *mut c_void;
 
@@ -132,9 +137,6 @@ pub struct Container {
     pub folder: PathBuf,
 }
 
-/// Variables a helper doesn't get from its parent, whatever they hold: the proxy is PimpMyShell's to give.
-const DROPPED: [&str; 8] = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "FTP_PROXY", "SOCKS_PROXY", "REQUESTS_CA_BUNDLE", "SSL_CERT_FILE"];
-
 impl Command {
     pub fn new(program: impl AsRef<Path>) -> Command {
         Command {
@@ -164,7 +166,8 @@ impl Command {
         self
     }
 
-    /// A variable it's given, over what it would have had.
+    /// A variable it's given, by name: besides these it has only what every helper has (environment.rs), and nothing of the
+    /// parent's. Nothing secret: any program of yours can read another's environment.
     pub fn env(mut self, key: impl AsRef<OsStr>, value: impl AsRef<OsStr>) -> Command {
         self.env.push((key.as_ref().to_os_string(), value.as_ref().to_os_string()));
         self
@@ -254,25 +257,23 @@ impl Command {
         wide(&line)
     }
 
-    /// The environment block: the parent's, without proxies or PimpMyShell's own variables, with what it's given, sorted.
-    fn environment(&self) -> Vec<u16> {
-        let dropped = |key: &str| DROPPED.iter().any(|d| d.eq_ignore_ascii_case(key)) || key.to_ascii_uppercase().starts_with("PMS_");
-        let mut vars: Vec<(String, String)> = std::env::vars_os().map(|(k, v)| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned())).filter(|(k, _)| !dropped(k)).collect();
-        // In a container, Windows points TEMP, TMP and LOCALAPPDATA at the container's own folder itself, working it out from
-        // the LOCALAPPDATA it's given: so that's left as it is.
-        for (key, value) in &self.env {
-            let key = key.to_string_lossy().into_owned();
-            vars.retain(|(k, _)| !k.eq_ignore_ascii_case(&key));
-            vars.push((key, value.to_string_lossy().into_owned()));
+    /// Its environment block: what every helper has, and what this one's given (environment.rs). The parent's own is looked
+    /// at only for where a helper may write; and one that isn't in a container writes its temporary files in PimpMyShell's
+    /// folder for them, not the parent's (in one, Windows makes them the container's own whatever this says).
+    fn environment(&self) -> Result<Vec<u16>, String> {
+        let windows = environment::Windows::here().ok_or("where Windows is")?;
+        let parent: Vec<(OsString, OsString)> = std::env::vars_os().collect();
+        let mut given = self.env.clone();
+        if self.container.is_none()
+            && let Some(temp) = environment::own_temp(&parent)
+        {
+            for name in ["TEMP", "TMP"] {
+                if !given.iter().any(|(k, _)| k.eq_ignore_ascii_case(name)) {
+                    given.insert(0, (name.into(), temp.clone()));
+                }
+            }
         }
-        vars.sort_by_key(|(k, _)| k.to_ascii_uppercase());
-        let mut block: Vec<u16> = Vec::new();
-        for (key, value) in vars {
-            block.extend(format!("{key}={value}").encode_utf16());
-            block.push(0);
-        }
-        block.push(0);
-        block
+        environment::block(&windows, &parent, &given)
     }
 
     /// Starts it.
@@ -282,8 +283,11 @@ impl Command {
         unsafe {
             let job = make_job(self.processes, self.ui_limits, self.with_parent).ok_or_else(|| fail("its job"))?;
             let job = Owned(job);
-            // Its ends of the pipes, and copies of what it inherits, made inheritable for this alone: the handle list then
-            // gives it these and nothing else.
+            // Its ends of the pipes, and what it inherits, made inheritable for this alone: the handle list then gives it these
+            // and nothing else. Nothing started some other way meanwhile gets them (`apart`): held until they're closed, or
+            // aren't inheritable again, when this returns (declared first, it's let go last).
+            let _handing_over = HANDING_OVER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _inheritable = InheritableFor::new(&self.inherit).ok_or_else(|| fail("what it inherits"))?;
             let mut theirs: Vec<Owned> = Vec::new();
             let mut ours: [Option<File>; 3] = [None, None, None];
             for (at, how) in self.stdio.iter().enumerate() {
@@ -341,7 +345,7 @@ impl Command {
             (info.startup.stdin, info.startup.stdout, info.startup.stderr) = (list[0], list[1], list[2]);
             info.attributes = attributes.list();
             let mut line = self.command_line();
-            let mut environment = self.environment();
+            let mut environment = self.environment().map_err(|e| format!("{name}: its environment: {e}"))?;
             let program = wide(&self.program.to_string_lossy());
             let cwd = self.cwd.as_ref().map(|d| wide(&d.to_string_lossy()));
             let mut made: ProcessInformation = std::mem::zeroed();
@@ -376,15 +380,29 @@ impl Command {
     }
 }
 
-/// A handle made ready to hand to a helper: a copy of it that can be inherited, which the helper gets by the same number
-/// (`number`), closed here when this is dropped. Make it just before starting the helper, and drop it just after: a program
-/// started in between by other means than this, that inherits everything it can, would get it too.
+/// Held while a helper's being started, from the moment its pipes' ends are made until they're closed here: they're
+/// inheritable meanwhile, as the handle list wants. A process started some other way (std::process::Command), which inherits
+/// every inheritable handle there is, would get them too, and hold a helper's pipe open after the helper had ended (seen
+/// 2026-11-25: with one started every 100 ms or so, every helper's output pipe stayed open after it, until that process ended).
+/// So everything in PimpMyShell that starts a process some other way does it through `apart`.
+static HANDING_OVER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Starts a process some other way than this (`std::process::Command`'s spawn, say, run in `start`) so that it gets none of the
+/// handles being handed to a helper at that moment. Only the start: what waits for it to end goes after, not in `start`.
+pub fn apart<T>(start: impl FnOnce() -> T) -> T {
+    let _apart = HANDING_OVER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    start()
+}
+
+/// A handle made ready to hand to a helper, which the helper gets by the same number (`number`), closed here when this is
+/// dropped. It's inheritable only while a helper that's given it is being started (`Command::inherit`), so that nothing else
+/// gets it.
 pub struct Shared(Owned);
 
 impl Shared {
     /// `handle` is its number, as this process has it.
     pub fn new(handle: usize) -> Result<Shared, String> {
-        unsafe { inheritable(handle as Handle) }.map(|h| Shared(Owned(h))).ok_or_else(|| format!("a handle to hand over: {}", std::io::Error::last_os_error()))
+        unsafe { duplicate(handle as Handle, false) }.map(|h| Shared(Owned(h))).ok_or_else(|| format!("a handle to hand over: {}", std::io::Error::last_os_error()))
     }
 
     /// The number the helper has it by.
@@ -439,6 +457,15 @@ impl Child {
         unsafe { WaitForSingleObject(self.process.0, u32::MAX) };
         self.try_wait().unwrap_or(1)
     }
+
+    /// Waits for it to end, for no longer than `patience`: its exit code, or None if it's still going. A thread that has
+    /// something else to watch for waits on this rather than looking now and then.
+    pub fn wait_timeout(&mut self, patience: std::time::Duration) -> Option<u32> {
+        // Rounded up, and never INFINITE.
+        let ms = u32::try_from(patience.as_micros().div_ceil(1000)).unwrap_or(u32::MAX - 1).min(u32::MAX - 1);
+        unsafe { WaitForSingleObject(self.process.0, ms) };
+        self.try_wait()
+    }
 }
 
 /// A job for one helper: ended with the last handle to it (the parent's), unless `with_parent` says otherwise, and with no
@@ -469,12 +496,44 @@ unsafe fn make_job(processes: u32, ui_limits: bool, with_parent: bool) -> Option
     }
 }
 
-/// An inheritable copy of `handle`, for one child.
+/// An inheritable copy of `handle`, for one child (made while HANDING_OVER is held).
 unsafe fn inheritable(handle: Handle) -> Option<Handle> {
+    unsafe { duplicate(handle, true) }
+}
+
+/// A copy of `handle`, inheritable or not.
+unsafe fn duplicate(handle: Handle, inherit: bool) -> Option<Handle> {
     unsafe {
         let me = GetCurrentProcess();
         let mut copy = null_mut();
-        (DuplicateHandle(me, handle, me, &mut copy, 0, 1, DUPLICATE_SAME_ACCESS) != 0).then_some(copy)
+        (DuplicateHandle(me, handle, me, &mut copy, 0, i32::from(inherit), DUPLICATE_SAME_ACCESS) != 0).then_some(copy)
+    }
+}
+
+/// Handles made inheritable for one helper's start (`Command::inherit`'s, which a `Shared` holds), and made not so again when
+/// this is dropped, whichever way the start goes.
+struct InheritableFor(Vec<Handle>);
+
+const HANDLE_FLAG_INHERIT: u32 = 1;
+
+impl InheritableFor {
+    unsafe fn new(handles: &[Handle]) -> Option<InheritableFor> {
+        let mut made = InheritableFor(Vec::new());
+        for &h in handles {
+            if unsafe { SetHandleInformation(h, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) } == 0 {
+                return None;
+            }
+            made.0.push(h);
+        }
+        Some(made)
+    }
+}
+
+impl Drop for InheritableFor {
+    fn drop(&mut self) {
+        for &h in &self.0 {
+            unsafe { SetHandleInformation(h, HANDLE_FLAG_INHERIT, 0) };
+        }
     }
 }
 
@@ -699,6 +758,7 @@ unsafe extern "system" {
     fn CreatePipe(read: *mut Handle, write: *mut Handle, sa: *const SecurityAttributes, size: u32) -> i32;
     fn CreateFileW(name: *const u16, access: u32, share: u32, sa: *const SecurityAttributes, disposition: u32, flags: u32, template: Handle) -> Handle;
     fn DuplicateHandle(from: Handle, handle: Handle, to: Handle, copy: *mut Handle, access: u32, inherit: i32, options: u32) -> i32;
+    fn SetHandleInformation(handle: Handle, mask: u32, flags: u32) -> i32;
     fn GetCurrentProcess() -> Handle;
     fn CreateJobObjectW(sa: *const c_void, name: *const u16) -> Handle;
     fn SetInformationJobObject(job: Handle, class: u32, info: *const c_void, len: u32) -> i32;
@@ -753,17 +813,120 @@ mod tests {
         assert_ne!(child.wait(), 0, "it ran whoami: {said}");
     }
 
+    /// Helpers started while programs are started the std way on another thread, `apart` or not, for `secs`: how many helpers'
+    /// output pipes stayed open after the helper ended, of how many, with how many started the other way. Each of those lives
+    /// until its stdin's closed (cmd reads its commands from it), a dozen at a time, holding whatever it inherited.
+    fn held_open(through_apart: bool, secs: u64) -> (usize, usize, usize) {
+        let cmd = PathBuf::from(std::env::var("ComSpec").unwrap_or_else(|_| r"C:\Windows\System32\cmd.exe".into()));
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (stopped, theirs) = (stop.clone(), cmd.clone());
+        let other = std::thread::spawn(move || {
+            let mut started = 0;
+            let mut alive: std::collections::VecDeque<std::process::Child> = Default::default();
+            while !stopped.load(std::sync::atomic::Ordering::Relaxed) {
+                let mut c = std::process::Command::new(&theirs);
+                c.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+                let c = if through_apart { apart(|| c.spawn()) } else { c.spawn() }.unwrap();
+                started += 1;
+                alive.push_back(c);
+                // Each lives about half a second, longer than a helper's pipe is waited on.
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                if alive.len() >= 50 {
+                    let mut oldest = alive.pop_front().unwrap();
+                    drop(oldest.stdin.take());
+                    let _ = oldest.wait();
+                }
+            }
+            for mut c in alive {
+                drop(c.stdin.take());
+                let _ = c.wait();
+            }
+            started
+        });
+        let (mut open, mut helpers) = (0, 0);
+        let began = std::time::Instant::now();
+        while began.elapsed() < std::time::Duration::from_secs(secs) {
+            let mut child = Command::new(&cmd).args(["/c", "exit"]).stdout(Stdio::Piped).mitigations(mitigate::THEIRS).spawn().unwrap();
+            // Ended: its end of the pipe is closed, unless another process has it too.
+            child.wait();
+            let (reader, mut said) = (child.stdout.take().unwrap(), Vec::new());
+            let read = std::thread::spawn(move || {
+                let mut reader = reader;
+                reader.read_to_end(&mut said).map(|_| ())
+            });
+            let t = std::time::Instant::now();
+            while !read.is_finished() && t.elapsed() < std::time::Duration::from_millis(200) {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            open += usize::from(!read.is_finished());
+            helpers += 1;
+            // One held open is let go when what holds it ends, as they all do here.
+            let _ = read.join();
+        }
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        (open, helpers, other.join().unwrap())
+    }
+
+    /// A program started the std way while a helper's started (`apart`) doesn't get the helper's pipes: it would hold them open
+    /// after the helper ended, and whoever reads the helper would never hear it end.
     #[test]
-    fn its_environment_has_no_proxy_in_it_but_what_its_given() {
-        // SAFETY: tests in this file don't read these variables from other threads.
-        unsafe { std::env::set_var("HTTPS_PROXY", "socks5://example:1") };
+    fn what_starts_apart_gets_no_helpers_pipes() {
+        let (open, helpers, theirs) = held_open(true, 3);
+        assert!(helpers > 5 && theirs > 10, "{helpers} helpers, {theirs} others");
+        assert_eq!(open, 0, "{open} of {helpers} helpers' pipes stayed open after them");
+        // And the same, not `apart`, does get them (5 of 5 here, 2026-11-25): else this would measure nothing.
+        let (open, helpers, _) = held_open(false, 3);
+        assert!(open > 0, "none of {helpers} helpers' pipes stayed open, even without `apart`");
+    }
+
+    /// Waiting a while: None while it's going, its code once it's ended.
+    #[test]
+    fn a_wait_can_give_up() {
+        let cmd = PathBuf::from(std::env::var("ComSpec").unwrap_or_else(|_| r"C:\Windows\System32\cmd.exe".into()));
+        // cmd waits on its stdin, which is kept open here, until it's killed.
+        let mut child = Command::new(&cmd).stdin(Stdio::Piped).stdout(Stdio::Piped).mitigations(mitigate::THEIRS).spawn().unwrap();
+        let started = std::time::Instant::now();
+        assert_eq!(child.wait_timeout(std::time::Duration::from_millis(200)), None);
+        assert!(started.elapsed() >= std::time::Duration::from_millis(190));
+        child.kill();
+        assert_eq!(child.wait_timeout(std::time::Duration::from_secs(10)), Some(1));
+    }
+
+    /// What a helper really starts with, asked of one (cmd's `set`): the short list and what it's given, whatever this process
+    /// has. The block's own tests are environment.rs's.
+    #[test]
+    fn its_environment_is_the_short_list_and_what_its_given_whatever_its_parent_has() {
+        for (name, value) in [("HTTPS_PROXY", "socks5://example:1"), ("all_proxy", "socks5://example:1"), ("PYTHONPATH", r"C:\example"), ("PMS_TWATCH_SOURCE", "example"), ("EXAMPLE_TOKEN", "hunter2")] {
+            // SAFETY: tests in this file don't read these variables from other threads.
+            unsafe { std::env::set_var(name, value) };
+        }
         let cmd = PathBuf::from(std::env::var("ComSpec").unwrap_or_else(|_| r"C:\Windows\System32\cmd.exe".into()));
         let mut child = Command::new(&cmd).args(["/c", "set"]).env("PMS_GIVEN", "yes").stdout(Stdio::Piped).mitigations(mitigate::THEIRS).spawn().unwrap();
         let mut said = String::new();
         child.stdout.take().unwrap().read_to_string(&mut said).unwrap();
         child.wait();
-        assert!(!said.to_ascii_uppercase().contains("HTTPS_PROXY"), "{said}");
-        assert!(said.contains("PMS_GIVEN=yes"));
+        assert!(said.contains("PMS_GIVEN=yes"), "{said}");
+        assert!(!said.contains("example") && !said.contains("hunter2"), "{said}");
+        // cmd makes itself these three where it finds none.
+        let cmds = ["COMSPEC", "PATHEXT", "PROMPT"];
+        let mut names: Vec<String> = said.lines().filter_map(|line| line.split_once('=')).map(|(name, _)| name.to_uppercase()).filter(|name| !cmds.contains(&name.as_str())).collect();
+        names.sort();
+        let mut wanted: Vec<String> = SYSTEM.iter().map(|name| name.to_uppercase()).chain(FROM_PARENT.iter().filter(|name| std::env::var_os(name).is_some_and(|v| !v.is_empty())).map(|name| name.to_uppercase())).collect();
+        wanted.push("PMS_GIVEN".into());
+        wanted.sort();
+        assert_eq!(names, wanted, "{said}");
+        // And Windows' own folders are its whole PATH.
+        let path = said.lines().find_map(|line| line.strip_prefix("PATH=")).expect("a PATH");
+        let windows = std::env::var("SystemRoot").expect("SystemRoot").to_lowercase();
+        assert!(path.split(';').all(|folder| folder.to_lowercase().starts_with(&windows)), "{path}");
+        // Not in a container, its temporary files go in PimpMyShell's folder for them, not the parent's TEMP.
+        if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+            let ours = PathBuf::from(local).join("PimpMyShell").join("temp").to_string_lossy().to_lowercase();
+            for name in ["TEMP=", "TMP="] {
+                let temp = said.lines().find_map(|line| line.get(..name.len()).filter(|n| n.eq_ignore_ascii_case(name)).map(|_| line[name.len()..].to_lowercase())).expect(name);
+                assert_eq!(temp, ours, "{name}");
+            }
+        }
     }
 
     /// A program that needs user32, started without win32k, can't set user32 up: it ends there, saying so in its exit code

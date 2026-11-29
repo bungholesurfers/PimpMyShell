@@ -202,7 +202,10 @@ impl Game {
         let spawned = pms_spawn::Command::new(game).args([iwad, &handle.number().to_string()]).args(demos).inherit(&handle).stdin(pms_spawn::Stdio::Piped).stderr(pms_spawn::Stdio::Piped)
             // The console's own job has these limits, and holds the game too: Windows won't have them on a job inside it as well.
             .ui_limits(false)
-            .power(power);
+            .power(power)
+            // An instrumented build (PGO training) lets the game end by itself, as its input closes with the console: killed with
+            // it, it would never write what it recorded.
+            .ends_with_parent(!cfg!(pms_pgo));
         // Only sandboxed: switched off, the sandbox is all of it, so that a PC whose security software won't have a program
         // without win32k still has a switch that brings the game back.
         let spawned = match sandbox {

@@ -10,6 +10,7 @@
 mod copy;
 mod model;
 mod dollars;
+mod faces;
 mod flag;
 mod winui;
 
@@ -31,6 +32,10 @@ const OK: Color32 = Color32::from_rgb(0x81, 0xC7, 0x84);
 const DIM: Color32 = Color32::from_gray(150);
 /// The config-name column.
 const KEY_WIDTH: f32 = 170.0;
+/// How wide each of the whole PC's tiles is inside, under the table of what each process asks of Windows.
+const PC_TILE: f32 = 132.0;
+/// How wide a process's name is in the table of what each asks of Windows, before it goes onto another line.
+const NAME_WIDTH: f32 = 230.0;
 
 /// `pms-gui [--egui | --winui] [config]`: the WinUI 3 window where the PC has the Windows App Runtime (winui.rs),
 /// else the egui one; `--egui` asks for the egui one, `--winui` for WinUI 3 whatever (failing without the runtime).
@@ -245,13 +250,15 @@ struct Gui {
     confirm: Option<Section>,
     /// Resetting every setting is waiting to be confirmed.
     confirm_all: bool,
+    /// Clearing the console's compiled shaders is waiting to be confirmed.
+    confirm_shaders: bool,
     /// Why this window is showing instead of the WinUI 3 one, unless it was asked for.
     fallback: Option<pms::lang::settings::Id>,
 }
 
 impl Gui {
     fn open(path: PathBuf, runtime: bool, fallback: Option<pms::lang::settings::Id>, page: Page) -> Gui {
-        Gui { m: Model::open(path), page, meter: 0, winui: runtime, confirm: None, confirm_all: false, fallback }
+        Gui { m: Model::open(path), page, meter: 0, winui: runtime, confirm: None, confirm_all: false, confirm_shaders: false, fallback }
     }
 }
 
@@ -278,7 +285,10 @@ impl eframe::App for Gui {
         // The panels go on the window's own ui; what else wants the context (windows, styles) has it.
         let ctx = &ui.ctx().clone();
         self.speak();
-        if self.polled.elapsed() > Duration::from_secs(2) {
+        if self.polled.elapsed() > model::POLL_EVERY {
+            // This window has no table of the processes but the one of what they ask of Windows: so they're looked at only
+            // while that's being counted, and its page is the one showing.
+            self.m.watching_procs = self.page == Page::General && self.m.counting;
             self.poll_daemon();
             if let Some(page) = model::page_asked().as_deref().and_then(page_tagged) {
                 self.page = page;
@@ -388,6 +398,8 @@ impl eframe::App for Gui {
                 ui.add_space(6.0);
             });
         }
+        // What the console's kept compiled is looked at as its page comes up, and for as long as it shows: not for every frame.
+        self.m.watch_shaders(self.page == Page::Pimpbox);
         egui::CentralPanel::default().frame(body).show(ui, |ui| {
             if let Some(why) = self.fallback {
                 let note = egui::Frame::new().fill(Color32::from_rgb(0x2B, 0x28, 0x1C)).stroke(egui::Stroke::new(1.0f32, AMBER)).corner_radius(6).inner_margin(10);
@@ -416,7 +428,7 @@ impl eframe::App for Gui {
                     self.confirm = ask.or(self.confirm);
                 }
                 Page::Tv => tv(ui, &mut self.m),
-                Page::Pimpbox => pimpbox(ui, &mut self.m),
+                Page::Pimpbox => pimpbox(ui, &mut self.m, &mut self.confirm_shaders),
                 Page::NumberOne => {
                     ui.label(copy::NUMBER_ONE.1.t());
                     number_one(ui, &mut self.m);
@@ -434,7 +446,7 @@ impl eframe::App for Gui {
                     self.confirm = ask.or(self.confirm);
                 }
                 Page::Toasts => {
-                    toasts(ui, &mut self.config.toasts);
+                    toasts(ui, &mut self.m);
                     let mut ask = None;
                     reset_line(ui, &mut ask, Section::Toasts);
                     self.confirm = ask.or(self.confirm);
@@ -479,6 +491,24 @@ impl eframe::App for Gui {
                     }
                     if ui.button(s::VIEW_CANCEL.t()).clicked() {
                         self.confirm_all = false;
+                    }
+                });
+            });
+        }
+        // Asking before the console's switched off for its shaders to be cleared: that ends a game.
+        if self.confirm_shaders {
+            egui::Window::new(s::VIEW_SWITCH_THE_PIMPBOX_OFF.t()).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                // Wide enough for its title, which is the question, to be read whole.
+                ui.set_width(420.0);
+                ui.label(copy::CLEAR_SHADERS_ASK.t());
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button(s::VIEW_SWITCH_OFF_AND_CLEAR.t()).clicked() {
+                        self.m.clear_shaders();
+                        self.confirm_shaders = false;
+                    }
+                    if ui.button(s::VIEW_CANCEL.t()).clicked() {
+                        self.confirm_shaders = false;
                     }
                 });
             });
@@ -759,6 +789,8 @@ impl Gui {
             ui.end_row();
         });
 
+        self.activity(ui);
+
         let c = &mut self.config;
         section(ui, s::GENERAL_TASKBAR.t(), |ui| {
             row(ui, "theme", &mut c.theme, "auto".into(), |ui, v| choice(ui, "theme", v, copy::THEMES));
@@ -770,6 +802,9 @@ impl Gui {
             });
             row(ui, "interval_ms", &mut c.interval_ms, 1000, |ui, v| number(ui, v, 16..=60_000, " ms"));
             row(ui, "software_gpus", &mut c.software_gpus, false, |ui, v| {
+                ui.checkbox(v, "");
+            });
+            row(ui, "meter_top_users", &mut c.meter_top_users, true, |ui, v| {
                 ui.checkbox(v, "");
             });
             row(ui, "value_font", &mut c.value_font, None, |ui, v| {
@@ -784,6 +819,160 @@ impl Gui {
         self.software_update(ui);
         reset_line(ui, &mut ask, Section::Updates);
         self.confirm = ask.or(self.confirm);
+    }
+
+    /// What each process asks of Windows (pms::activity): a switch that nothing saves, and while it's on, a table of
+    /// PimpMyShell's processes, Explorer with its taskbar thread and the Desktop Window Manager, each figure so many a second;
+    /// then, apart, what's the whole PC's. Pointing at a heading says what it counts and why that costs.
+    fn activity(&mut self, ui: &mut egui::Ui) {
+        let (title, help) = copy::ACTIVITY;
+        let mut on = self.counting;
+        if ui.checkbox(&mut on, RichText::new(title.t()).size(14.0)).on_hover_text(help.t()).changed() {
+            self.set_counting(on);
+        }
+        if !self.counting {
+            ui.add_space(6.0);
+            return;
+        }
+        ui.label(RichText::new(copy::ACTIVITY_CAPTION.t()).small().color(DIM));
+        // A figure, at the right of its column, with what it says to whoever points at it. Each column is as wide as its
+        // heading wants: a grid's last column has no width of its own for anything to be at the right of.
+        const WIDE: [f32; 6] = [52.0, 72.0, 92.0, 88.0, 72.0, 124.0];
+        let place = |ui: &mut egui::Ui, wide: f32, text: RichText, hint: &str| {
+            ui.allocate_ui_with_layout(egui::vec2(wide, ui.spacing().interact_size.y), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let said = ui.label(text);
+                if !hint.is_empty() {
+                    said.on_hover_text(hint);
+                }
+            });
+        };
+        // On a PC with both kinds of core (pms::cores), the share of the processors is two figures, what was had on the
+        // performance cores and what on the efficient ones: each at the right of its half of a place twice as wide, with a
+        // dashed line between the two, which runs on into the gap between one row and the next. A row that has only the one
+        // figure (the taskbar thread's, which Windows doesn't count by core) has it across both halves. The halves are as
+        // narrow as a share under a hundred allows, and the last column gives up the room its heading doesn't use, so that
+        // the table stays in the window.
+        const HALF: f32 = 46.0;
+        const BETWEEN: f32 = 13.0;
+        let two = self.m.cores.split().is_some();
+        let figure = |ui: &mut egui::Ui, column: usize, text: RichText, hint: &str| place(ui, if two && column == WIDE.len() - 1 { WIDE[column] - 12.0 } else { WIDE[column] }, text, hint);
+        let halves = |ui: &mut egui::Ui, performance: (RichText, &str), efficient: (RichText, &str)| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                place(ui, HALF, performance.0, performance.1);
+                let (line, _) = ui.allocate_exact_size(egui::vec2(BETWEEN, ui.spacing().interact_size.y), egui::Sense::hover());
+                let (top, bottom) = (line.center_top() - egui::vec2(0.0, 2.5), line.center_bottom() + egui::vec2(0.0, 2.5));
+                ui.painter().extend(egui::Shape::dashed_line(&[top, bottom], egui::Stroke::new(1.0, Color32::from_gray(95)), 3.0, 3.0));
+                place(ui, HALF, efficient.0, efficient.1);
+            });
+        };
+        let across = |ui: &mut egui::Ui, text: RichText, hint: &str| place(ui, 2.0 * HALF + BETWEEN, text, hint);
+        // None of something, to the last place shown, is said quietly, as the other window's tables say it.
+        let faded = |text: String| {
+            let nothing = text.starts_with(|c: char| c.is_ascii_digit()) && text.chars().all(|c| matches!(c, '0' | '.' | '%'));
+            let said = RichText::new(text).monospace();
+            if nothing { said.color(Color32::from_gray(95)) } else { said }
+        };
+        egui::Grid::new("activity").num_columns(7).striped(true).spacing([16.0, 5.0]).show(ui, |ui| {
+            ui.label(RichText::new(s::GENERAL_NAME.t()).color(DIM));
+            for (i, (heading, help)) in copy::ACTIVITY_COLUMNS.into_iter().enumerate() {
+                if i == 0 && two {
+                    let [performance, efficient] = copy::CORES.map(|(heading, help)| (RichText::new(heading.t()).color(DIM), help.t()));
+                    halves(ui, performance, efficient);
+                } else {
+                    figure(ui, i, RichText::new(heading.t()).color(DIM), help.t());
+                }
+            }
+            ui.end_row();
+            let (procs, theirs) = (&self.m.procs, &self.m.theirs);
+            for (at, p) in procs.iter().chain(theirs).enumerate() {
+                let rates = p.activity.unwrap_or(pms::activity::Rates::SOON);
+                let kinds = copy::activity_kinds(&rates).unwrap_or_default();
+                // No wider than a name needs to be, and onto a second line beyond that: Explorer's can say a lot.
+                let named = ui.scope(|ui| {
+                    ui.set_max_width(NAME_WIDTH);
+                    ui.add(egui::Label::new(format!("{}{}", "    ".repeat(p.depth), p.name)).wrap())
+                }).inner;
+                // Explorer's says what of PimpMyShell's is in it, to whoever points.
+                if !p.hint.is_empty() {
+                    named.on_hover_text(&p.hint);
+                }
+                for (i, text) in copy::activity_row(p.cpu, &rates).into_iter().enumerate() {
+                    match copy::cpu(p.cpu, p.split) {
+                        copy::Cpu::Two(performance, efficient) if i == 0 => halves(ui, (faded(performance), ""), (faded(efficient), "")),
+                        copy::Cpu::One(_) if i == 0 && two => across(ui, faded(text), ""),
+                        _ => figure(ui, i, faded(text), if i == copy::ACTIVITY_GPU_JOBS { &kinds } else { "" }),
+                    }
+                }
+                ui.end_row();
+                // Under Explorer's row, which is the first of what isn't ours whenever there's a taskbar: the thread that draws it.
+                if let Some(thread) = self.m.taskbar.as_ref().filter(|_| at == procs.len()) {
+                    let (name, about) = copy::ACTIVITY_THREAD;
+                    ui.label(format!("    {}", name.t())).on_hover_text(about.t());
+                    for (i, text) in copy::activity_thread_row(thread).into_iter().enumerate() {
+                        if i == 0 && two { across(ui, faded(text), "") } else { figure(ui, i, faded(text), "") }
+                    }
+                    ui.end_row();
+                }
+            }
+        });
+        // What's said under it, in lines about as wide as the table: left to themselves they'd run off the window's edge.
+        // As wide as what's on show, at most: the table above may have made the page wider than the window.
+        let room = (ui.clip_rect().right() - ui.cursor().left()).clamp(200.0, 700.0);
+        ui.vertical(|ui| {
+            ui.set_width(room);
+            let said = |ui: &mut egui::Ui, text: RichText| {
+                ui.add(egui::Label::new(text).wrap());
+            };
+            said(ui, RichText::new(copy::ACTIVITY_DASH.t()).small().color(DIM));
+            // On a PC with both kinds of core: what the two columns of CPU are, and that it's a try-out where it is one.
+            for note in copy::cores_note(self.m.cores) {
+                said(ui, RichText::new(note).small().color(DIM));
+            }
+            // The whole PC's, which are everybody's: apart from the table, and said to be. A tile for each, its figure first and
+            // big, a few words under it, and the rest of what it is for whoever points at it; onto another row where the window's
+            // too narrow for them side by side.
+            if let Some(pc) = &self.m.pc {
+                let (title, about) = copy::ACTIVITY_WHOLE_PC;
+                ui.add_space(8.0);
+                ui.label(RichText::new(title.t()).strong().color(Color32::WHITE));
+                // As many to a row as there's room for, each row's tiles lined up at their tops.
+                const GAP: f32 = 8.0;
+                let wide = PC_TILE + 26.0;
+                let in_a_row = ((room + GAP) / (wide + GAP)).floor().max(1.0) as usize;
+                for row in copy::activity_pc(pc).chunks(in_a_row) {
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = GAP;
+                        for stat in row {
+                            let tile = egui::Frame::new().fill(Color32::from_rgb(0x22, 0x23, 0x28)).stroke(egui::Stroke::new(1.0f32, Color32::from_rgb(0x2C, 0x2D, 0x33))).corner_radius(4).inner_margin(egui::Margin::symmetric(12, 6));
+                            let shown = tile.show(ui, |ui| {
+                                ui.set_width(PC_TILE);
+                                ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 0.0;
+                                    // The figure, and what goes after it small, at its foot.
+                                    let mut line = egui::text::LayoutJob::default();
+                                    let at_foot = |size: f32, color: Color32| egui::TextFormat { font_id: egui::FontId::proportional(size), color, valign: egui::Align::BOTTOM, ..Default::default() };
+                                    line.append(&stat.figure, 0.0, at_foot(22.0, Color32::WHITE));
+                                    line.append(&stat.unit, 5.0, at_foot(11.0, DIM));
+                                    ui.label(line);
+                                    ui.label(RichText::new(stat.label).small().color(DIM));
+                                });
+                            });
+                            shown.response.on_hover_text(&stat.help);
+                        }
+                    });
+                    ui.add_space(GAP);
+                }
+                said(ui, RichText::new(about.t()).small().color(DIM));
+            }
+            egui::CollapsingHeader::new(RichText::new(s::GENERAL_SHOW_MORE.t()).small()).id_salt("activity-more").show(ui, |ui| {
+                said(ui, RichText::new(copy::ACTIVITY_ABOUT.t()).color(DIM));
+                for (heading, help) in copy::CORES.iter().filter(|_| two).chain(copy::ACTIVITY_COLUMNS.iter().skip(1)).chain(&[copy::ACTIVITY_THREAD]) {
+                    said(ui, RichText::new(format!("{}: {}", heading.t(), help.t())).color(DIM));
+                }
+            });
+        });
+        ui.add_space(8.0);
     }
 
     fn software_update(&mut self, ui: &mut egui::Ui) {
@@ -1342,6 +1531,32 @@ fn backdrop(ui: &mut egui::Ui, c: &mut Config) {
     }
 }
 
+/// A favorite's own picture, round, left of its name in the list; or, for one that has none, the room for it, so that the names
+/// stay in line. The file is one the daemon made (faces.rs), decoded as the window's own icon is; its texture is made once for
+/// each picture and kept, in egui's memory, by whose it is.
+fn face(ui: &mut egui::Ui, handle: &str) {
+    type Textures = std::collections::HashMap<String, ((u64, Option<std::time::SystemTime>), egui::TextureHandle)>;
+    let (size, id) = (egui::vec2(faces::SIZE, faces::SIZE), egui::Id::unique("the favorites' pictures"));
+    let textured = faces::face(handle).and_then(|face| {
+        let kept = ui.ctx().data_mut(|d| d.get_temp_mut_or_default::<Textures>(id).get(handle).filter(|(stamp, _)| *stamp == face.stamp).map(|(_, texture)| texture.clone()));
+        kept.or_else(|| {
+            let decoded = eframe::icon_data::from_png_bytes(&face.png).ok()?;
+            let image = egui::ColorImage::from_rgba_unmultiplied([decoded.width as usize, decoded.height as usize], &decoded.rgba);
+            let texture = ui.ctx().load_texture(format!("face {handle}"), image, egui::TextureOptions::LINEAR);
+            ui.ctx().data_mut(|d| d.get_temp_mut_or_default::<Textures>(id).insert(handle.to_string(), (face.stamp, texture.clone())));
+            Some(texture)
+        })
+    });
+    match textured {
+        Some(texture) => {
+            ui.add(egui::Image::from_texture(&texture).fit_to_exact_size(size).corner_radius(faces::SIZE / 2.0));
+        }
+        None => {
+            ui.allocate_exact_size(size, egui::Sense::hover());
+        }
+    }
+}
+
 fn twatch(ui: &mut egui::Ui, m: &mut model::Model) {
     ui.label(copy::TWATCH.1.t());
     missing_part(ui, pms::parts::TWATCH);
@@ -1403,6 +1618,7 @@ fn twatch(ui: &mut egui::Ui, m: &mut model::Model) {
     let t = m.twatch();
     let mut swap = None;
     let count = if as_text { 0 } else { t.favorites.len() };
+    let pictured = t.faces;
     for i in 0..count {
         ui.horizontal(|ui| {
             if ui.add_enabled(i > 0, egui::Button::new(s::CLASSIC_TWATCH_UP.t())).clicked() {
@@ -1412,6 +1628,9 @@ fn twatch(ui: &mut egui::Ui, m: &mut model::Model) {
                 swap = Some((i, i + 1));
             }
             ui.label(format!("{}.", i + 1));
+            if pictured {
+                face(ui, &t.favorites[i]);
+            }
             ui.label(t.favorites[i].as_str());
         });
     }
@@ -1464,6 +1683,7 @@ fn twatch(ui: &mut egui::Ui, m: &mut model::Model) {
         });
     });
     ui.checkbox(&mut t.notify_live, copy::setting("twatch.notify_live").0);
+    ui.checkbox(&mut t.faces, copy::setting("twatch.faces").0).on_hover_text(copy::setting("twatch.faces").1);
     ui.horizontal(|ui| {
         ui.label(s::TWATCH_TOP_QUALITY.t());
         egui::ComboBox::from_id_salt("twatch-quality").selected_text(t.top_quality.clone()).show_ui(ui, |ui| {
@@ -1575,11 +1795,13 @@ fn network(ui: &mut egui::Ui, m: &mut model::Model) {
         });
         ui.small(words);
         ui.indent(("done-by", at), |ui| {
-            for (program, does) in copy::programs(*what) {
+            for (program, does, agent) in copy::programs(*what) {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(*program).monospace().size(12.0));
                     ui.small(does.t());
                 });
+                // What it says it is to the servers it asks.
+                ui.indent((program, does.t()), |ui| ui.small(copy::agent(*agent)));
             }
             // The SOCKS login it goes as now, in full, or why it has none.
             let n = m.config.network.clone().unwrap_or_default();
@@ -1661,12 +1883,11 @@ fn tv(ui: &mut egui::Ui, m: &mut model::Model) {
             });
         }
     }
+    // Smart-o-Matic: nothing to set, only what it does.
     ui.add_space(8.0);
-    ui.horizontal(|ui| {
-        ui.label(copy::setting("shuffle_seconds").0).on_hover_text(copy::setting("shuffle_seconds").1);
-        ui.add(egui::DragValue::new(&mut m.config.shuffle_seconds).range(5..=3600).suffix(" s"));
-    });
-    ui.checkbox(&mut m.config.shuffle_jitter, copy::setting("shuffle_jitter").0).on_hover_text(copy::setting("shuffle_jitter").1);
+    ui.strong(s::TV_SMART_O_MATIC.t());
+    ui.label(s::TV_SMART_O_MATIC_TITLE.t());
+    ui.small(s::TV_SMART_O_MATIC_HELP.t());
     number_one(ui, m);
     ui.add_space(8.0);
     ui.small(copy::TV_HELP.t());
@@ -1686,6 +1907,8 @@ fn number_one(ui: &mut egui::Ui, m: &mut model::Model) {
             choice(ui, "iss.bumps", &mut iss.bumps, &copy::ISS_BUMPS);
         });
         ui.checkbox(&mut iss.notify_flush, copy::setting("iss.notify_flush").0).on_hover_text(copy::setting("iss.notify_flush").1);
+        ui.checkbox(&mut iss.notify_went, copy::setting("iss.notify_went").0).on_hover_text(copy::setting("iss.notify_went").1);
+        ui.checkbox(&mut iss.always_live, copy::setting("iss.always_live").0).on_hover_text(copy::setting("iss.always_live").1);
     }
 }
 
@@ -1698,18 +1921,16 @@ fn sandbox(ui: &mut egui::Ui, m: &mut model::Model) {
     ui.add_space(8.0);
     for helper in Helper::ALL {
         let id = format!("sandbox.{}", helper.key());
-        let b = m.sandboxes();
-        let on = match helper {
-            Helper::Twatch => &mut b.twatch,
-            Helper::Streamlink => &mut b.streamlink,
-            Helper::Poom => &mut b.poom,
-            Helper::Fetch => &mut b.fetch,
-        };
-        let mut value = *on;
-        row(ui, &id, &mut value, false, |ui, v| {
+        // Changed is being other than it ships, which is on: ↺ shows for one that's been let out, and puts it back in. Only a
+        // change is written down, so that looking at the page doesn't put a `[sandbox]` in the settings.
+        let (on, usual) = m.sandbox(helper);
+        let mut value = on;
+        row(ui, &id, &mut value, usual, |ui, v| {
             ui.checkbox(v, "");
         });
-        *on = value;
+        if value != on {
+            m.set_sandbox(helper, value);
+        }
         if value && let Some(why) = pms::sandbox::trouble(helper) {
             ui.colored_label(Color32::LIGHT_RED, s::SANDBOX_TROUBLE.with(&[("why", &why)]));
         }
@@ -1790,7 +2011,7 @@ fn missing_part(ui: &mut egui::Ui, file: &'static str) {
     }
 }
 
-fn pimpbox(ui: &mut egui::Ui, m: &mut model::Model) {
+fn pimpbox(ui: &mut egui::Ui, m: &mut model::Model, ask_clear: &mut bool) {
     use pms::wads::Wad;
     ui.label(copy::PIMPBOX.1.t());
     missing_part(ui, pms::parts::PIMPBOX);
@@ -1865,11 +2086,11 @@ fn pimpbox(ui: &mut egui::Ui, m: &mut model::Model) {
                 choice(ui, "demos.when", &mut d.when, copy::DEMOS_WHEN);
             });
             for (id, value, least, most, suffix) in [
-                ("demos.every_hours", &mut d.every_hours, 1, 168, " h"),
-                ("demos.at_once", &mut d.at_once, 1, 50, ""),
-                ("demos.gap_seconds", &mut d.gap_seconds, 1, 60, " s"),
-                ("demos.most", &mut d.most, 1, 500, ""),
-                ("demos.list_days", &mut d.list_days, 1, 90, ""),
+                ("demos.every_hours", &mut d.every_hours, pms::config::DEMOS_EVERY_HOURS.0, pms::config::DEMOS_EVERY_HOURS.1, " h"),
+                ("demos.at_once", &mut d.at_once, pms::config::DEMOS_AT_ONCE.0, pms::config::DEMOS_AT_ONCE.1, ""),
+                ("demos.gap_seconds", &mut d.gap_seconds, pms::config::DEMOS_GAP_SECONDS.0, pms::config::DEMOS_GAP_SECONDS.1, " s"),
+                ("demos.most", &mut d.most, pms::config::DEMOS_MOST.0, pms::config::DEMOS_MOST.1, ""),
+                ("demos.list_days", &mut d.list_days, pms::config::DEMOS_LIST_DAYS.0, pms::config::DEMOS_LIST_DAYS.1, ""),
                 ("demos.fired_at_least", &mut d.fired_at_least, 0, 1000, ""),
             ] {
                 ui.horizontal(|ui| {
@@ -1894,6 +2115,23 @@ fn pimpbox(ui: &mut egui::Ui, m: &mut model::Model) {
             }
         });
     }
+    // What the console keeps compiled: what's there now (the model's last look at it, not one for every frame) and where, as
+    // the General page says where your files are. With no folder yet, there's nothing to show in File Explorer.
+    ui.add_space(8.0);
+    ui.strong(copy::CLEAR_SHADERS.0.t());
+    ui.label(copy::CLEAR_SHADERS.1.t());
+    ui.label(copy::shaders_kept(&m.shaders));
+    ui.horizontal(|ui| {
+        // The buttons first: a long path gives way to them, not the other way around.
+        ui.set_max_width(620.0);
+        if ui.add_enabled(m.shaders.folder, egui::Button::new(s::PIMPBOX_SHOW_IN_FILE_EXPLORER.t()).small()).clicked() {
+            m.show_shaders();
+        }
+        if ui.small_button(s::PIMPBOX_CLEAR.t()).clicked() {
+            *ask_clear = true;
+        }
+        ui.add(egui::Label::new(RichText::new(pms::shown(&pms::wads::shaders())).monospace().small()).truncate());
+    });
     ui.add_space(8.0);
     ui.small(copy::PIMPBOX_HELP.t());
     ui.small(pms::lang::settings::TV_NOTICE.t());
@@ -1919,8 +2157,12 @@ fn hotmic(ui: &mut egui::Ui, h: &mut Option<Hotmic>) {
     });
 }
 
-fn toasts(ui: &mut egui::Ui, t: &mut Option<Toasts>) {
+fn toasts(ui: &mut egui::Ui, m: &mut Model) {
     heading(ui, copy::TOASTS.0.t(), copy::TOASTS.1.t());
+    // The buttons that try a card: whether they can be selected, what's said under them, and the one that was.
+    let (running, said) = (m.daemon_running, m.card_line());
+    let mut tried = None;
+    let t = &mut m.config.toasts;
     // Off with its settings kept (`enabled = false`, as a notice's *Keep Windows notifications* leaves it), it comes
     // on again with them.
     let mut on = t.as_ref().is_some_and(|t| t.enabled);
@@ -1937,10 +2179,32 @@ fn toasts(ui: &mut egui::Ui, t: &mut Option<Toasts>) {
     section(ui, s::TOASTS_TASKBAR_NOTIFICATIONS.t(), |ui| {
         row(ui, "toasts.duration_ms", &mut t.duration_ms, d.duration_ms, |ui, v| number(ui, v, 1000..=60_000, " ms"));
         row(ui, "toasts.confirm_clicks", &mut t.confirm_clicks, d.confirm_clicks.clone(), |ui, v| choice(ui, "toast-confirm", v, copy::CONFIRMS));
+        row(ui, "toasts.source", &mut t.source, d.source.clone(), |ui, v| choice(ui, "toast-source", v, copy::SOURCES));
         row(ui, "toasts.position", &mut t.position, d.position.clone(), |ui, v| choice(ui, "toast-position", v, copy::TOAST_POSITIONS));
         row(ui, "toasts.style", &mut t.style, d.style.clone(), |ui, v| choice(ui, "toast-style", v, copy::TOAST_STYLES));
+        row(ui, "toasts.pimped_rings", &mut t.pimped_rings, d.pimped_rings.clone(), |ui, v| choice(ui, "toast-rings", v, copy::RINGS));
+        row(ui, "toasts.ptv_style", &mut t.ptv_style, d.ptv_style.clone(), |ui, v| choice(ui, "toast-ptv-style", v, copy::PTV_STYLES));
+        // Not a setting, so with nothing to put back: a sample of each kind of card in the taskbar, now.
+        ui.add(egui::Label::new(RichText::new(copy::TOASTS_TEST.0.t()).color(Color32::from_gray(225))).sense(egui::Sense::hover())).on_hover_text(copy::TOASTS_TEST.1.t());
+        ui.vertical(|ui| {
+            ui.horizontal(|ui| {
+                for (kind, label) in copy::SAMPLE_CARDS {
+                    if ui.add_enabled(running, egui::Button::new(label.t())).clicked() {
+                        tried = Some(*kind);
+                    }
+                }
+            });
+            if let Some((said, wrong)) = &said {
+                ui.label(RichText::new(said).small().color(if *wrong { ERROR } else { DIM }));
+            }
+        });
+        ui.label("");
+        ui.end_row();
         row(ui, "toasts.ignore", &mut t.ignore, Vec::new(), |ui, v| string_list(ui, "toast-ignore", v, s::TOASTS_FOR_EXAMPLE_TEAMS.t()));
     });
+    if let Some(kind) = tried {
+        m.try_card(kind);
+    }
 }
 
 fn start_glow(ui: &mut egui::Ui, g: &mut Option<StartGlow>) {

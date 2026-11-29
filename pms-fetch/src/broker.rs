@@ -46,9 +46,31 @@ pub fn answered(rest: &str) {
     let mut words = rest.split(' ');
     let (Some(id), Some(hex)) = (words.next().and_then(|i| i.parse::<u64>().ok()), words.next()) else { return };
     let info = (hex != "none").then(|| (0..hex.len()).step_by(2).filter_map(|i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok()).collect::<Vec<u8>>()).filter(|b| b.len() == INFO);
-    if let Some(back) = WAITING.lock().ok().and_then(|mut w| w.as_mut().and_then(|w| w.remove(&id))) {
-        let _ = back.send(info);
+    match WAITING.lock().ok().and_then(|mut w| w.as_mut().and_then(|w| w.remove(&id))) {
+        Some(back) => {
+            if let Err(unwanted) = back.send(info) {
+                close(unwanted.0);
+            }
+        }
+        // Too late: whoever asked gave up waiting. The socket's been made ours all the same, and holds a connection to the
+        // proxy: taken, and closed.
+        None => close(info),
     }
+}
+
+/// The socket a WSAPROTOCOL_INFOW hands over, made ours.
+fn taken(info: &[u8]) -> io::Result<TcpStream> {
+    winsock();
+    let raw = unsafe { WSASocketW(-1, -1, -1, info.as_ptr(), 0, 0x01) };
+    if raw == usize::MAX {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(unsafe { TcpStream::from_raw_socket(raw as u64) })
+}
+
+/// A socket handed over that nobody wants: made ours, so that it can be closed (dropped), and its connection with it.
+fn close(info: Option<Vec<u8>>) {
+    drop(info.as_deref().map(taken));
 }
 
 /// A socket connected to the proxy, from the daemon.
@@ -56,18 +78,17 @@ fn socket(out: &Mutex<io::Stdout>, patience: Duration) -> io::Result<TcpStream> 
     let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let (back, answer) = channel();
     WAITING.lock().map_err(|_| io::Error::other("waiting"))?.get_or_insert_with(HashMap::new).insert(id, back);
+    let asked = out.lock().map_err(|_| io::Error::other("stdout")).and_then(|mut out| writeln!(out, "socket {id}").and_then(|()| out.flush()));
+    let heard = asked.map(|()| answer.recv_timeout(patience).ok().flatten());
+    // Given up on, or come: no longer waited for either way (one that comes after this is closed as it comes, `answered`).
+    if let Ok(mut w) = WAITING.lock()
+        && let Some(w) = w.as_mut()
     {
-        let mut out = out.lock().map_err(|_| io::Error::other("stdout"))?;
-        writeln!(out, "socket {id}")?;
-        out.flush()?;
+        w.remove(&id);
     }
-    let info = answer.recv_timeout(patience).ok().flatten().ok_or_else(|| io::Error::other("no connection to the proxy came"))?;
-    winsock();
-    let raw = unsafe { WSASocketW(-1, -1, -1, info.as_ptr(), 0, 0x01) };
-    if raw == usize::MAX {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(unsafe { TcpStream::from_raw_socket(raw as u64) })
+    // One that came in the moment between is still this one's.
+    let info = heard?.or_else(|| answer.try_recv().ok().flatten()).ok_or_else(|| io::Error::other("no connection to the proxy came"))?;
+    taken(&info)
 }
 
 /// Asks the proxy, on `stream`, for `host`:`port`: SOCKS5, by name, with `login` if there's one.

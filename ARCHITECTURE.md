@@ -22,14 +22,14 @@ taskbar's element tree from inside.
 
 | Crate | What it is |
 | --- | --- |
-| `pms` | the daemon (`pmsd.exe`, windowless; `pms.exe daemon` in a console), the `pms` command line, config, sampler, watchdog, tray, updater |
+| `pms` | the daemon (`pmsd.exe`, windowless; `pms.exe daemon` in a console), the `pms` command line, config, sampler, watchdog, tray, updater; and the TVs' channels (`tv.rs`), every set drawing on the same ticks of one clock and resting while it has nothing new, its pictures presented to a DirectComposition surface of the daemon's (`straight.rs`, one Direct3D device for every set) that the TAP shows as it does a Twatch player's, so that no frame of theirs costs Explorer anything; through the screen as pixels where that can't be |
 | `pms-tap` | `pms_tap.dll`, the TAP loaded into explorer. Draws everything in the taskbar and serves the pipe |
 | `pms-xaml` | a `windows-bindgen` projection of the slice of `Windows.UI.Xaml` it needs. windows-rs stopped shipping XAML, but its metadata still describes it |
 | `pms-gui` | the settings: WinUI 3 (windows-reactor) where the Windows App Runtime is installed, else egui, over one model; and `--ask`, the daemon's questions as WinUI 3 windows |
-| `pms-twatch` | `pms-twatch.exe`, Twatch TV's player: Windows' own adaptive player, each frame averaged down on the GPU and presented to a DirectComposition surface, which the TAP shows under the set's picture (the daemon offers it the surface's handle through the screen's shared memory; the TAP takes it from the player only if it's pms-twatch.exe, and only if it's a surface), with no copy and nothing on Explorer's UI thread for any frame. Until then, or where it can't be, frames go through the screen as pixels. With a proxy, every request Windows' player makes goes through an `IHttpFilter` of ours, so Windows' HTTP stack never sends one |
+| `pms-twatch` | `pms-twatch.exe`, Twatch TV's player, one process for every set's stream (`wall.rs`: the streams' frames go side by side onto one surface, presented once for them all on a beat, and each set's screen is offered its part of it, `pms_screen::Part`; a presenting player of its own for each stream cost twice the GPU packets, three times the kernel's time, and had the desktop's compositor make a frame for every one of theirs). For each stream it fetches the stream itself (the playlists, `hls.rs`; which rendition, `abr.rs`; an ad break Twitch stitches in is more of the stream) and hands it to Windows' Media Engine on its own Direct3D device (`engine.rs`: fragmented MP4 through Media Source Extensions, MPEG-TS through a byte stream of ours, a muted set's sound taken out of it first, `ts.rs`), and where the engine can't play a stream, Windows' MediaPlayer does, in a `pms-twatch.exe` of that stream's own (`winrt.rs`), which the set shows with a blue light. Each frame is averaged down on the GPU and presented to a DirectComposition surface, which the TAP shows under the set's picture (the daemon offers it the surface's handle through the screen's shared memory; the TAP takes one only from pms-twatch.exe or the daemon, and only if it's a surface), with no copy and nothing on Explorer's UI thread for any frame. Until then, or where it can't be, frames go through the screen as pixels. With a proxy, the engine's player fetches through it itself, and every request Windows' MediaPlayer makes goes through an `IHttpFilter` of ours, so Windows' HTTP stack never sends one |
 | `pms-fetch` | `pms-fetch.exe`, every request the daemon and the settings make (Twitch's pictures, decoded there, playlists, downloads, the updater's, the ISS's telemetry for TV channel 37, Test), with win32k off when it's sandboxed; neither of them holds a TLS library. Two run when some uses go through the proxy and some don't, so the ones that don't never open a way around it. Sandboxed (LPAC) with a proxy, it gets each connection as a socket the daemon connected to the proxy and does the SOCKS itself. `pms-fetch.exe relay` is the relay in the other helpers' containers, their only way to a proxy on 127.0.0.1 |
 | `pms-pimpbox` | its own workspace, GPL: `pms-pimpbox.exe`, the console (its window, its boot animation in `boot`, MIT); `pms-poom.exe` (`poom`), the game, on `room` (`engine`), with no window and nothing of user32 or gdi32, so that sandboxed it starts with win32k off, and `pms-poom --check`, which plays a speed demo unseen and says when it left its level (the daemon's demos.rs keeps only those that leave at the archive's time, and hands the console a few for the title loop, `-demos`); and `poom`'s library, what the two say to each other (pictures in shared memory one way, the window's keys and mouse down a pipe the other) |
-| `pms-spawn` | starts every helper: a job that dies with the daemon, only the handles it's handed, mitigations, and its AppContainer if it has one |
+| `pms-spawn` | starts every helper: a job that dies with the daemon, only the handles it's handed, an environment made for it (see What a helper starts with), mitigations, and its AppContainer if it has one |
 | `pms-ui` | widgets the settings and the art tool share (the knobs) |
 | `pms-art` | renders the icons and the installer's pictures from `art\` |
 | `pms-res` | puts the icon and version info into the exes |
@@ -226,8 +226,74 @@ inert, until the next daemon.
   GPU and device meters get one per GPU or device. The daemon writes those tooltips: a GPU's name, power state and
   busy engines; a disk's role, rates, model and free space; an interface's role, rates, adapter, link speed and
   addresses.
+- **Top programs, above meter tooltips** (`pms/src/tops.rs`, `pms-tap/src/tooltip.rs`). Once the pointer has rested on a built-in meter for
+  400 ms, the TAP stores what it's on (meter, bar, GPU or device, and a number for the look) and sets
+  `Local\PimpMyShellLooking`, an event the daemon made (one that was there before it is someone else's, and isn't listened
+  to; the TAP's `status` carries the look's number too, so a lost event costs a second). The daemon asks `looking`, which
+  the pipe's thread answers with no hop to the taskbar's, and looks: at once, half a second later (rates take two looks),
+  then with the hovered meter's own push about once a second. A look is the system's process list (`procs.rs`, no process
+  opened) and only what the part needs besides: each processor's interrupts and deferred calls
+  (`NtQuerySystemInformationEx`, per processor group); each process's network bytes from `ProcessEnergyValues`, for those
+  this user may open; a `GPU Process Memory` query opened, read once and closed; the GPU meter's own engine counters, kept
+  by process only while someone looks. It goes back as `meters tops <n> ...`, two boxes of text (a heading, rows, and a dim
+  note, which only the processor's box has), which the TAP shows above the tooltip only if the number is still its look's. The boxes are in the tooltip's own
+  popup, a StackPanel of the three made once with it: nothing is built for a look, a box that isn't wanted is collapsed,
+  and on a taskbar at the screen's top the stack is the other way up. When the tooltip closes the TAP says so, and the
+  daemon drops every look it has, and the per-process engine counts. Between looks nothing of it runs: one more handle in
+  the daemon's wait, and a number in the TAP. None of what's listed goes in a log.
 - **NVML.** If NVIDIA's driver is installed, `nvml.dll` is loaded at runtime for each GPU's performance state. No
   NVIDIA, no NVML, no problem.
+
+## What the settings count
+
+The General page lists PimpMyShell's processes, the Explorer the taskbar is in and the Desktop Window Manager, with what
+each uses. It all comes from one call a look, every two seconds while that page shows: the list Windows keeps of every
+process and thread (`pms/src/procs.rs`, `Look`), which needs no handle to anything, so it covers `dwm.exe` too. A process
+is opened only to see where its program is, which is how a child is told to be PimpMyShell's.
+
+Explorer's row says what of PimpMyShell's is in it. In use: a daemon runs and a TAP serves its pipe, which is asked of the
+pipes' folder (`FindFirstFileW` on the pipe's name, `pms::tap_serving`), so nothing connects to the pipe the daemon uses. How
+many TAPs Explorer has loaded (`system::taps_in`): the modules of a Toolhelp snapshot of it whose files are just what `inject`
+places, `pms_tap-<milliseconds>.dll` in the data folder's `tap` (or the data folder itself, where they went before), with
+their images' sizes. That walk is some 6 ms for Explorer's 340 or so modules, so it's done on a thread of its own at each look
+and shown at the next. One copy in use is "diddled by PMS TAP"; more than one says how many, and its tooltip why they're
+there and that restarting Explorer clears them; none in use says so, idle copies and all.
+
+A switch on that page, *Count what each process asks of Windows*, adds a second table while it's on
+(`pms/src/activity.rs`): for each process, a second, how often its threads are woken, its time in the kernel, its I/O
+operations, the jobs it queues to the graphics card's scheduler and the frames it presents; for Explorer's taskbar thread,
+its wake-ups and its cycles; and for the whole PC, the frames put on the display and the processors' interrupts and
+deferred calls. These are what tracing the player counted, from what can be read without an administrator: the same list,
+`D3DKMTQueryStatistics` (a process's queue packets by kind, of which the "software" kind is its presents; a display's
+frames), `QueryThreadCycleTime`, and each processor's interrupt counts. A rate is the change over the last five looks; a
+figure Windows won't give is a dash, never a nought.
+
+The switch isn't a setting: it's off whenever the settings open, and the settings app does all of the asking itself.
+Nothing in the daemon, the TAP or a helper counts anything for it, so off costs nothing, and on costs the settings about
+a third of a millisecond a look. `D3DKMTQueryStatistics` is documented as reserved for system use: it's looked up by name
+at run time, and an answer is believed only if the call succeeded, wrote nothing past its structure and left the
+question as asked. The whole graphics card's own totals aren't asked for (that query has the driver report its clocks),
+so the Desktop Window Manager's GPU jobs, which can't be asked of it, aren't shown.
+
+Under the switch, while it's on, a second one holds the settings' own moving background (dollars.rs) still while counting:
+the settings are one of the processes counted, and the background is most of what they ask of the graphics card. It's on
+whenever the settings open, and not kept either. Switched on, the window asks the drawing thread to hold and waits until it
+says it is: its last frame presented and through the graphics card (an event query), and nothing more drawn but on a resize.
+Only then does counting begin, and its first look comes 0.8 s later, after the burst of frames the switch's own animation
+makes. Let go, the background moves on from where it stopped, its clock having left out the time it was held. Held, the
+settings' row reads about 3 GPU jobs and 0.4 frames a second; moving, about 360 and 70. The egui window has no background.
+
+On a PC with both performance and efficiency cores, the CPU column of both tables is two, *P cores* and *E cores*
+(`pms/src/cores.rs`). Which cores are which is each core's efficiency class, from `GetLogicalProcessorInformationEx`:
+class 0 is an E core, any other a P core. What a process had on each is `NtQueryInformationProcess(ProcessEnergyValues)`:
+Windows' own count of every thread's cycles by the class of the processor it ran on, which the settings ask of each
+process they can open (not `dwm.exe`, whose figure stays one, across both columns) and use only as a proportion, so the
+two always come to the one figure there was. That count is undocumented, and how it's kept was read in the kernel's code
+on a PC that has no such cores. So a PC that has them has to show it first: the settings keep a thread of their own to an
+E core and then to a P core, a few milliseconds each, and each has to turn up in its own column. Until it has there's one
+column, and for good if it doesn't, with a line under the table saying so. On any other PC nothing's asked and nothing
+changes. `PMS_HYBRID` tries the two columns on such a PC, with what each process had while in efficiency mode standing in
+for the E cores, and the table says that it's a try-out for as long as it's set.
 
 ## Hot mic
 
@@ -319,17 +385,91 @@ people do that on purpose. A **crash** is another matter. The daemon holds a han
 1. Explorer exits with an exception code (`0xC...`, at least `0x80000000`): a crash.
 2. The daemon looks up the matching **Application Error, event 1000** record in the Application log (same app, same
    pid) and reads the faulting module.
-   - `pms_tap*`, or XAML / composition modules the TAP drives (`Windows.UI.Xaml.dll`, `dcomp.dll`,
-     `CoreMessaging.dll`, ...): bench at once.
+   - `pms_tap*`: bench at once.
+   - XAML / composition modules the TAP drives (`Windows.UI.Xaml.dll`, `dcomp.dll`, `CoreMessaging.dll`, ...), where
+     any of the taskbar's own bugs fail fast too: the next explorer is hooked once it has been up a minute. Another such
+     crash within 30 minutes: bench.
    - Anything else: once is explorer's own business. Twice within 10 minutes: bench.
-3. Hooking that keeps failing benches too: 3 failed injections in a row, or a TAP that had to be replaced 3 times in
-   the same explorer (not counting swaps for a new build).
+3. Hooking that keeps failing benches too, for a while: 3 failed injections in a row, a TAP that had to be replaced more
+   than 3 times in one explorer within 10 minutes (not counting swaps for a new build), or something that isn't
+   Explorer serving the TAP's pipe for 10 seconds. An Explorer that's going away, its taskbar gone and its TAP still
+   serving, isn't taken for something else: that's "between Explorers", waited out (after 20 s its TAP is asked to
+   `detach`, to free the pipe's name).
 4. Windows normally restarts a crashed shell. If it hasn't within 12 seconds, the daemon starts explorer.exe, but only
    after a crash, never after it was ended.
 
 **Benched** means: `reset` to the stock taskbar, native banners restored, the TAP told to `detach`, and no more
-hooking for the rest of this run. You get a notification saying why, and the tray menu offers *Try again*,
-which forgets the strikes and starts over.
+hooking until it's over. After a crash, that's until *Try again* in the tray menu (which forgets the strikes and starts
+over) or the next sign-in, and a daemon started again after a crash of its own stays benched. After trouble that wasn't
+a crash, it tries again by itself after 1, 5, 30 and then 60 minutes, and at once for a new explorer. A notification
+says why, and until when (once a run for trouble that's tried again by itself; the tray says it after that).
+
+## When the daemon itself dies
+
+- **The supervisor.** `pmsd.exe` started as usual (the Run key, the installer) supervises: the daemon is `pmsd.exe
+  --worker`, in a job that ends it with the supervisor (and lets what it starts go). Exit 0 ends both; exit 1 (Task
+  Manager, `taskkill`) is left ended; anything else starts it again, `--restarted`, after 2 s, then 30 s, and a third
+  time within 10 minutes gives up, putting back the banners and the stock taskbar, with a notification. Windows' own
+  restart (RegisterApplicationRestart) was tried first and didn't fire here, after a panic or an access violation.
+- **The record.** A panic on any thread is a line in daemon.log, with the thread's name and the stack as
+  `module+0xoffset`; one on the main thread aborts the process, so that it's a crash. A crash that isn't a panic goes
+  through the unhandled-exception filter. Either is written to `logs\crash.txt` (no paths, no data, no dump).
+- **The run marker**, `run.txt`: pid, version, start, last seen alive (every minute), and `running`, `stopped` or
+  `ended` (WM_ENDSESSION: sign-out, shutdown). A start that finds `running` says *PimpMyShell stopped unexpectedly at
+  …*, with what crash.txt or the event log says stopped it; a PC that went down without shutting down says nothing.
+- **Threads** that would otherwise go quietly (pressure, the ISS, the TVs, Twatch, the update check) are started again
+  after a panic, or count it as a failed check.
+- **The TAP** tidies up after a daemon it hasn't heard from: after 30 s the cards slide out (the clock and tray back)
+  and the hot-mic alert is put away; after 120 s, `reset`. `status` then says `dressed=no`, and a daemon that comes back
+  dresses the taskbar again.
+
+## What a helper starts with
+
+The helpers are `pms-fetch.exe` (and its copy that's a relay), `pms-twatch.exe`, Streamlink's `python.exe`,
+`pms-pimpbox.exe` and the `pms-poom.exe` it starts. Each is started by `pms-spawn`, in its sandbox or with that switched
+off, and its environment is made for it there (`pms-spawn/src/environment.rs`), never handed on. The daemon's own is
+yours: every variable Windows, an installer, a shell or you ever set, which can be a key or a token, and can be a
+proxy, which Streamlink's requests would follow, around the one the settings chose or through one they didn't. A
+container keeps a helper from your files, and does nothing about what it's handed as it starts.
+
+| Variable | Whose | What goes wrong without it |
+| --- | --- | --- |
+| `SystemRoot` | Windows' own word (`GetSystemWindowsDirectory`), not the daemon's variable | Winsock won't start (10106) or look a name up (11003): the registry names its providers, half of all COM servers and some of Media Foundation's transforms by `%SystemRoot%` |
+| `SystemDrive` | the same | Windows can't say where ProgramData or Public are (`SHGetKnownFolderPath` fails): the registry names them by `%SystemDrive%` |
+| `PATH` | Windows' two folders, `System32` and the one above it: nothing but an administrator can write there | the lines that start Streamlink add its folder to it, and end there if there's none |
+| `LOCALAPPDATA` | the daemon's | a process can't be made in a container at all (CreateProcess fails with 203): Windows works the container's own folder out from it, and puts that in its place |
+| `TEMP`, `TMP` | the daemon's; in a container Windows makes them the container's own `Temp`, given or not | a helper that isn't in a container is told its temporary files go in the Windows folder |
+
+And what it's given by name, which is one variable for one helper: Streamlink's `APPDATA`, a folder of PimpMyShell's
+(`streamlink-home`) where its settings for the one run are, without which it can't tell where home is. That's six
+variables, seven for Streamlink, where the daemon had 64 on the PC this was made on. It's the list Chromium keeps for
+its own sandboxed processes. `windir` isn't on it: it says what `SystemRoot` does, and nothing missed it. What each
+needs was found by starting each with less until it broke (2026-11-28): with `SystemRoot` and `LOCALAPPDATA` alone
+pms-fetch fetched and the player played, the console ran with nothing, and its game with only `LOCALAPPDATA`; the
+others are there for a helper that's somebody else's program, for what a graphics driver may ask, and for a helper
+whose sandbox is switched off.
+
+`pms-spawn` has no way to hand the parent's environment on, so a new helper gets this one without asking. Its tests
+give it a parent with secrets, proxies, `PYTHON*`, certificate bundles and cmd's hidden `=C:` variables in it, and ask
+a real child what it got. A name or a value that would make the block say something other than what it was given (a
+NUL, an `=` in a name) is refused, and the helper isn't started.
+
+What isn't a helper keeps your environment, as anything you start does: Explorer (a folder, a file, restarted after a
+crash), Notepad, the browser for a link or a channel's page, whatever opens a notification's link, the installer of an
+update, and PimpMyShell's own windows and daemon (the settings, their questions, the daemon under its supervisor).
+`cargo xtask check` counts those, file by file (`LAUNCHES` in xtask), and fails on one more: a new helper goes through
+`pms-spawn`.
+
+A helper's container (`pms/src/sandbox.rs`) is named for its kind and for the folder PimpMyShell runs from, and Windows
+keeps its profile, and the permissions given to it on the folders every copy shares (the games, the saves, Streamlink's
+settings), until it's deleted: a copy that's moved, deleted, or a new portable one each release would leave four behind
+for good. So each container says which program folder it's for, in `pimpmyshell-folder.txt` beside its own folder under
+`%LOCALAPPDATA%\Packages` (where its helper can't write, and which goes when the profile does), written whenever a helper
+starts in it. A minute after the daemon starts, on a thread, and again at `pms sandbox off` (which uninstalling runs), the
+sweep takes away the containers of other copies whose folder holds neither `pmsd.exe` nor `pms.exe` any more: their
+permissions on the shared folders first, then the profile. It leaves alone this copy's own, one with no record (made before
+there were records: a copy that still exists may be using it), one recorded on a drive that isn't there just now, and any
+kind of container this version has no helper for, a test's among them.
 
 ## The updater
 

@@ -307,14 +307,16 @@ pub fn install(path: &Path, version: &str, sha256: &str, settings_open: bool) ->
     }
     std::fs::write(folder().join(TRIED), version).map_err(|e| format!("{}: {e}", folder().display()))?;
     let log = path.with_extension("log");
-    let started = std::process::Command::new(path)
-        .args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"])
-        .args(settings_open.then_some("/SETTINGS=1"))
-        .arg(format!("/LOG={}", log.display()))
-        .env_remove("PMS_UPDATE_SOURCE")
-        .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
-        .spawn()
-        .map(|_| ())
+    let started = pms_spawn::apart(|| {
+        std::process::Command::new(path)
+            .args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"])
+            .args(settings_open.then_some("/SETTINGS=1"))
+            .arg(format!("/LOG={}", log.display()))
+            .env_remove("PMS_UPDATE_SOURCE")
+            .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
+            .spawn()
+    })
+    .map(|_| ())
         .map_err(|e| format!("could not start the installer: {e}"));
     drop(held);
     started

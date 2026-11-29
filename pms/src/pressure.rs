@@ -179,7 +179,8 @@ impl Drop for Vram {
 
 /// Starts keeping an eye on things, for as long as the process lasts.
 pub fn start() {
-    let _ = std::thread::Builder::new().name("pressure".into()).spawn(|| {
+    // Started again should it panic: the TVs and the console go by what it reads.
+    let _ = crate::crash::keep_running("pressure", || false, || {
         let (mut ram, mut vram) = (Gate::default(), Gate::default());
         let mut found: Option<(Instant, HashMap<String, u64>, Option<Vram>)> = None;
         let mut was = 0;

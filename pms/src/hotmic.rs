@@ -6,17 +6,27 @@
 //!
 //! with `LastUsedTimeStart`/`LastUsedTimeStop` FILETIMEs; while the app holds the mic open,
 //! `LastUsedTimeStop` is 0. A registry change notification wakes the daemon on every change.
+//!
+//! And from Windows' audio sessions (`capturing`): since the updates of 2026-11-10 (build 26300.9974) Windows has written nothing
+//! there on the owner's PC, though its own tray indicator still lights up, so the store alone found nobody. The sessions are
+//! asked once a second, and the apps either finds are the ones holding the mic.
 
-use windows::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE};
+use std::cell::RefCell;
+
+use windows::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE, S_OK};
+use windows::Win32::Media::Audio::{AudioSessionStateActive, DEVICE_STATE_ACTIVE, IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator, MMDeviceEnumerator, eCapture};
+use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
 use windows::Win32::System::Registry::*;
-use windows::Win32::System::Threading::CreateEventW;
-use windows_core::{PCWSTR, PWSTR, w};
+use windows::Win32::System::Threading::{CreateEventW, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
+use windows_core::{Interface, PCWSTR, PWSTR, w};
 
 const MIC_KEY: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone");
 
 pub struct MicWatch {
     key: HKEY,
     event: HANDLE,
+    /// The change notification couldn't be armed last time: said once, not at every look.
+    failing: std::cell::Cell<bool>,
 }
 
 impl Drop for MicWatch {
@@ -37,7 +47,7 @@ impl MicWatch {
             unsafe { CloseHandle(event) }.ok();
             return Err(format!("open microphone consent store: {}", err.to_hresult().message()));
         }
-        Ok(MicWatch { key, event })
+        Ok(MicWatch { key, event, failing: Default::default() })
     }
 
     /// Signalled when anything under the consent store changes (after a `poll`).
@@ -45,17 +55,21 @@ impl MicWatch {
         self.event
     }
 
-    /// Consent-store names of the apps holding the mic right now. Re-arms the change
-    /// notification first, so a change during the scan still signals `event`.
-    pub fn poll(&self) -> Vec<String> {
+    /// Consent-store names of the apps holding the mic right now, and whether `event` will say when that changes. Re-arms
+    /// the change notification first, so a change during the scan still signals `event`. It's to be called once to start
+    /// with and then only after `event` is signalled: each call walks every app that ever used the mic.
+    pub fn poll(&self) -> (Vec<String>, bool) {
         let filter = REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET;
         let err = unsafe { RegNotifyChangeKeyValue(self.key, true, filter, Some(self.event), true) };
-        if err != ERROR_SUCCESS {
-            crate::log(format!("mic watch: RegNotifyChangeKeyValue: {}", err.to_hresult().message()));
+        let armed = err == ERROR_SUCCESS;
+        if !armed && !self.failing.replace(true) {
+            crate::log(format!("mic watch: RegNotifyChangeKeyValue: {}; looking once a second instead", err.to_hresult().message()));
+        } else if armed && self.failing.replace(false) {
+            crate::log("mic watch: told of changes again");
         }
         let mut out = Vec::new();
         scan(self.key, &mut out, 0);
-        out
+        (out, armed)
     }
 }
 
@@ -90,6 +104,71 @@ fn scan(key: HKEY, out: &mut Vec<String>, depth: u32) {
             let _ = RegCloseKey(sub);
         }
     }
+}
+
+thread_local! {
+    /// Windows' list of audio devices, made the first time it's wanted on this thread (COM's already up on the daemon's).
+    static DEVICES: RefCell<Option<IMMDeviceEnumerator>> = const { RefCell::new(None) };
+}
+
+/// The apps capturing from any microphone now, as Windows' audio sessions say (an active session on a capture device), by the
+/// names the consent store gives them: a package's family name, or the exe's path with `#` for `\`. Not this process.
+pub fn capturing() -> Vec<String> {
+    let mut out = Vec::new();
+    let looked = (|| -> windows_core::Result<()> {
+        let devices = DEVICES.with_borrow_mut(|d| -> windows_core::Result<IMMDeviceEnumerator> {
+            if let Some(d) = d {
+                return Ok(d.clone());
+            }
+            let made: IMMDeviceEnumerator = unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }?;
+            *d = Some(made.clone());
+            Ok(made)
+        })?;
+        let mics = unsafe { devices.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE) }?;
+        let me = std::process::id();
+        for i in 0..unsafe { mics.GetCount() }? {
+            let Ok(manager) = (unsafe { mics.Item(i).and_then(|mic| mic.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None)) }) else { continue };
+            let Ok(sessions) = (unsafe { manager.GetSessionEnumerator() }) else { continue };
+            for j in 0..unsafe { sessions.GetCount() }.unwrap_or(0) {
+                let Ok(session) = (unsafe { sessions.GetSession(j) }).and_then(|s| s.cast::<IAudioSessionControl2>()) else { continue };
+                if unsafe { session.GetState() }.ok() != Some(AudioSessionStateActive) || unsafe { session.IsSystemSoundsSession() } == S_OK {
+                    continue;
+                }
+                // A session of several processes has no one pid to give.
+                let Ok(pid) = (unsafe { session.GetProcessId() }) else { continue };
+                if let Some(name) = Some(pid).filter(|p| *p != 0 && *p != me).and_then(consent_name)
+                    && !out.contains(&name)
+                {
+                    out.push(name);
+                }
+            }
+        }
+        Ok(())
+    })();
+    if looked.is_err() {
+        // The device list may be what's gone wrong (the audio service restarted): a new one next time.
+        DEVICES.with_borrow_mut(|d| *d = None);
+    }
+    out
+}
+
+/// What the consent store calls process `pid`: its package's family name, if it's packaged, or its exe's path with `#` for `\`.
+fn consent_name(pid: u32) -> Option<String> {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetPackageFamilyName(process: HANDLE, length: *mut u32, name: *mut u16) -> u32;
+    }
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
+    let mut buf = [0u16; 1024];
+    let mut len = buf.len() as u32;
+    let family = (unsafe { GetPackageFamilyName(process, &mut len, buf.as_mut_ptr()) } == 0 && len > 1).then(|| String::from_utf16_lossy(&buf[..len as usize - 1]));
+    let name = family.or_else(|| {
+        let mut len = buf.len() as u32;
+        unsafe { QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len) }.ok()?;
+        Some(String::from_utf16_lossy(&buf[..len as usize]).replace('\\', "#"))
+    });
+    unsafe { CloseHandle(process) }.ok();
+    name
 }
 
 /// `C:#Program Files#obs-studio#bin#64bit#obs64.exe` -> `obs64.exe`,

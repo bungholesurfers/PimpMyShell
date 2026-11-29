@@ -11,9 +11,9 @@ fn every_notice() -> Vec<Notice> {
     let names = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     let file = Path::new(r"C:\nowhere\pms.toml");
     vec![
-        notices::favorite_live(&names(&["crab"])),
-        notices::favorite_live(&names(&["crab", "lobster"])),
-        notices::favorite_live(&names(&["crab", "lobster", "shrimp"])),
+        notices::favorite_live(&names(&["crab"]), None),
+        notices::favorite_live(&names(&["crab", "lobster"]), None),
+        notices::favorite_live(&names(&["crab", "lobster", "shrimp"]), None),
         notices::console_spared(),
         notices::explorer_heavy(44, 360),
         notices::watchlist(Path::new(r"C:\nowhere\watchlist.txt"), &(1..=8).map(|n| (n, "not a channel!".to_string())).collect::<Vec<_>>()),

@@ -26,6 +26,7 @@ pub fn setting(id: &str) -> (&str, &str) {
         "bar_height" => (s::BAR_HEIGHT.t(), s::BAR_HEIGHT_HELP.t()),
         "interval_ms" => (s::INTERVAL_MS.t(), s::INTERVAL_MS_HELP.t()),
         "software_gpus" => (s::SOFTWARE_GPUS.t(), s::SOFTWARE_GPUS_HELP.t()),
+        "meter_top_users" => (s::METER_TOP_USERS.t(), s::METER_TOP_USERS_HELP.t()),
         "rest_when_covered" => (s::REST_WHEN_COVERED.t(), s::REST_WHEN_COVERED_HELP.t()),
         "rest_for_games" => (s::REST_FOR_GAMES.t(), s::REST_FOR_GAMES_HELP.t()),
         "max_fps" => (s::MAX_FPS.t(), s::MAX_FPS_HELP.t()),
@@ -38,8 +39,6 @@ pub fn setting(id: &str) -> (&str, &str) {
         "notify_explorer" => (s::NOTIFY_EXPLORER.t(), s::NOTIFY_EXPLORER_HELP.t()),
 
         // TV and Twatch TV
-        "shuffle_seconds" => (s::SHUFFLE_SECONDS.t(), s::SHUFFLE_SECONDS_HELP.t()),
-        "shuffle_jitter" => (s::SHUFFLE_JITTER.t(), s::SHUFFLE_JITTER_HELP.t()),
         "console_video" => (s::CONSOLE_VIDEO.t(), s::CONSOLE_VIDEO_HELP.t()),
         "console_autostart" => (s::CONSOLE_AUTOSTART.t(), s::CONSOLE_AUTOSTART_HELP.t()),
         "console_demos" => (s::CONSOLE_DEMOS.t(), s::CONSOLE_DEMOS_HELP.t()),
@@ -55,12 +54,15 @@ pub fn setting(id: &str) -> (&str, &str) {
         "tv_intro_to" => (s::TV_INTRO_TO.t(), s::TV_INTRO_TO_HELP.t()),
         "iss.online" => (s::ISS_ONLINE.t(), s::ISS_ONLINE_HELP.t()),
         "iss.notify_flush" => (s::ISS_NOTIFY_FLUSH.t(), s::ISS_NOTIFY_FLUSH_HELP.t()),
+        "iss.always_live" => (s::ISS_ALWAYS_LIVE.t(), s::ISS_ALWAYS_LIVE_HELP.t()),
+        "iss.notify_went" => (s::ISS_NOTIFY_WENT.t(), s::ISS_NOTIFY_WENT_HELP.t()),
         "iss.bumps" => (s::ISS_BUMPS.t(), s::ISS_BUMPS_HELP.t()),
         "twatch.media_controls" => (s::TWATCH_MEDIA_CONTROLS.t(), s::TWATCH_MEDIA_CONTROLS_HELP.t()),
         "twatch.pictures" => (s::TWATCH_PICTURES.t(), s::TWATCH_PICTURES_HELP.t()),
         "twatch.volume" => (s::TWATCH_VOLUME.t(), s::TWATCH_VOLUME_HELP.t()),
         "twatch.metered_pictures" => (s::TWATCH_METERED_PICTURES.t(), s::TWATCH_METERED_PICTURES_HELP.t()),
         "twatch.notify_live" => (s::TWATCH_NOTIFY_LIVE.t(), s::TWATCH_NOTIFY_LIVE_HELP.t()),
+        "twatch.faces" => (s::TWATCH_FACES.t(), s::TWATCH_FACES_HELP.t()),
         "twatch.top_quality" => (s::TWATCH_TOP_QUALITY.t(), s::TWATCH_TOP_QUALITY_HELP.t()),
         "twatch.frame_rate" => (s::TWATCH_FRAME_RATE.t(), s::TWATCH_FRAME_RATE_HELP.t()),
         "twatch.more_sets" => (s::TWATCH_MORE_SETS.t(), s::TWATCH_MORE_SETS_HELP.t()),
@@ -162,8 +164,11 @@ pub fn setting(id: &str) -> (&str, &str) {
         // Notifications
         "toasts.duration_ms" => (s::TOASTS_DURATION_MS.t(), s::TOASTS_DURATION_MS_HELP.t()),
         "toasts.confirm_clicks" => (s::TOASTS_CONFIRM_CLICKS.t(), s::TOASTS_CONFIRM_CLICKS_HELP.t()),
+        "toasts.source" => (s::TOASTS_SOURCE.t(), s::TOASTS_SOURCE_HELP.t()),
+        "toasts.ptv_style" => (s::TOASTS_PTV_STYLE.t(), s::TOASTS_PTV_STYLE_HELP.t()),
         "toasts.position" => (s::TOASTS_POSITION.t(), s::TOASTS_POSITION_HELP.t()),
         "toasts.style" => (s::TOASTS_STYLE.t(), s::TOASTS_STYLE_HELP.t()),
+        "toasts.pimped_rings" => (s::TOASTS_PIMPED_RINGS.t(), s::TOASTS_PIMPED_RINGS_HELP.t()),
         "toasts.ignore" => (s::TOASTS_IGNORE.t(), s::TOASTS_IGNORE_HELP.t()),
 
         _ => (id, ""),
@@ -212,6 +217,181 @@ pub fn log_contents() -> String {
     LOG_CONTENTS.iter().map(|(file, lines)| format!("{}\n{}", file.t(), lines.iter().map(|l| format!("  •  {}", l.t())).collect::<Vec<_>>().join("\n"))).collect::<Vec<_>>().join("\n\n")
 }
 
+/// The count of what each process asks of Windows (pms::activity), on the General page. Its switch, and what the switch does.
+pub const ACTIVITY: (Id, Id) = (s::ACTIVITY_SWITCH, s::ACTIVITY_SWITCH_HELP);
+/// The switch under it, while it's on, that holds the settings' moving background still meanwhile (dollars.rs): the settings
+/// are one of the processes counted.
+pub const ACTIVITY_STILL: (Id, Id) = (s::ACTIVITY_STILL, s::ACTIVITY_STILL_HELP);
+/// Its table's columns after the name, in order: each one's heading, and the line that says what it counts and why that
+/// costs, for whoever points at it or asks for more.
+pub const ACTIVITY_COLUMNS: [(Id, Id); 6] = [
+    (s::GENERAL_CPU, s::ACTIVITY_CPU_HELP),
+    (s::ACTIVITY_WAKEUPS, s::ACTIVITY_WAKEUPS_HELP),
+    (s::ACTIVITY_KERNEL, s::ACTIVITY_KERNEL_HELP),
+    (s::ACTIVITY_IO, s::ACTIVITY_IO_HELP),
+    (s::ACTIVITY_GPU_JOBS, s::ACTIVITY_GPU_JOBS_HELP),
+    (s::ACTIVITY_GPU_FRAMES, s::ACTIVITY_GPU_FRAMES_HELP),
+];
+/// Which of those is the GPU jobs, whose figure says what kinds they were to whoever points at it (`activity_kinds`).
+pub const ACTIVITY_GPU_JOBS: usize = 4;
+/// The row under Explorer's for the thread of it that draws the taskbar: its name, and what it is.
+pub const ACTIVITY_THREAD: (Id, Id) = (s::ACTIVITY_TASKBAR_THREAD, s::ACTIVITY_TASKBAR_THREAD_HELP);
+/// Over the table, what its figures are; under it, what a dash is, the whole PC's heading and what to make of its lines, and
+/// the rest for whoever asks.
+pub const ACTIVITY_CAPTION: Id = s::ACTIVITY_CAPTION;
+pub const ACTIVITY_DASH: Id = s::ACTIVITY_DASH;
+pub const ACTIVITY_WHOLE_PC: (Id, Id) = (s::ACTIVITY_WHOLE_PC, s::ACTIVITY_WHOLE_PC_HELP);
+pub const ACTIVITY_ABOUT: Id = s::ACTIVITY_ABOUT;
+
+/// What stands for a figure Windows wouldn't give: a dash, and never a nought.
+pub const NO_SAYING: &str = "\u{2013}";
+
+/// A figure of the activity table as it's shown, with `unit` after it: to one decimal place, which over its ten seconds is
+/// every one that was counted. A dash for what Windows wouldn't say, and nothing at all for what isn't known yet.
+fn figure(rate: pms::activity::Rate, decimals: usize, unit: &str) -> String {
+    match rate {
+        pms::activity::Rate::Soon => String::new(),
+        pms::activity::Rate::Unknown => NO_SAYING.to_string(),
+        pms::activity::Rate::Is(n) => format!("{n:.decimals$}{unit}"),
+    }
+}
+
+/// The same within a sentence, where there's no leaving a place empty: what isn't known yet is a dash too.
+fn told(rate: pms::activity::Rate, decimals: usize) -> String {
+    Some(figure(rate, decimals, "")).filter(|said| !said.is_empty()).unwrap_or_else(|| NO_SAYING.to_string())
+}
+
+/// A process's figures, for `ACTIVITY_COLUMNS`: its share of the processors as the processes' table has it (`cpu`), then what
+/// it's been asking of Windows.
+pub fn activity_row(cpu: Option<f32>, rates: &pms::activity::Rates) -> [String; 6] {
+    let cpu = cpu.map_or_else(String::new, |cpu| format!("{cpu:.2}%"));
+    [cpu, figure(rates.woken, 1, ""), figure(rates.kernel, 2, "%"), figure(rates.asked, 1, ""), figure(rates.jobs, 1, ""), figure(rates.frames, 1, "")]
+}
+
+/// The taskbar thread's: its share of the processors and how often it's woken, which is all there is to know of a thread
+/// from outside. The other places are left empty: they aren't figures that are missing.
+pub fn activity_thread_row(rates: &pms::activity::ThreadRates) -> [String; 6] {
+    [figure(rates.cpu, 2, "%"), figure(rates.woken, 1, ""), String::new(), String::new(), String::new(), String::new()]
+}
+
+/// What kinds a process's GPU jobs were, for whoever points at their figure. None where there are none to speak of.
+pub fn activity_kinds(rates: &pms::activity::Rates) -> Option<String> {
+    let kinds = || s::ACTIVITY_GPU_SPLIT.with(&[("drawing", &told(rates.drawing, 1)), ("waits", &told(rates.waits, 1)), ("frames", &told(rates.frames, 1))]);
+    matches!(rates.jobs, pms::activity::Rate::Is(jobs) if jobs > 0.0).then(kinds)
+}
+
+/// One of the whole PC's figures, as a tile shows it: the figure, what goes small after it, a few words under it, and the rest
+/// of what it is for whoever points at it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stat {
+    pub figure: String,
+    pub unit: String,
+    pub label: &'static str,
+    pub help: String,
+}
+
+/// A count as a person reads one: to the nearest whole one, with a comma between each three digits ("28,096").
+pub fn whole(n: f32) -> String {
+    let digits = format!("{:.0}", n.max(0.0));
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// A share as a person reads one: a decimal place under ten, where it tells, and none from there on ("5.9%", "17%").
+pub fn percent(n: f32) -> String {
+    if n < 9.95 { format!("{n:.1}%") } else { format!("{n:.0}%") }
+}
+
+/// A whole-PC figure as a tile has it: nothing yet while it's still being counted, as in the table, and a dash for what
+/// Windows wouldn't say.
+fn stat_figure(rate: pms::activity::Rate, said: impl Fn(f32) -> String) -> String {
+    match rate {
+        pms::activity::Rate::Soon => String::new(),
+        pms::activity::Rate::Unknown => NO_SAYING.to_string(),
+        pms::activity::Rate::Is(n) => said(n),
+    }
+}
+
+/// The whole PC's figures, a tile each: the frames the compositor put on the display, of how many the display shows where
+/// Windows says; the interrupts; the deferred calls; and the share of the processors' time they took.
+pub fn activity_pc(pc: &pms::activity::PcRates) -> [Stat; 4] {
+    let refresh = pc.refresh.map(|hz| format!("{hz:.0}"));
+    let frames_help = match &refresh {
+        Some(refresh) => s::ACTIVITY_PC_FRAMES_OF_HELP.with(&[("refresh", refresh)]),
+        None => s::ACTIVITY_PC_FRAMES_HELP.t().to_string(),
+    };
+    let stat = |figure: String, unit: String, (label, help): (Id, String)| Stat { figure, unit, label: label.t(), help };
+    [
+        stat(stat_figure(pc.frames, whole), refresh.map(|refresh| s::ACTIVITY_PC_FRAMES_OF.with(&[("refresh", &refresh)])).unwrap_or_default(), (s::ACTIVITY_PC_FRAMES, frames_help)),
+        stat(stat_figure(pc.interrupts, whole), String::new(), (s::ACTIVITY_PC_INTERRUPTS, s::ACTIVITY_PC_INTERRUPTS_HELP.t().into())),
+        stat(stat_figure(pc.deferred, whole), String::new(), (s::ACTIVITY_PC_DEFERRED, s::ACTIVITY_PC_DEFERRED_HELP.t().into())),
+        stat(stat_figure(pc.in_them, percent), String::new(), (s::ACTIVITY_PC_TIME, s::ACTIVITY_PC_TIME_HELP.t().into())),
+    ]
+}
+
+/// What Explorer's row is called, and what it says to whoever points at its name, as PimpMyShell's part in it (its TAP) is just
+/// then. `serving`: a daemon's running, and a TAP serves its pipe, which is the daemon's, as only one TAP at a time can. `taps`:
+/// the TAPs Explorer has loaded, where they could be counted. Explorer keeps every one it has loaded till it exits, so there
+/// can be several, all but one of them idle; and none in use with a TAP or two loaded, while no daemon's running, say.
+pub fn explorer(serving: bool, taps: Option<pms::system::Taps>) -> (String, String) {
+    use pms::lang::procs as p;
+    let loaded = taps.map(|t| t.loaded);
+    // A TAP serving where none's loaded is something else with its pipe's name: then none is ours.
+    let in_use = serving && loaded != Some(0);
+    let name = match (in_use, loaded) {
+        (true, Some(n)) if n > 1 => p::EXPLORER_COPIES.with(&[("n", &n)]),
+        (true, _) => p::EXPLORER.t().to_string(),
+        (false, Some(1)) => p::EXPLORER_IDLE_ONE.t().to_string(),
+        (false, Some(n)) if n > 1 => p::EXPLORER_IDLE.with(&[("n", &n)]),
+        _ => "explorer.exe".to_string(),
+    };
+    let idle = (!in_use).then(|| p::EXPLORER_NO_TAP.t().to_string());
+    let copies = taps.filter(|t| t.loaded > 1).map(|t| p::EXPLORER_COPIES_HELP.with(&[("n", &t.loaded), ("megabytes", &format!("{:.1}", t.bytes as f64 / 1_048_576.0))]));
+    (name, [idle, copies].into_iter().flatten().collect::<Vec<_>>().join("\n\n"))
+}
+
+/// A process's share of the processors on a PC with both kinds of core (pms::cores), where it's two columns, the
+/// performance cores' first: each one's heading, and the line that says what it is to whoever points at it.
+pub const CORES: [(Id, Id); 2] = [(s::GENERAL_P_CORES, s::GENERAL_P_CORES_HELP), (s::GENERAL_E_CORES, s::GENERAL_E_CORES_HELP)];
+
+/// A process's share of the processors, as a table has it: one figure, or the two it had on each kind of core.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Cpu {
+    One(String),
+    Two(String, String),
+}
+
+/// A process's share of the processors as a table has it. It's two figures only where both are known (`split`, which there
+/// is only on a PC with both kinds of core): otherwise the one there always was, across both columns where there are two,
+/// and nothing at all for a process that's only just been seen.
+pub fn cpu(cpu: Option<f32>, split: Option<pms::cores::Split>) -> Cpu {
+    let share = |share: f32| format!("{share:.2}%");
+    match (cpu, split) {
+        (Some(_), Some(split)) => Cpu::Two(share(split.performance), share(split.efficient)),
+        (cpu, _) => Cpu::One(cpu.map_or_else(String::new, share)),
+    }
+}
+
+/// What's said under the processes of the two columns, on a PC where there are two: what they are; before that, when it's
+/// only being tried (`PMS_HYBRID`), that it is, and what's shown instead. And where there are both kinds of core and
+/// still one column, why. Nothing on any other PC.
+pub fn cores_note(how: pms::cores::How) -> Vec<String> {
+    use pms::cores::How;
+    let counted = |text: Id, kinds: pms::cores::Kinds| text.with(&[("performance", &kinds.performance), ("efficient", &kinds.efficient)]);
+    match how {
+        How::Whole => Vec::new(),
+        How::Untold(kinds) => vec![counted(s::GENERAL_CORES_UNTOLD, kinds)],
+        How::Mixed(kinds) => vec![counted(s::GENERAL_CORES, kinds)],
+        How::TryOut(kinds) => vec![s::GENERAL_CORES_TRY_OUT.t().to_string(), counted(s::GENERAL_CORES, kinds)],
+    }
+}
+
 /// The small print for what floats behind the settings window (dollars.rs).
 pub const LEGAL: &str = include_str!("legal.txt");
 
@@ -235,6 +415,18 @@ pub fn demos_so_far(known: &[pms::demos::Demo], fired_at_least: u32) -> String {
     }
 }
 
+/// What the console's kept compiled, in a line: how many shaders, what they take up (in whole KB, and never none for some),
+/// and when the newest was made, as Windows says a time where you are; or that there's nothing yet.
+pub fn shaders_kept(kept: &pms::wads::Kept) -> String {
+    let Some(when) = kept.newest_said().filter(|_| kept.shaders > 0) else { return s::CLEAR_SHADERS_NONE.t().to_string() };
+    let kb = kept.bytes.div_ceil(1024);
+    if kept.shaders == 1 {
+        s::CLEAR_SHADERS_KEPT_ONE.with(&[("kb", &kb), ("when", &when)])
+    } else {
+        s::CLEAR_SHADERS_KEPT.with(&[("shaders", &kept.shaders), ("kb", &kb), ("when", &when)])
+    }
+}
+
 /// A demo, as its map, category and time: E1M2 · UV Speed · 0:21.94.
 pub fn demo_title(d: &pms::demos::Demo) -> String {
     format!("{} · {} · {}", d.level, d.category, d.time)
@@ -247,14 +439,45 @@ pub fn demo_about(d: &pms::demos::Demo) -> String {
 
 /// Every program that does each use of the network, by its file name, and what it does of it: for the Network page, so that
 /// what goes online is never only "PimpMyShell". A new use, or a new program doing one, goes here as well as in net::USES.
-pub fn programs(what: pms::net::Use) -> &'static [(&'static str, Id)] {
+pub fn programs(what: pms::net::Use) -> &'static [(&'static str, Id, Agent)] {
     use pms::net::Use;
     match what {
-        Use::Live => &[("pms-fetch.exe", s::NET_LIVE_FETCH)],
-        Use::Streams | Use::Video => &[("python.exe", s::NET_STREAMS_STREAMLINK), ("pms-fetch.exe", s::NET_STREAMS_FETCH), ("pms-twatch.exe", s::NET_STREAMS_TWATCH), ("pms-fetch.exe", s::NET_RELAY)],
-        Use::Updates => &[("pms-fetch.exe", s::NET_UPDATES_FETCH)],
-        Use::Downloads => &[("pms-fetch.exe", s::NET_DOWNLOADS_FETCH)],
-        Use::Iss => &[("pms-fetch.exe", s::NET_ISS_FETCH)],
+        Use::Live => &[("pms-fetch.exe", s::NET_LIVE_FETCH, Agent::Ours)],
+        Use::Streams | Use::Video => &[
+            ("python.exe", s::NET_STREAMS_STREAMLINK, Agent::Streamlink),
+            ("pms-fetch.exe", s::NET_STREAMS_FETCH, Agent::Ours),
+            ("pms-twatch.exe", s::NET_STREAMS_TWATCH, Agent::Player),
+            ("pms-fetch.exe", s::NET_RELAY, Agent::None),
+        ],
+        Use::Updates => &[("pms-fetch.exe", s::NET_UPDATES_FETCH, Agent::Ours)],
+        Use::Downloads => &[("pms-fetch.exe", s::NET_DOWNLOADS_FETCH, Agent::Ours)],
+        Use::Iss => &[("pms-fetch.exe", s::NET_ISS_FETCH, Agent::Ours)],
+    }
+}
+
+/// What a program says it is to the servers it asks, its User-Agent: whose it is to say.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Agent {
+    /// PimpMyShell's own requests (pms-fetch): its name and version.
+    Ours,
+    /// Streamlink's own: a browser's, which it says without being told to.
+    Streamlink,
+    /// The Twatch TV player: its own fetching, and Windows' player where that plays instead.
+    Player,
+    /// It asks nothing over HTTP itself.
+    None,
+}
+
+/// The line under what a program does, on the Network page: the User-Agent it sends, word for word where that's ours to know.
+pub fn agent(agent: Agent) -> String {
+    match agent {
+        Agent::Ours => s::NET_AGENT.with(&[("agent", &pms::fetch::agent())]),
+        Agent::Streamlink => match pms::streamlink::agent() {
+            Some(agent) => s::NET_AGENT_STREAMLINK.with(&[("agent", &agent)]),
+            None => s::NET_AGENT_STREAMLINK_UNREAD.t().to_string(),
+        },
+        Agent::Player => s::NET_AGENT_PLAYER.with(&[("agent", &pms::net::PLAYER_AGENT)]),
+        Agent::None => s::NET_AGENT_NONE.t().to_string(),
     }
 }
 
@@ -264,11 +487,14 @@ pub const HEIGHTS: &[(&str, Id)] = &[("compact", s::HEIGHTS_COMPACT), ("tall", s
 pub const CHANNELS: &[(&str, Id)] = &[("stable", s::CHANNELS_STABLE), ("latest", s::CHANNELS_LATEST)];
 pub const CLEAR_SHADERS: (Id, Id) = (s::CLEAR_SHADERS, s::CLEAR_SHADERS_ABOUT);
 pub const CLEAR_SHADERS_ASK: Id = s::CLEAR_SHADERS_ASK;
-pub const DEMOS_WHEN: &[(&str, Id)] = &[("always", s::DEMOS_WHEN_ALWAYS), ("console", s::DEMOS_WHEN_CONSOLE)];
+pub const DEMOS_WHEN: &[(&str, Id)] = &[("console", s::DEMOS_WHEN_CONSOLE), ("always", s::DEMOS_WHEN_ALWAYS)];
 pub const CONSOLE_VIDEO: &[(&str, Id)] = &[("480p", s::CONSOLE_VIDEO_480P), ("720p", s::CONSOLE_VIDEO_720P), ("1080i", s::CONSOLE_VIDEO_1080I)];
 pub const TOAST_STYLES: &[(&str, Id)] = &[("standard", s::TOAST_STYLES_STANDARD), ("pimped", s::TOAST_STYLES_PIMPED)];
 pub const TOAST_POSITIONS: &[(&str, Id)] = &[("clock", s::TOAST_POSITIONS_CLOCK), ("tray", s::TOAST_POSITIONS_TRAY), ("tv", s::TOAST_POSITIONS_TV), ("mic", s::TOAST_POSITIONS_MIC)];
 pub const CONFIRMS: &[(&str, Id)] = &[("card", s::CONFIRMS_CARD), ("window", s::CONFIRMS_WINDOW), ("off", s::CONFIRMS_OFF)];
+pub const SOURCES: &[(&str, Id)] = &[("windows", s::SOURCES_WINDOWS), ("database", s::SOURCES_DATABASE)];
+pub const RINGS: &[(&str, Id)] = &[("some", s::RINGS_SOME), ("many", s::RINGS_MANY), ("off", s::RINGS_OFF)];
+pub const PTV_STYLES: &[(&str, Id)] = &[("space", s::PTV_STYLES_SPACE), ("same", s::PTV_STYLES_SAME), ("pimped", s::PTV_STYLES_PIMPED)];
 pub const MIC_POSITIONS: &[(&str, Id)] = &[("tray", s::MIC_POSITIONS_TRAY), ("start", s::MIC_POSITIONS_START)];
 pub const STYLES: &[(&str, Id)] = &[
     ("history", s::STYLES_HISTORY),
@@ -328,7 +554,7 @@ pub const TWATCH_AS_TEXT: Id = s::TWATCH_AS_TEXT;
 pub const TWATCH_HIGHER: [(&str, Id); 2] = [("switch", s::TWATCH_HIGHER_SWITCH), ("stay", s::TWATCH_HIGHER_STAY)];
 pub const TWATCH_CHECKS: [(&str, Id); 6] = [("60", s::TWATCH_CHECKS_60), ("120", s::TWATCH_CHECKS_120), ("300", s::TWATCH_CHECKS_300), ("600", s::TWATCH_CHECKS_600), ("900", s::TWATCH_CHECKS_900), ("1800", s::TWATCH_CHECKS_1800)];
 pub const TWATCH_CHECK_EXTRAS: [(&str, Id); 5] = [("0", s::TWATCH_CHECK_EXTRAS_0), ("60", s::TWATCH_CHECK_EXTRAS_60), ("120", s::TWATCH_CHECK_EXTRAS_120), ("300", s::TWATCH_CHECK_EXTRAS_300), ("600", s::TWATCH_CHECK_EXTRAS_600)];
-pub const TWATCH_QUALITIES: [(&str, Id); 5] = [("1080p60", s::TWATCH_QUALITIES_1080P60), ("720p60", s::TWATCH_QUALITIES_720P60), ("720p", s::TWATCH_QUALITIES_720P), ("480p", s::TWATCH_QUALITIES_480P), ("360p", s::TWATCH_QUALITIES_360P)];
+pub const TWATCH_QUALITIES: [(&str, Id); 6] = [("1080p60", s::TWATCH_QUALITIES_1080P60), ("720p60", s::TWATCH_QUALITIES_720P60), ("720p", s::TWATCH_QUALITIES_720P), ("480p", s::TWATCH_QUALITIES_480P), ("360p", s::TWATCH_QUALITIES_360P), ("160p", s::TWATCH_QUALITIES_160P)];
 pub const TWATCH_FRAME_RATES: [(&str, Id); 3] = [("0", s::TWATCH_FRAME_RATES_0), ("30", s::TWATCH_FRAME_RATES_30), ("15", s::TWATCH_FRAME_RATES_15)];
 /// When the PIMPBOX is in efficiency mode.
 pub const EFFICIENCY_PIMPBOX: [(&str, Id); 3] = [("closed", s::EFFICIENCY_PIMPBOX_CLOSED), ("always", s::EFFICIENCY_PIMPBOX_ALWAYS), ("never", s::EFFICIENCY_PIMPBOX_NEVER)];
@@ -360,6 +586,15 @@ pub const PROXY_STRICT: Id = s::PROXY_STRICT;
 pub const NETWORK_ELSE: Id = s::NETWORK_ELSE;
 pub const HOTMIC: (Id, Id) = (s::HOTMIC, s::HOTMIC_ABOUT);
 pub const TOASTS: (Id, Id) = (s::TOASTS, s::TOASTS_ABOUT);
+/// The buttons that show a sample of each kind of card in the taskbar: their row's title and description, and what each says
+/// (the plain and the gold one as the card styles are called).
+pub const TOASTS_TEST: (Id, Id) = (s::TOASTS_TEST, s::TOASTS_TEST_HELP);
+pub const SAMPLE_CARDS: &[(pms::notices::Sample, Id)] = &[
+    (pms::notices::Sample::Standard, s::TOAST_STYLES_STANDARD),
+    (pms::notices::Sample::Pimped, s::TOAST_STYLES_PIMPED),
+    (pms::notices::Sample::Went, s::TOASTS_TEST_WENT),
+    (pms::notices::Sample::Flushed, s::TOASTS_TEST_FLUSHED),
+];
 
 #[cfg(test)]
 mod tests {
@@ -387,6 +622,127 @@ mod tests {
             for g in &garbled {
                 assert!(!text.contains(g.as_str()), "{name} has garbled text: {g}");
             }
+        }
+    }
+
+    #[test]
+    fn every_kind_of_card_has_a_button_to_try_it() {
+        let buttons: Vec<_> = SAMPLE_CARDS.iter().map(|(kind, _)| *kind).collect();
+        assert_eq!(buttons, pms::notices::Sample::ALL);
+        let mut labels: Vec<&str> = SAMPLE_CARDS.iter().map(|(_, label)| label.t()).collect();
+        labels.sort();
+        labels.dedup();
+        assert_eq!(labels.len(), SAMPLE_CARDS.len(), "no two say the same");
+        let (title, desc) = TOASTS_TEST;
+        assert!(!title.t().ends_with('.') && !desc.t().ends_with('.'));
+    }
+
+    #[test]
+    fn what_the_console_keeps_compiled_is_said_in_a_line() {
+        use pms::wads::Kept;
+        // Nothing, with no folder or an empty one; then how many, how big (a part of a KB is a KB) and since when.
+        let none = shaders_kept(&Kept::default());
+        assert_eq!(none, shaders_kept(&Kept { folder: true, ..Kept::default() }));
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        let one = shaders_kept(&Kept { folder: true, shaders: 1, bytes: 2049, newest: Some(now) });
+        let three = shaders_kept(&Kept { folder: true, shaders: 3, bytes: 300_000, newest: Some(now) });
+        assert!(one != none && one.contains('1') && one.contains("3 KB"), "{one}");
+        assert!(three.contains('3') && three.contains("293 KB") && three != one, "{three}");
+        for said in [&none, &one, &three] {
+            assert!(!said.contains('{') && !said.ends_with('.'), "{said}");
+        }
+    }
+
+    #[test]
+    fn a_figure_windows_would_not_give_is_a_dash() {
+        use pms::activity::{PcRates, Rate, Rates, ThreadRates};
+        let rates = Rates { woken: Rate::Is(1423.74), kernel: Rate::Soon, asked: Rate::Is(0.0), jobs: Rate::Unknown, drawing: Rate::Unknown, waits: Rate::Unknown, frames: Rate::Unknown };
+        // Known, not yet known (nothing), nought (which is a figure), and what Windows wouldn't say: never a nought for that.
+        assert_eq!(activity_row(Some(1.5), &rates), ["1.50%", "1423.7", "", "0.0", NO_SAYING, NO_SAYING]);
+        assert_eq!(activity_row(None, &Rates::SOON), ["", "", "", "", "", ""]);
+        assert_eq!(activity_kinds(&rates), None);
+        let busy = Rates { jobs: Rate::Is(1400.0), drawing: Rate::Is(670.5), waits: Rate::Is(700.0), frames: Rate::Is(30.04), kernel: Rate::Is(0.256), ..rates };
+        assert_eq!(activity_row(Some(1.5), &busy)[2..], ["0.26%", "0.0", "1400.0", "30.0"]);
+        let kinds = activity_kinds(&busy).expect("kinds");
+        assert!(kinds.contains("670.5") && kinds.contains("700.0") && kinds.contains("30.0") && !kinds.contains('{'), "{kinds}");
+        assert_eq!(activity_kinds(&Rates { jobs: Rate::Is(0.0), ..busy }), None, "nothing to split");
+        assert_eq!(activity_thread_row(&ThreadRates { woken: Rate::Is(80.0), cpu: Rate::Unknown }), [NO_SAYING, "80.0", "", "", "", ""]);
+        // The whole PC's tiles: counts as wholes with their thousands marked, a share to a place under ten; a dash for what
+        // Windows wouldn't say, nothing for what's still being counted; and the display's rate only where Windows says it.
+        let [frames, interrupts, deferred, time] = activity_pc(&PcRates { frames: Rate::Is(140.04), refresh: Some(239.76), interrupts: Rate::Is(28_096.4), deferred: Rate::Unknown, in_them: Rate::Soon });
+        assert_eq!((frames.figure.as_str(), interrupts.figure.as_str(), deferred.figure.as_str(), time.figure.as_str()), ("140", "28,096", NO_SAYING, ""));
+        assert!(frames.unit.contains("240") && frames.help.contains("240"), "{frames:?}");
+        let [frames, .., time] = activity_pc(&PcRates { frames: Rate::Unknown, refresh: None, interrupts: Rate::Soon, deferred: Rate::Soon, in_them: Rate::Is(5.94) });
+        assert!(frames.figure == NO_SAYING && frames.unit.is_empty() && !frames.help.contains("240"), "{frames:?}");
+        assert_eq!(time.figure, "5.9%");
+        for stat in [frames, time] {
+            assert!(!stat.label.is_empty() && !stat.label.ends_with('.') && stat.help.ends_with('.') && !stat.help.contains('{'), "{stat:?}");
+        }
+        // Every column has a heading and a line of its own, which says what it is in a sentence or more.
+        for (heading, help) in ACTIVITY_COLUMNS {
+            assert!(!heading.t().is_empty() && !heading.t().ends_with('.') && help.t().ends_with('.') && help.t().len() > 40, "{}", heading.t());
+        }
+        assert!(ACTIVITY_COLUMNS[ACTIVITY_GPU_JOBS].0 == s::ACTIVITY_GPU_JOBS);
+    }
+
+    #[test]
+    fn counts_read_as_people_read_them() {
+        assert_eq!([0.0, 0.4, 7.0, 140.04, 999.5, 1000.0, 28_096.4, 1_234_567.0].map(whole), ["0", "0", "7", "140", "1,000", "1,000", "28,096", "1,234,567"]);
+        assert_eq!(whole(-3.0), "0");
+        assert_eq!([0.0, 5.94, 9.94, 9.96, 17.4].map(percent), ["0.0%", "5.9%", "9.9%", "10%", "17%"]);
+    }
+
+    /// Explorer's row says PimpMyShell's TAP is in it only while it is, and how many copies it has where that's more than one.
+    #[test]
+    fn explorer_says_what_is_in_it() {
+        use pms::system::Taps;
+        let taps = |loaded: usize| Some(Taps { loaded, bytes: (loaded as u64 * 3) << 20 });
+        let named = |serving: bool, taps: Option<Taps>| explorer(serving, taps).0;
+        let diddled = pms::lang::procs::EXPLORER.t();
+        // In use: one copy, or copies that couldn't be counted, is the TAP; more than one is said, with the one in use.
+        assert_eq!(named(true, taps(1)), diddled);
+        assert_eq!(named(true, None), diddled);
+        let three = named(true, taps(3));
+        assert!(three != diddled && three.contains('3') && three.contains('1') && !three.contains('{'), "{three}");
+        // Not in use: plain where nothing's loaded or nothing's known; idle copies said as idle.
+        assert_eq!(named(false, taps(0)), "explorer.exe");
+        assert_eq!(named(false, None), "explorer.exe");
+        assert_eq!(named(true, taps(0)), "explorer.exe", "a pipe with nothing of ours loaded isn't ours");
+        let one = named(false, taps(1));
+        let two = named(false, taps(2));
+        assert!(one != diddled && one.contains('1') && two.contains('2') && one != two && !two.contains('{'), "{one} / {two}");
+        // What it says to whoever points: nothing for one copy in use; why the TAP isn't working where it isn't; and why there
+        // are copies, how much they take and what clears them, where there's more than one.
+        assert_eq!(explorer(true, taps(1)).1, "");
+        let (_, idle) = explorer(false, taps(0));
+        assert!(!idle.is_empty() && idle.ends_with('.'), "{idle}");
+        let (_, copies) = explorer(true, taps(3));
+        assert!(copies.contains('3') && copies.contains("9.0") && copies.ends_with('.') && !copies.contains('{'), "{copies}");
+        let (_, both) = explorer(false, taps(2));
+        assert!(both.starts_with(&idle) && both.contains("6.0"), "{both}");
+    }
+
+    #[test]
+    fn a_share_is_two_figures_only_where_both_are_known() {
+        use pms::cores::{How, Kinds, Split};
+        // One figure, as on any PC; and nothing for a process that's only just been seen.
+        assert_eq!(cpu(Some(1.5), None), Cpu::One("1.50%".into()));
+        assert_eq!(cpu(None, None), Cpu::One(String::new()));
+        assert_eq!(cpu(None, Some(Split { performance: 1.0, efficient: 2.0 })), Cpu::One(String::new()));
+        // Two, the performance cores' first; and none of one is a figure like any other.
+        assert_eq!(cpu(Some(1.5), Some(Split { performance: 0.25, efficient: 1.25 })), Cpu::Two("0.25%".into(), "1.25%".into()));
+        assert_eq!(cpu(Some(0.004), Some(Split { performance: 0.0, efficient: 0.004 })), Cpu::Two("0.00%".into(), "0.00%".into()));
+        // Under the table: nothing where the cores are alike; how many of each where they aren't; and a try-out says it is one first.
+        let kinds = Kinds { performance: 8, efficient: 4 };
+        assert!(cores_note(How::Whole).is_empty());
+        for (how, lines) in [(How::Mixed(kinds), 1), (How::Untold(kinds), 1), (How::TryOut(kinds), 2)] {
+            let note = cores_note(how);
+            assert!(note.len() == lines && note.iter().all(|line| !line.contains('{') && line.ends_with('.')), "{note:?}");
+            assert!(note.last().unwrap().contains('8') && note.last().unwrap().contains('4'), "{note:?}");
+        }
+        assert!(cores_note(How::TryOut(kinds))[0].contains("PMS_HYBRID") && cores_note(How::TryOut(kinds))[1] == cores_note(How::Mixed(kinds))[0]);
+        for (heading, help) in CORES {
+            assert!(!heading.t().is_empty() && !heading.t().ends_with('.') && help.t().ends_with('.') && help.t().len() > 40, "{}", heading.t());
         }
     }
 

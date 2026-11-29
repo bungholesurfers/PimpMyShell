@@ -113,6 +113,22 @@ pub fn exe() -> Option<PathBuf> {
     find(&dir())
 }
 
+/// What the Streamlink that's here says it is to Twitch, its User-Agent: a browser's, which is Streamlink's own doing (nothing
+/// here tells it to), read from where it keeps them. None if it isn't here, or keeps them otherwise by now.
+pub fn agent() -> Option<String> {
+    let bin = exe()?;
+    let text = std::fs::read_to_string(bin.parent()?.parent()?.join("pkgs").join("streamlink").join("session").join("http_useragents.py")).ok()?;
+    agent_in(&text)
+}
+
+/// The one Streamlink uses unless it's told otherwise, in its list of them: `DEFAULT = FIREFOX`, and `FIREFOX = "Mozilla/5.0 ..."`.
+fn agent_in(text: &str) -> Option<String> {
+    let value = |name: &str| text.lines().filter_map(|l| l.split_once('=')).find(|(n, _)| n.trim() == name).map(|(_, v)| v.trim());
+    let quoted = |v: &str| v.strip_prefix('"').and_then(|v| v.strip_suffix('"')).map(str::to_string);
+    let default = value("DEFAULT")?;
+    quoted(default).or_else(|| quoted(value(default)?)).filter(|a| !a.is_empty() && a.len() < 300 && a.chars().all(|c| c.is_ascii_graphic() || c == ' '))
+}
+
 /// Which version the folder a build keeps everything in is, by its name.
 fn version_of(folder: &str) -> Option<&str> {
     folder.strip_prefix("streamlink-")?.split("-py").next().filter(|v| !v.is_empty())
@@ -175,7 +191,7 @@ pub fn remove() -> Result<(), String> {
 fn read(json: &str) -> Asked {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else { return Asked::Failed("it said something that isn't JSON".into()) };
     if let Some(error) = v["error"].as_str() {
-        return if error.contains("No playable streams") { Asked::Offline } else { Asked::Failed(error.to_string()) };
+        return if error.contains("No playable streams") { Asked::Offline } else { Asked::Failed(without_paths(error)) };
     }
     let Some(streams) = v["streams"].as_object().filter(|s| !s.is_empty()) else { return Asked::Offline };
     let master = streams.values().find_map(|s| s["master"].as_str());
@@ -183,6 +199,27 @@ fn read(json: &str) -> Asked {
     let Some(master) = master.or(best) else { return Asked::Failed("no address for the stream".into()) };
     let text = |key: &str| v["metadata"][key].as_str().unwrap_or_default().to_string();
     Asked::Live(Stream { master: master.to_string(), title: text("title"), category: text("category"), session: None })
+}
+
+/// Streamlink's complaint with every address in it cut to its host: the rest names the channel (`…/hls/<channel>.m3u8`,
+/// `twitch.tv/<channel>`), and what it says goes in the log, which leaves out the favorites.
+fn without_paths(error: &str) -> String {
+    let cut = |word: &str| -> String {
+        // What closes it in the sentence stays, so that "(… for url: https://x/y)" still reads.
+        let close = word.chars().rev().take_while(|c| matches!(c, ')' | ']' | ',' | '.' | ';' | '"' | '\'')).count();
+        let (address, closing) = word.split_at(word.len() - close);
+        let (scheme, rest) = match address.find("://") {
+            Some(at) => address.split_at(at + 3),
+            None if address.contains("twitch.tv/") => ("", address),
+            // A path on its own, as Python's "Max retries exceeded with url: /api/…/<channel>.m3u8?…" has it.
+            None if address.len() > 1 && address.starts_with('/') => return format!("/…{closing}"),
+            None => return word.to_string(),
+        };
+        let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        let after = if rest.len() > host.len() { "/…" } else { "" };
+        format!("{scheme}{host}{after}{closing}")
+    };
+    error.split(' ').map(cut).collect::<Vec<_>>().join(" ")
 }
 
 /// Whether it can reach Twitch, the way it goes: Twitch's own channel, live or not, is an answer either way.
@@ -271,6 +308,10 @@ fn run(python: &Path, home: &Path, config: &Path, handle: &str, sandbox: Option<
         .arg("--config")
         .arg(config)
         .args(["--json", &format!("https://www.twitch.tv/{handle}")])
+        // The one variable it's given besides what every helper has (pms-spawn's environment.rs): Streamlink looks there for
+        // its settings, and without one it ends as it starts, unable to tell where home is. Nothing of yours reaches it: `-I`
+        // has Python leave PYTHON* alone, but requests would take a proxy, a certificate bundle (CURL_CA_BUNDLE) or a file to
+        // write its TLS keys to (SSLKEYLOGFILE) from the environment, were they in it.
         .env("APPDATA", home)
         .stdout(pms_spawn::Stdio::Piped)
         .mitigations(pms_spawn::mitigate::THEIRS)
@@ -291,13 +332,11 @@ fn run(python: &Path, home: &Path, config: &Path, handle: &str, sandbox: Option<
         let _ = std::io::Read::read_to_string(&mut out, &mut text);
         text
     });
-    while child.try_wait().is_none() {
-        if began.elapsed() > PATIENCE {
-            child.kill();
-            child.wait();
-            return Asked::Failed("it took too long".into());
-        }
-        std::thread::sleep(Duration::from_millis(100));
+    // Waited on, rather than looked at ten times a second.
+    if child.wait_timeout(PATIENCE.saturating_sub(began.elapsed())).is_none() {
+        child.kill();
+        child.wait_timeout(Duration::from_secs(5));
+        return Asked::Failed("it took too long".into());
     }
     read(&reading.join().unwrap_or_default())
 }
@@ -305,6 +344,15 @@ fn run(python: &Path, home: &Path, config: &Path, handle: &str, sandbox: Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_streamlink_says_it_is_is_read_from_its_own_list() {
+        let list = "# ruff: file-ignore[line-too-long]\n\nCHROME = \"Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/154.0.0.0 Safari/537.36\"\nFIREFOX = \"Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:157.0) Gecko/20100101 Firefox/157.0\"\nFIREFOX_VERSION = (157, 0)\nFIREFOX_MAC = FIREFOX\n\nDEFAULT = FIREFOX\n";
+        assert_eq!(agent_in(list).as_deref(), Some("Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:157.0) Gecko/20100101 Firefox/157.0"));
+        assert_eq!(agent_in("DEFAULT = \"Streamlink/9\"\n").as_deref(), Some("Streamlink/9"), "said outright");
+        assert_eq!(agent_in("DEFAULT = OPERA\n"), None, "a name with nothing to it");
+        assert_eq!(agent_in("FIREFOX = \"x\"\n"), None, "kept some other way by now");
+    }
 
     fn release(tag: &str, prerelease: bool, name: &str, uploader: &str, digest: &str, url: &str) -> String {
         let asset = serde_json::json!({ "name": name, "size": 84611513, "digest": digest, "uploader": { "login": uploader }, "browser_download_url": url });
@@ -364,5 +412,20 @@ mod tests {
     fn anything_else_is() {
         assert!(matches!(read(r#"{"error":"Unable to open URL"}"#), Asked::Failed(_)));
         assert!(matches!(read("Traceback"), Asked::Failed(_)));
+    }
+
+    #[test]
+    fn what_it_says_names_no_channel() {
+        let json = r#"{"error":"Unable to open URL: https://usher.ttvnw.net/api/v2/channel/hls/crab.m3u8?platform=web&p=1 (404 Client Error: Not Found for url: https://usher.ttvnw.net/api/v2/channel/hls/crab.m3u8?p=1)"}"#;
+        let Asked::Failed(why) = read(json) else { panic!("not a failure") };
+        assert_eq!(why, "Unable to open URL: https://usher.ttvnw.net/… (404 Client Error: Not Found for url: https://usher.ttvnw.net/…)");
+        assert_eq!(without_paths("No plugin can handle URL: twitch.tv/crab."), "No plugin can handle URL: twitch.tv/….");
+        assert_eq!(without_paths("timed out reaching https://twitch.tv"), "timed out reaching https://twitch.tv");
+        assert_eq!(without_paths("it broke"), "it broke");
+        assert_eq!(
+            without_paths("(HTTPSConnectionPool(host='usher.ttvnw.net', port=443): Max retries exceeded with url: /api/v2/channel/hls/crab.m3u8?p=1 (Caused by"),
+            "(HTTPSConnectionPool(host='usher.ttvnw.net', port=443): Max retries exceeded with url: /… (Caused by"
+        );
+        assert_eq!(without_paths("a / b"), "a / b");
     }
 }

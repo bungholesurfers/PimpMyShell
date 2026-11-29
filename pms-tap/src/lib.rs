@@ -16,6 +16,9 @@ mod layout;
 mod meters;
 mod remote;
 mod remote_modern;
+mod scene;
+/// The pictures PTV's own cards show, by their files' names: for the daemon, which puts them there.
+pub use scene::{ART as SCENE_ART, star as scene_star};
 mod screen;
 mod pace;
 mod pimpbox;
@@ -38,8 +41,8 @@ use std::ffi::c_void;
 use std::fmt::Write as _;
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{LazyLock, Mutex, MutexGuard, Once, OnceLock, mpsc};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, Once, OnceLock, mpsc};
 use std::time::Duration;
 
 use windows::UI::Core::{CoreDispatcher, CoreDispatcherPriority, DispatchedHandler};
@@ -58,6 +61,33 @@ pub const CLSID_PMS_TAP: GUID = GUID::from_u128(0x6755c7be_20d5_4200_a265_be2b78
 pub fn data_dir() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
     base.join("PimpMyShell")
+}
+
+/// The folder the pictures of Twatch TV's favorites are kept in, each a PNG the daemon made itself from plain pixels (pms's
+/// twatch/faces.rs), so that what Explorer and the settings open from it was never anybody else's file.
+pub fn faces_dir() -> PathBuf {
+    data_dir().join("faces")
+}
+
+/// What favorite `handle`'s files in `faces_dir()` are called, without what they end in: the handle, in small letters. None for
+/// one that can't be a Twitch channel's name (only letters, digits and underlines make a file's name here, and no more than 25
+/// of them), or that Windows keeps for a device, whatever comes after its dot (`con.png` is the console).
+pub fn face_name(handle: &str) -> Option<String> {
+    let name = handle.to_ascii_lowercase();
+    let kept = ["con", "prn", "aux", "nul"].contains(&name.as_str()) || name.len() == 4 && (name.starts_with("com") || name.starts_with("lpt")) && name.ends_with(|c: char| c.is_ascii_digit());
+    ((1..=25).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') && !kept).then_some(name)
+}
+
+/// Where favorite `handle`'s picture is kept, whether there's one there or not: `<handle>.png` in `faces_dir()`. None for a
+/// handle `face_name` has no name for.
+pub fn face_file(handle: &str) -> Option<PathBuf> {
+    Some(faces_dir().join(format!("{}.png", face_name(handle)?)))
+}
+
+/// Favorite `handle`'s picture, if there's one now: its file. The one place the daemon, the taskbar and the settings all look
+/// for it.
+pub fn face(handle: &str) -> Option<PathBuf> {
+    face_file(handle).filter(|file| file.is_file())
 }
 
 /// A line of tap.log, timed as daemon.log's are, so that the two can be read side by side.
@@ -104,6 +134,8 @@ pub(crate) struct Node {
 
 pub(crate) static TREE: LazyLock<Mutex<HashMap<InstanceHandle, Node>>> = LazyLock::new(Default::default);
 static DIRTY: AtomicBool = AtomicBool::new(false);
+/// How many times `TREE` has changed: what's worked out from it can be kept until this moves on (layout.rs's occupants).
+pub(crate) static TREE_CHANGES: AtomicU64 = AtomicU64::new(0);
 
 fn children_map(tree: &HashMap<InstanceHandle, Node>) -> HashMap<InstanceHandle, Vec<(u32, InstanceHandle)>> {
     let mut children: HashMap<InstanceHandle, Vec<(u32, InstanceHandle)>> = HashMap::new();
@@ -174,9 +206,93 @@ fn start_tree_writer() {
                 if DIRTY.swap(false, Ordering::AcqRel) {
                     let _ = std::fs::write(data_dir().join("tree.txt"), render_tree(None));
                 }
+                mind_the_daemon();
             }
         });
     });
+}
+
+// ---------------------------------------------------------------------------------------------
+// A daemon gone quiet
+
+/// The daemon asks for `status` every second, and its longest wait on anything is about 20 s (putting a TAP in). Hearing nothing
+/// for `QUIET_TIDY`, it's gone (a crash, Task Manager): what only it would take down comes down, the cards (the clock and the tray
+/// back) and the hot-mic alert. After `QUIET_RESET`, the rest, for the taskbar as Windows has it. A daemon that comes back finds
+/// that in `status`, and dresses the taskbar again.
+const QUIET_TIDY: Duration = Duration::from_secs(30);
+const QUIET_RESET: Duration = Duration::from_secs(120);
+
+/// What's been done about the quiet: nothing (0), tidied (1), reset (2); and whether that took anything down.
+static QUIET_DONE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+static QUIET_TOOK: AtomicBool = AtomicBool::new(false);
+
+/// Something of the daemon's is on the taskbar: set by what it sends (`commands::execute`), cleared by `reset`.
+pub(crate) static DRESSED: AtomicBool = AtomicBool::new(false);
+
+/// Milliseconds since Windows started, for timing the quiet.
+pub(crate) fn ticks() -> u64 {
+    unsafe { windows::Win32::System::SystemInformation::GetTickCount64() }
+}
+
+/// How much should have been done about `quiet` (0, 1 or 2, as `QUIET_DONE`).
+fn quiet_due(quiet: Duration) -> u8 {
+    if quiet >= QUIET_RESET {
+        2
+    } else if quiet >= QUIET_TIDY {
+        1
+    } else {
+        0
+    }
+}
+
+/// Every half second, on the tree writer's thread: has the daemon gone quiet?
+fn mind_the_daemon() {
+    let last = server::LAST_REQUEST.load(Ordering::Acquire);
+    if last == 0 {
+        // Nothing's been asked of this TAP yet, so nothing of anybody's is up.
+        return;
+    }
+    let quiet = Duration::from_millis(ticks().saturating_sub(last));
+    let (due, done) = (quiet_due(quiet), QUIET_DONE.load(Ordering::Acquire));
+    if due == 0 {
+        if done > 0 {
+            QUIET_DONE.store(0, Ordering::Release);
+            if QUIET_TOOK.swap(false, Ordering::AcqRel) {
+                log("the daemon's talking again: it puts back what it wants");
+            }
+        }
+        return;
+    }
+    if due <= done {
+        return;
+    }
+    QUIET_DONE.store(due, Ordering::Release);
+    let secs = quiet.as_secs();
+    if due == 1 {
+        // The cards slide out and the tray comes back, and the alert's put away: both are kept, hidden, for the next time (stage.rs).
+        let tidied = run_on_ui(|ctx| {
+            let (card, alert) = (toast::is_shown(), alert::is_on());
+            let card = if card { toast::hide().map(|()| "cards down").unwrap_or("cards: couldn't") } else { "" };
+            let alert = if alert { alert::off(ctx).map(|_| "hot-mic alert off").unwrap_or("hot-mic alert: couldn't") } else { "" };
+            [card, alert].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ")
+        });
+        match tidied {
+            Ok(done) if done.is_empty() => {}
+            Ok(done) => {
+                QUIET_TOOK.store(true, Ordering::Release);
+                log(format!("nothing from the daemon for {secs} s: {done}, the tray back"));
+            }
+            Err(e) => log(format!("nothing from the daemon for {secs} s, and the taskbar's thread wouldn't tidy up: {e}")),
+        }
+    } else if DRESSED.load(Ordering::Acquire) {
+        match run_on_ui(reset) {
+            Ok(r) => {
+                QUIET_TOOK.store(true, Ordering::Release);
+                log(format!("nothing from the daemon for {secs} s: the taskbar's as Windows has it until it's back ({r})"));
+            }
+            Err(e) => log(format!("nothing from the daemon for {secs} s, and the taskbar's thread wouldn't reset: {e}")),
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -211,16 +327,23 @@ thread_local! {
     static ON_UI: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Run `f` on the XAML UI thread and wait for its result.
+/// How long a job waits for the UI thread to run it. After that it never runs: what asked has been told it failed, and may since
+/// have asked again, or given up on this TAP.
+const UI_WAIT: Duration = Duration::from_secs(5);
+
+/// Run `f` on the XAML UI thread and wait for its result, up to UI_WAIT.
 pub(crate) fn run_on_ui<R: Send + 'static>(f: impl FnOnce(&Ctx) -> R + Send + 'static) -> Result<R, String> {
     let ctx = CTX.get().ok_or("TAP not initialised yet")?;
     if ON_UI.get() {
         return std::panic::catch_unwind(AssertUnwindSafe(|| f(ctx))).map_err(|_| "panicked on UI thread".to_string());
     }
     let (tx, rx) = mpsc::channel::<Result<R, String>>();
-    let job = Mutex::new(Some((f, tx)));
+    // Shared with the handler, so that a wait that gives up can take the job back: the handler then finds nothing to run, rather
+    // than a burst of stale jobs running on the UI thread once it's free again.
+    let job = Arc::new(Mutex::new(Some((f, tx))));
+    let queued = job.clone();
     let handler = DispatchedHandler::new(move || crate::guard(|| {
-        if let (Some((f, tx)), Some(ctx)) = (lock(&job).take(), CTX.get()) {
+        if let (Some((f, tx)), Some(ctx)) = (lock(&queued).take(), CTX.get()) {
             // A panic unwinding into XAML would take explorer down with it.
             ON_UI.set(true);
             let r = std::panic::catch_unwind(AssertUnwindSafe(|| f(ctx))).map_err(|_| "panicked on UI thread".to_string());
@@ -230,7 +353,18 @@ pub(crate) fn run_on_ui<R: Send + 'static>(f: impl FnOnce(&Ctx) -> R + Send + 's
         Ok(())
     }));
     ctx.dispatcher.RunAsync(CoreDispatcherPriority::Normal, &handler).map_err(|e| format!("RunAsync: {e}"))?;
-    rx.recv_timeout(Duration::from_secs(5)).map_err(|_| "UI thread didn't run the command within 5s".to_string())?
+    match rx.recv_timeout(UI_WAIT) {
+        Ok(r) => r,
+        Err(_) => {
+            // Taken back (and dropped here, on the thread that made it), unless the UI thread has just started on it: then it
+            // runs to its end, as nothing can stop it partway, and its result goes nowhere.
+            let started = lock(&job).take().is_none();
+            if started && let Ok(r) = rx.try_recv() {
+                return r;
+            }
+            Err(format!("UI thread didn't run the command within {}s{}", UI_WAIT.as_secs(), if started { " (it started just as the wait ended)" } else { "; it won't run now" }))
+        }
+    }
 }
 
 /// A build's fingerprint: FNV-1a (64-bit) of its TAP DLL's bytes, in hex. The daemon compares the one the TAP in explorer
@@ -281,6 +415,7 @@ pub(crate) fn reset(ctx: &Ctx) -> String {
         ("backdrop", backdrop::disable(ctx)),
     ];
     stage::forget();
+    DRESSED.store(false, Ordering::Release);
     steps.into_iter().map(|(what, r)| format!("{what}: {}", r.unwrap_or_else(|e| format!("error: {e}")))).collect::<Vec<_>>().join("; ")
 }
 
@@ -301,6 +436,7 @@ pub(crate) fn detach() -> Result<String, String> {
     log(match &teardown { Ok(s) => format!("detaching: {s}"), Err(e) => format!("detaching: error: {e}") });
     let hr = unsafe { ctx.service.UnadviseVisualTreeChange(ctx.callback.as_raw()) };
     lock(&TREE).clear();
+    TREE_CHANGES.fetch_add(1, Ordering::Release);
     log(format!("detached (Unadvise -> {hr:?})"));
     Ok(format!("detached (Unadvise -> {hr:?}); this TAP copy stays loaded but inert"))
 }
@@ -386,6 +522,7 @@ impl IVisualTreeServiceCallback_Impl for Tap_Impl {
         } else {
             tree.remove(&element.Handle);
         }
+        TREE_CHANGES.fetch_add(1, Ordering::Release);
         DIRTY.store(true, Ordering::Release);
         S_OK
     }
@@ -456,6 +593,30 @@ pub(crate) fn themed(c: windows::UI::Color) -> windows::UI::Color {
 #[cfg(test)]
 mod guard_tests {
     use super::*;
+
+    #[test]
+    fn a_favorites_picture_is_named_for_its_handle_and_nothing_else() {
+        assert_eq!(face_name("crab_99").as_deref(), Some("crab_99"));
+        assert_eq!(face_name("Crab").as_deref(), Some("crab"), "in small letters, however it was written");
+        for bad in ["", "a b", "a.b", "..", r"..\x", "a/b", "c:", "a*", "caf\u{e9}", "a\0", &"a".repeat(26)] {
+            assert_eq!(face_name(bad), None, "{bad:?}");
+        }
+        // Names Windows keeps for devices, whatever follows their dot.
+        for kept in ["con", "NUL", "aux", "prn", "com1", "lpt9", "COM0"] {
+            assert_eq!(face_name(kept), None, "{kept}");
+        }
+        assert!(face_name("console").is_some() && face_name("com10").is_some() && face_name("comx").is_some());
+        let file = face_file("Crab").unwrap();
+        assert!(file.ends_with(r"PimpMyShell\faces\crab.png"), "{}", file.display());
+        assert_eq!(file.parent(), Some(faces_dir().as_path()), "straight in the folder, never under or beside it");
+        assert_eq!((face_file(r"..\crab"), face(r"..\crab"), face("con")), (None, None, None));
+    }
+
+    #[test]
+    fn a_quiet_daemon_is_tidied_after_then_reset_after() {
+        let s = Duration::from_secs;
+        assert_eq!([s(0), s(29), s(30), s(119), s(120), s(3600)].map(quiet_due), [0, 0, 1, 1, 2, 2]);
+    }
 
     #[test]
     fn a_handler_that_panics_tells_xaml_all_went_well() {

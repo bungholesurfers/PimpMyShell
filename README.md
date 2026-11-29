@@ -56,6 +56,9 @@ it needs the real thing to be there.
     `vram / vram_total`. Styles: history (a sparkline), bar (a gauge), pie, cores, engines, bars, disks, nics.
   - Bars can glow by how busy they are, or by how hot they've got. Hover any meter, or any GPU, disk or interface
     in one, for a tooltip that says what it is and what it's doing.
+  - Top programs: rest the pointer on a built-in meter (CPU, GPU, VRAM, network, disk, RAM, commit, swap) and its
+    tooltip shows the programs using it most; a CPU thread or a GPU engine shows its own too. Nothing's counted until
+    you hover, and it stops when the tooltip closes. `meter_top_users = false` switches it off.
 - **Hot mic.** While an app has the microphone open, the whole taskbar warns you. Then it settles into a label naming
   the apps, with sonar rings and the mic's loudness rising in the background: beside the tray, or first, before your
   meters and TVs, if you'd rather.
@@ -84,12 +87,13 @@ it needs the real thing to be there.
 ## A TV in your taskbar
 
 The last thing on the strip is a `screen`: a little TV, on by default, in the spirit of WindowMaker's dockapps. Point at it for
-its remote: channel up and down, shuffle, and power. Shuffling TVs change channel every 30 seconds, or however often you set on any
-remote or in Settings, which is for all of them. With jitter on, each is late by its own random amount, up to a quarter of that;
-with it off, they all change together. Add as many sets as you like in Settings > TV, and move them along the taskbar on
-Settings > Widgets.
+its remote: channel up and down, Smart-o-Matic™, and power. Smart-o-Matic™ Channel Intelligence knows when you've seen enough:
+a TV left to itself gives each channel as long as it deserves (a glance at the test card, a good long look at THC), and
+a random while more, so no two sets keep step. When the space station's tank goes up, it cuts to channel 37 for the news flash.
+There's nothing to set, which is the point. Add as many sets as you like in
+Settings > TV, and move them along the taskbar on Settings > Widgets.
 
-On starting, each set flips up through its channels, from Captain Midnight's 1295 round to channel 304, and stays there. Settings > TV
+On starting, each set flips up through its channels, from Captain Midnight's 1295 round to channel 304, and Smart-o-Matic takes it from there. Settings > TV
 changes where it starts and stops, or turns that off.
 
 | Channel | |
@@ -97,14 +101,14 @@ changes where it starts and stops, or turns that off.
 | 2 | The test card |
 | 3 | The crab, bouncing around and changing color, as a DVD player's logo does when it's left alone |
 | 4 | Static |
-| 5 | The PimpCast, a local-weather channel of the sort cable boxes had: it's always going to rain |
+| 5 | THC, The Hustle Channel: local weather of the sort cable boxes had, off a PimpCast box that crashes now and then. It's always going to rain |
 | 37 | Number One: the International Space Station's urine tank, live, below |
 | 304 | The PIMPBOX: a game console plugged into your TVs. POOM (room) plays Doom's games on it |
 | 1295 | [Captain Midnight](https://en.wikipedia.org/wiki/Captain_Midnight_broadcast_signal_intrusion), who took over HBO's satellite feed in April 1986 over the price of scrambling |
 
 Give the console a game on Settings > PIMPBOX and it's on channel 304. (It was on 6 until 0.1.8; a TV left there, and Settings
 > TV's run through the channels, are moved for you.) It comes on with a boot animation of its own, and then
-the demos play in the taskbar. Click the picture to stop shuffling, then again to pop its display out into a window and play: W,
+the demos play in the taskbar. Click the picture to pop its display out into a window and play (Smart-o-Matic stays as it was: its key's on the remote): W,
 A, S and D or the arrows to move, the mouse to turn and shoot, E or space to open doors. The window has the keys and the mouse
 only while there's a game to play, and Ctrl+Alt+G lets go of them. It stays when a game ends (the console comes back on by
 itself, with a shorter animation, and plays it again) and when the console's switched off, and it has the TV's remote and the
@@ -132,7 +136,7 @@ the taskbar nothing that way. Click the picture for the station's other water, t
 seconds each. The remote has the rest beside it: what the processor's doing and for how long, and when it last heard.
 
 The numbers are NASA's own ISSLive! telemetry, by way of [Lightstreamer](https://lightstreamer.com/), and the idea is [pISSStream](https://github.com/Jaennaet/pISSStream)'s, by Jaennaet
-(none of its code). It's off until you switch it on in Settings > TV, as it goes online for them, in the background, through the
+(none of its code). It's on unless you switch it off in Settings > TV; it goes online for them, in the background, through the
 proxy if you say so on Settings > Network. How often follows the tank: it fills for most of a day and then drains for a few
 hours, a percent every five minutes or so, so it looks every 15 minutes while it fills, more often as it drains, and live (each
 change as it comes) for the last few minutes, to catch the flush as it happens. Half as often while you're away or on battery.
@@ -167,6 +171,12 @@ with), channel up and down, and your favorites, live ones lit. Clicking the pict
   end. An A beside them says that's on, and selecting it switches it off; dim, it stays there to switch it back on. With no more to
   come, a purple plus beside the sets says there are favorites left over, and adds a set for good.
 - A notification says when a favorite goes live, unless you turn that off.
+- Your favorites' own pictures, the ones Twitch shows beside a channel's name, go beside theirs: on that notification, in the
+  remote and in Settings. For each favorite PimpMyShell reads the start of its channel's page on www.twitch.tv, which says where
+  the picture is, and fetches it small from Twitch's CDN: one favorite at a time, when it's new to your list and every 14 days
+  after, the same way the looks at who's live go (the proxy too, if those use it). What's kept, in `faces` in PimpMyShell's data
+  folder, is a picture PimpMyShell made itself from the pixels its sandboxed helper decoded, never a file from the internet.
+  `faces = false` under `[twatch]`, or the switch in Settings, and none is fetched or shown.
 - Pictures can stand in for video, only when RAM or VRAM is low (the usual), until you click a set, always, or never. Pictures need
   no Streamlink, and show on battery whatever you've chosen.
 - Live video needs [Streamlink](https://streamlink.github.io/), which Settings downloads on request from the project's
@@ -177,8 +187,14 @@ with), channel up and down, and your favorites, live ones lit. Clicking the pict
   hours, and tells you: getting it is your call, in Settings. Prefer no extra program? Turn on pictures, and the set shows a still
   every minute instead.
 - Off the mains, a set shows a new picture every minute instead of video, and goes back to video when you plug in.
-- It plays up to 480p by default, and up to 1080p60 if you ask. While your PC stays busy, or the stream keeps stalling, it steps down, a very small light
+- It plays 160p by default, where a stream has it (the lowest it has, where it hasn't), and up to 1080p60 if you ask. A stream that has nothing as low as you've
+  asked (Twitch doesn't make the lower ones for every channel) plays the lowest it has. While your PC stays busy, or the stream keeps stalling, it steps down, a very small light
   shows on the set, and the remote says why. The network can lower it too, by itself.
+- A muted set's sound isn't played at all, not even silently: it's left out of what the player's given, which takes a third
+  off what the set costs your processor. Unmuting brings it back in a moment.
+- An ad break that Twitch puts in a stream plays like the rest of it.
+- If Windows' Media Engine can't play a stream, Windows' older player does, which costs more: a small blue light shows in
+  the set's top right corner, and the remote says so.
 - As more favorites go live and their streams start, more sets appear, and go away afterwards: up to three, unless you say otherwise (none to nine).
 - When a stream has a problem, the set shows No Signal and keeps trying.
 - Each set starts with a second of its logo.
@@ -195,8 +211,10 @@ by itself. Asked to, from that notification, from Settings or with `pms restart-
 or Explorer dialog open in the taskbar's process. It asks Explorer to leave, the way Exit Explorer does, and your taskbar is back
 in a few seconds.
 
-The player is `pms-twatch.exe`, its own process, using Windows' own media stack. The video never touches a window: frames are
-scaled down on the GPU and handed over in shared memory, like the console's.
+The player is `pms-twatch.exe`, one process for all your sets. It fetches each stream's playlists and video itself and has
+Windows' Media Engine decode them on its own graphics device, and puts every set's picture up at the same moment, which is
+far less work for Windows than each at its own. A stream the Media Engine can't play gets a player of its own. The video never touches a window: frames are scaled down on the GPU and
+shown by Explorer straight from there, or handed over in shared memory, like the console's.
 
 The console is `pms-pimpbox.exe`, its own process, so a crash can't touch your taskbar. What plays Doom's games on it is POOM:
 the engine from [room](https://github.com/sunsided/room), in `pms-poom.exe`, a program of its own that the console starts, so
@@ -206,13 +224,16 @@ it shares nothing with the MIT parts but frames in shared memory (`pms-screen`).
 ([`pms-pimpbox/boot`](pms-pimpbox/boot), MIT) is drawn by the graphics card with Direct3D 11, from arithmetic alone: there's no
 picture, model or font file in it. Its one shader is compiled the first time and kept, and Settings > PIMPBOX can clear it.
 
-Switch on speed demos (Settings > PIMPBOX) and, when nobody's playing, the console shows real speedruns of its game from the
+With speed demos on (Settings > PIMPBOX, on unless you switch them off), when nobody's playing, the console shows real speedruns of its game from the
 [Doom Speed Demo Archive](https://dsdarchive.com) in place of the game's own demos. Each is played here first, unseen, in the
 game's sandbox, and shown only if it leaves its level at the very tic the archive says it did: a demo goes out of step on a map
 that isn't quite the one it was recorded on, and that one's never shown. A check takes about a tenth of a second. How much the
 archive is asked of, and when, is up to you: whenever PimpMyShell runs or only while the console's on, how many hours between
 looks, how many demos a look, how many seconds between downloads, how many demos a game in all, and how often its list is
-asked for. By default, a look every six hours, ten demos at most, five seconds apart, forty in all.
+asked for. By default, only while the console's on, a look a day, four demos at most, five seconds apart, sixty-nine in
+all, and then no more. It's somebody else's site, so PimpMyShell keeps out of its way: the first look comes up to half an hour
+after starting, starting again isn't another look, the list is asked for once, and when the archive can't be reached or says no
+it's left alone for a day, then a week, then a month at a time.
 
 ## Using it
 
@@ -291,7 +312,8 @@ What it touches, all under your own user (no admin, no services, no drivers):
   Each is rotated at 1 MB with two
   older generations kept, `daemon.1.log` and `daemon.2.log`; about 3 MB each at most. They're here, not in the roaming
   profile, as they're about this PC and written all the time: where the roaming folder is redirected to a network share,
-  each line from inside Explorer would be a network write), `banners.txt`, `tree.txt` (a
+  each line from inside Explorer would be a network write), `faces` (the profile pictures of your Twatch TV favorites, one
+  small PNG each, named after the channel: they say who your favorites are, as your list does), `banners.txt`, `tree.txt` (a
   dump of the taskbar's visual tree), `update-checked.txt` (when updates were last checked), `taskbar-told.txt` (whose
   replaced taskbar we've explained, so that it's only once), `welcomed.txt` (the welcome has been offered), `pms-128.png`,
   `tray-pinned.txt`, `seashell-carried-over.txt` (SeaShell's settings have been brought over once, and never come back),
@@ -325,7 +347,8 @@ if it matters, Windows Firewall or another filter on the Windows Filtering Platf
 same from a console.
 
 **Uninstalling:** Settings > Apps > PimpMyShell. The uninstaller stops the daemon (stock taskbar and banners back),
-removes the Run value and its Task Manager startup mark, the notification registration, `%TEMP%\pms-update`, and the
+removes the Run value and its Task Manager startup mark, the notification registration, the helpers' sandboxes (their
+containers, and those of any other copy of PimpMyShell whose folder is gone, with the permissions given for them), `%TEMP%\pms-update`, and the
 logs, `tree.txt`, `update-checked.txt` and `taskbar-told.txt` (each by its exact name). It keeps `pms.toml` (your config, in
 `%APPDATA%\PimpMyShell`), and `banners.txt` in `%LOCALAPPDATA%\PimpMyShell`, along with small leftovers (`pms-128.png`,
 `tray-pinned.txt`, the `tap` folder). Delete those folders by hand if you want them gone. A TAP stays loaded, inert, in the running explorer until explorer restarts or you sign out: it's a hard link to the installed DLL, not a copy, so it takes no room and no writing, and it lets an update replace that DLL while Explorer still has it open.
@@ -355,17 +378,21 @@ cargo xtask check        clippy with warnings as errors, then every test
 cargo xtask installer    build, then pack target\installer\pms-setup-VERSION.exe with Inno Setup 6
                          (--no-build packs what's built, --pgo packs the PGO build, --install installs it silently)
 cargo xtask art          render the icons and the installer's pictures from art\ (the results are checked in)
-cargo xtask pgo [SECS]   profile-guided build: instrument, train on this very taskbar (default 180 s), merge, build
+cargo xtask pgo [SECS]   profile-guided build: instrument, train on this very taskbar (default 240 s), merge, build
+cargo xtask sweep        remove what Cargo left in target that nothing uses any more (the builds above do it after themselves)
 cargo xtask help         the full list, including the separate pgo-* steps
 ```
 
 Everyday builds skip LTO entirely, so a change rebuilds in seconds. Only release builds take fat LTO (the PGO build, or the release
 workflow's when there's no profile).
 
-PGO training runs on your own taskbar with `pgo/train.toml`, which turns on what the defaults leave off: every meter style, two
+PGO training runs on your own taskbar with `pgo/train.toml`, which turns on what the defaults leave off: every meter style, three
 TVs, the backdrop and glows. Then it does what people do, on a timetable: the TVs surf, the microphone is held, notifications
-arrive (from `toast_lab`), the mic's label moves, Freedoom is fetched and played in the PIMPBOX's window, and the remotes change channels.
-After that it just runs, for the rest of the time. Leave the PC alone meanwhile: a game window opens, and notifications pop up.
+arrive (from `toast_lab`), the mic's label moves, Freedoom is fetched (through your proxy, as your settings say) and played in the
+PIMPBOX's window, the remotes change channels, THC's box crashes, PTV plays its shows, a staged tank rises and flushes (the alarm,
+the news flash and PTV's cards), every kind of card is sent, and the settings window opens and closes. After that it just runs, for
+the rest of the time. Nothing else goes online: Number One reads the training's own file. Leave the PC alone meanwhile: a game
+window and the settings window open, and notifications pop up.
 The training's files, its game among them, stay in `target\pgo-train`, so your config, TVs and games are left alone. The PIMPBOX's
 profile is kept with its source, in `pms-pimpbox\pgo`.
 

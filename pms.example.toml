@@ -38,6 +38,12 @@ language = "auto"
 # (WARP), which Windows keeps for when there's no GPU driver, and whose "GPU" work is really CPU work.
 # software_gpus = true
 
+# Top programs: rest the pointer on a built-in meter (CPU, GPU, VRAM, DISK, NET, RAM, SWAP, COMMIT) and its tooltip shows the
+# programs using it most; a CPU thread or a GPU engine shows its own too (a processor's interrupts and deferred calls; the
+# programs on that engine). Nothing's counted until then, and it stops when the tooltip closes. On by default; meters of your
+# own counters, and the TVs, don't have it.
+# meter_top_users = false
+
 # While a game fills the screen and keeps your graphics card busy, the TVs show GAME ON and draw nothing, Twatch TVs make way, and
 # the console stops, unless you've played it since it started (then it rests). All come back when the game's over. On by default.
 # rest_for_games = false
@@ -56,20 +62,33 @@ language = "auto"
 
 # When nobody's playing, the console shows real speedruns of its game from the Doom Speed Demo Archive (dsdarchive.com), in
 # place of the game's own demos: each checked here first, unseen, and shown only if it plays out as it did for its runner.
-# Off by default: it goes online for them, as a download.
-# console_demos = true
+# On by default; it goes online for them, as a download, as little and as seldom as [demos] says.
+# console_demos = false
+#
+# [demos]: how much the archive is asked of, and when. It's somebody else's site: the first look comes up to half an hour after
+# PimpMyShell starts, starting again isn't another look, and when the archive can't be reached or says no it's left alone for a
+# day, then a week, then a month at a time, whatever's set here.
+#
+#   [demos]
+#   when            = "console"   # only while the console's on (the default), or "always": whenever PimpMyShell runs
+#   every_hours     = 24          # hours from one look to the next, at least, 3 to 168
+#   at_once         = 4           # demos fetched and checked in a look, 1 to 20
+#   gap_seconds     = 5           # seconds from one download to the next, 3 to 60
+#   most            = 69          # demos fetched for a game in all, 1 to 200: after that, no more are
+#   list_days       = 7           # days from asking the archive what it has to asking again, 7 to 90 (twice as long each
+#                                 # time there's nothing new, up to eight times)
+#   fired_at_least  = 10          # only runs where the player fires at least this often are shown, 0 to 1000
 
 # A TV starting up (PimpMyShell starting, or a TV added) flips up through its channels, from tv_intro_from to tv_intro_to,
-# where it stays: by default from Captain Midnight's 1295, round to the console on channel 304. Off, it comes on where it was
-# left. The channels: 2, 3, 4, 5, 37, 304 and 1295. (The console was on 6 until 0.1.8: a 6 here is read as 304.)
+# where Smart-o-Matic takes over: by default from Captain Midnight's 1295, round to the console on channel 304. Off, it comes on
+# where it was left, and as it was left. The channels: 2, 3, 4, 5, 37, 304 and 1295. (The console was on 6 until 0.1.8: a 6 here is read as 304.)
 # tv_intro      = false
 # tv_intro_from = 1295
 # tv_intro_to   = 304
 
-# How long a shuffling TV stays on a channel, for all of them: 5 to 3600 seconds. Each is late by its own random amount, up to a
-# quarter of that, unless shuffle_jitter is off, when they all change together.
-# shuffle_seconds = 30
-# shuffle_jitter  = false
+# A part of PimpMyShell found holding far more memory than it needs (gigabytes more than it ever has: a fault in it) is
+# restarted without asking. Off by default: a notification asks first, and offers to turn this on.
+# restart_leaks = true
 
 # A notification when Explorer has at least 10 old copies of our DLL and 300 MB of memory. Explorer only restarts if you ask.
 # notify_explorer = false
@@ -111,15 +130,19 @@ ignore    = []        # e.g. ["obs64.exe"]: substrings of the app's consent-stor
 position  = "tray"    # where the "in use by" label goes: "tray", after the meters, or "start", before them
 
 # [iss]: Number One, on TV channel 37: the International Space Station's urine tank, from NASA's ISSLive! telemetry (by way of
-# Lightstreamer), after pISSStream by Jaennaet. Off until you switch it on, as it goes online for it: in the background, as often
+# Lightstreamer), after pISSStream by Jaennaet. On unless you switch it off; it goes online for it, in the background, as often
 # as the tank needs (every 15 minutes while it fills, more often as it drains, live in the last minutes before it's empty; half as
 # often while you're away or on battery), through the proxy if pms-network.toml says (iss, below). Off, the channel says so, and
 # shuffling passes it by.
 #
 #   [iss]
-#   online       = true                        # look at the station's telemetry, in the background
+#   online       = false                       # don't look at the station's telemetry: the channel says it's switched off
+#   always_live  = true                        # live all the time somebody's at the PC, not only for the end of a drain: a rise
+#                                              # or a flush the second it happens, for about 120 requests an hour instead of 4
+#   notify_went  = false                       # no notification when somebody on the station's gone (the tank's risen); they
+#                                              # come no more often than every quarter of an hour
 #   notify_flush = false                       # no notification when the station empties its urine tank (a drain from 30% or
-#                                              # more reaching its bottom); on unless you say, once Number One's switched on
+#                                              # more reaching its bottom); on unless you say, while Number One's switched on
 #   bumps        = "often"                     # PTV's idents and homages on the channel, a few seconds of 3D each: "often" (an ident
 #                                              # on the quarter hour, a homage on the hour, an ident when you're back after 10 minutes
 #                                              # away, a homage on a toilet when the station flushes, the showroom when it's first
@@ -139,9 +162,10 @@ position  = "tray"    # where the "in use by" label goes: "tray", after the mete
 #   more_sets_on = true                        # false: none come, and more_sets is kept for when they do; the A beside the sets switches it
 #   pictures    = "low_memory"                 # stills in place of video: "never", "initial" (until a set is clicked), "low_memory" or "always"
 #   notify_live = true                         # a notification when a favorite goes live
+#   faces       = true                         # each favorite's own picture from Twitch, beside their name; false: none is fetched or shown
 #   volume      = 100                          # how loud every set is, 0 to 100, when its sound is on
 #   metered_pictures = true                    # stills in place of video while Windows says the connection is metered
-#   top_quality = "480p"                       # "1080p60", "720p60", "720p", "480p" or "360p"; it goes lower by itself
+#   top_quality = "160p"                       # "1080p60", "720p60", "720p", "480p", "360p" or "160p"; it goes lower by itself
 #   frame_rate  = 0                            # at most this many frames a second on each set: 0 for all the stream has, 30 or 15
 #   higher_favorite = "switch"                 # a higher favorite going live: "switch" to it, or "stay" until this one ends
 #   check_seconds = 600                        # how often each favorite is looked at: in no order, spread out, never two at once
@@ -186,6 +210,14 @@ duration_ms = 7000    # each toast in front (one that comes forward again with m
 # style     = "pimped"  # gold cards with a sheen sweeping across (default: "standard")
 # confirm_clicks = "window"  # before a notification opens something, ask in a window with room for every detail
                              # (default: "card", in the notification itself; "off": don't ask)
+# pimped_rings = "many" # the rings of light from a pimped card's logo: "some" (default), "many" or "off"
+# ptv_style = "same"   # what PTV tells you (Number One's news) comes on its own cards by default ("space": a window on
+#                      # space, with a yellow sea that rises when somebody's gone and drains when the tank's flushed);
+#                      # "same" has them as `style` has the rest, "pimped" gold whatever the rest are
+# source = "database"  # find arriving notifications in Windows' notification database alone, and ask nothing of Windows'
+                       # notification service (default: "windows", which asks its listener when the database changes).
+                       # For PCs where that service takes being asked badly. If an update changes the database's
+                       # layout, Windows is asked again, whatever this says
 ignore      = []      # apps that keep native banners (name or AUMID substring), e.g. ["Teams"]
 
 # [start_glow]: a glow behind the Start button - none at rest, `hover` (its opacity) while the pointer

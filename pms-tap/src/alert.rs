@@ -64,6 +64,10 @@ struct Alert {
     /// "Level" (mic loudness 0..1, from the daemon: the flicker's strength), "Tide" (the same, in
     /// decibels: the rising glow's height) and "Noise" (30 Hz flicker pattern).
     level: CompositionPropertySet,
+    /// The glides of "Level" and "Tide" to a new value, made once: each goes to what "LevelTo" or "TideTo" says when it starts
+    /// (an expression key frame is read then), so a new value is a scalar set and the same animation started again, not a new
+    /// animation 15 times a second for as long as a call lasts.
+    glides: [ScalarKeyFrameAnimation; 2],
     muted: bool,
     color: Color,
     period_ms: i64,
@@ -231,6 +235,15 @@ fn build(host: &UIElement, color: Color) -> R<Alert> {
     }
     tide.SetBrush(&gradient).map_err(w)?;
     level.InsertScalar(&HSTRING::from("Tide"), 0.0).map_err(w)?;
+    let glide = |to: &str, dur: i64| -> R<ScalarKeyFrameAnimation> {
+        level.InsertScalar(&HSTRING::from(to), 0.0).map_err(w)?;
+        let anim = compositor.CreateScalarKeyFrameAnimation().map_err(w)?;
+        anim.InsertExpressionKeyFrame(1.0, &HSTRING::from(format!("p.{to}"))).map_err(w)?;
+        anim.SetReferenceParameter(&HSTRING::from("p"), &level).map_err(w)?;
+        anim.SetDuration(ms(dur)).map_err(w)?;
+        Ok(anim)
+    };
+    let glides = [glide("LevelTo", 70)?, glide("TideTo", 140)?];
     // The morph toward the mic label (apply), and where it runs from and to; set before anything animates them.
     level.InsertScalar(&HSTRING::from("T"), 1.0).map_err(w)?;
     for name in ["FromOff", "FromCenter", "ToOff", "ToCenter"] {
@@ -256,6 +269,7 @@ fn build(host: &UIElement, color: Color) -> R<Alert> {
         focus_local: false,
         tide,
         level,
+        glides,
         muted: false,
         color,
         period_ms: 1600,
@@ -581,17 +595,15 @@ fn set_level(v: f32, tide: f32) {
         let Some(a) = s else { return };
         let (v, tide) = if a.muted { (0.0, 0.0) } else { (v, tide) };
         let r = (|| -> R<()> {
-            for (name, value, dur) in [("Level", v, 70), ("Tide", tide, 140)] {
+            for ((name, to, value), glide) in [("Level", "LevelTo", v), ("Tide", "TideTo", tide)].into_iter().zip(&a.glides) {
                 // Paced, the values just step at the rate they come in (about 15 a second), well under any cap.
                 if pace::on() {
                     a.level.StopAnimation(&HSTRING::from(name)).map_err(w)?;
                     a.level.InsertScalar(&HSTRING::from(name), value).map_err(w)?;
                     continue;
                 }
-                let anim = a.compositor.CreateScalarKeyFrameAnimation().map_err(w)?;
-                anim.InsertKeyFrame(1.0, value).map_err(w)?;
-                anim.SetDuration(ms(dur)).map_err(w)?;
-                a.level.StartAnimation(&HSTRING::from(name), &anim).map_err(w)?;
+                a.level.InsertScalar(&HSTRING::from(to), value).map_err(w)?;
+                a.level.StartAnimation(&HSTRING::from(name), glide).map_err(w)?;
             }
             Ok(())
         })();

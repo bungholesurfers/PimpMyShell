@@ -113,6 +113,9 @@ const PAGES: [(Page, &str, &str, (s::Id, s::Id)); 15] = [
 /// How often the window looks in on its model: saves once edits settle, PimpMyShell's state, an update's progress.
 const TICK: Duration = Duration::from_millis(300);
 
+/// How far across the little round key is, that shows or hides the pages under one in the list.
+const KEY_CIRCLE: f64 = 22.0;
+
 /// The logo, for the General page's header.
 const LOGO: &[u8] = include_bytes!("../../assets/icon/pms-128.png");
 
@@ -135,6 +138,11 @@ pub struct Settings {
     confirm_shaders: bool,
     /// All of what's said about the graphics figures is showing, not only its first line.
     gpu_note_open: bool,
+    /// All of what's said about the count of what each process asks of Windows is showing.
+    activity_note_open: bool,
+    /// The background's held still while that's counted (`Layer::hold`): a switch under the counting one, on whenever the
+    /// settings open, as this window keeps nothing of its own from one time to the next.
+    still: bool,
     /// The box for editing favorites as text has been up long enough to be given its text (`favorites`).
     box_ready: bool,
     /// The row of the processes the pointer's over.
@@ -192,7 +200,7 @@ impl Component for Settings {
 
     fn create(path: &PathBuf, context: &ComponentContext<Self>) -> Self {
         tick_later(context);
-        Settings { m: Model::open(path.clone()), page: FIRST_PAGE.get().copied().unwrap_or(Page::General), meter: 0, pane_open: true, pane_mode: NavigationViewDisplayMode::Expanded, tv_open: true, confirm: None, confirm_all: false, confirm_shaders: false, gpu_note_open: false, box_ready: false, over_row: None, dollars: Layer::default(), panel: ElementRef::new() }
+        Settings { m: Model::open(path.clone()), page: FIRST_PAGE.get().copied().unwrap_or(Page::General), meter: 0, pane_open: true, pane_mode: NavigationViewDisplayMode::Expanded, tv_open: true, confirm: None, confirm_all: false, confirm_shaders: false, gpu_note_open: false, activity_note_open: false, still: true, box_ready: false, over_row: None, dollars: Layer::default(), panel: ElementRef::new() }
     }
 
     fn update(&mut self, msg: Msg, context: &ComponentContext<Self>) {
@@ -221,7 +229,7 @@ impl Component for Settings {
                 }
             }
             Msg::Tick => {
-                if self.m.polled.elapsed() > Duration::from_secs(2) {
+                if self.m.polled.elapsed() > model::POLL_EVERY {
                     self.m.watching_procs = self.page == Page::General;
                     self.m.poll_daemon();
                 }
@@ -242,6 +250,8 @@ impl Component for Settings {
                 self.m.autosave();
             }
         }
+        // What the console's kept compiled is looked at as its page comes up, and for as long as it shows: not as it's drawn.
+        self.m.watch_shaders(self.page == Page::Pimpbox);
         // Whatever changed, what's drawn next is said in the language the settings have now.
         self.m.speak();
     }
@@ -280,18 +290,26 @@ impl Component for Settings {
                 StackPanel::new().margin(Thickness::xy(0.0, 4.0)).children((title, state(self.m.daemon_running).font_size(12.0)))
             } else if has_under && wide {
                 // Its key for showing or hiding what's under it: a chevron on a small circle, at the end of the row.
-                // Drawn, at the size it's to be: up while what's under it shows (it closes them), down while it doesn't.
-                let chevron = PathIcon::new().data(if self.tv_open { "M0,4 L4,0 L8,4 L7,5 L4,2 L1,5 Z" } else { "M0,1 L1,0 L4,3 L7,0 L8,1 L4,5 Z" }).width(8.0).height(5.0);
+                // Drawn, at the size it's to be: up while what's under it shows (it closes them), down while it doesn't. It's
+                // whole pixels, a staircase two thick, and as tall as leaves it on a whole pixel in the circle: drawn with
+                // slanted edges, half a pixel off, it came out smudged and lopsided.
+                let chevron = PathIcon::new()
+                    .data(if self.tv_open { "M3,0 L5,0 L5,1 L6,1 L6,2 L7,2 L7,3 L8,3 L8,4 L6,4 L6,3 L5,3 L5,2 L3,2 L3,3 L2,3 L2,4 L0,4 L0,3 L1,3 L1,2 L2,2 L2,1 L3,1 Z" } else { "M3,4 L5,4 L5,3 L6,3 L6,2 L7,2 L7,1 L8,1 L8,0 L6,0 L6,1 L5,1 L5,2 L3,2 L3,1 L2,1 L2,0 L0,0 L0,1 L1,1 L1,2 L2,2 L2,3 L3,3 Z" })
+                    .width(8.0)
+                    .height(4.0);
                 // The circle is the key's face: a button of no look of its own around it takes the click, so that it doesn't
-                // select the page too, its padding taken back so that it's no bigger than the circle.
+                // select the page too. A button keeps a border of 1 around what's in it, and cuts off what goes over that; and
+                // inside the border, padding of 11, 5, 11 and 6 (WinUI's ButtonPadding), which the circle's margin takes back,
+                // each side's own. So the button is the circle and its border, 24 across: at 22, the circle's own size, and
+                // with 5 taken back under it for the 6 there is, the circle lost 2 at its right and 3 at its bottom.
                 let circle = Border::new()
-                    .width(22.0)
-                    .height(22.0)
-                    .corner_radius(CornerRadius::uniform(11.0))
+                    .width(KEY_CIRCLE)
+                    .height(KEY_CIRCLE)
+                    .corner_radius(CornerRadius::uniform(KEY_CIRCLE / 2.0))
                     .background(Brush::Solid(Color::argb(0x40, 0x80, 0x80, 0x80)))
-                    .margin(Thickness::new(-11.0, -5.0, -11.0, -5.0))
+                    .margin(Thickness::new(-11.0, -5.0, -11.0, -6.0))
                     .content(Border::new().horizontal_alignment(HorizontalAlignment::Center).vertical_alignment(VerticalAlignment::Center).content(chevron));
-                let key = Button::new().style(ButtonStyle::Subtle).width(22.0).height(22.0).on_click(act(cx, |s| s.tv_open = !s.tv_open)).content(circle);
+                let key = Button::new().style(ButtonStyle::Subtle).width(KEY_CIRCLE + 2.0).height(KEY_CIRCLE + 2.0).on_click(act(cx, |s| s.tv_open = !s.tv_open)).content(circle);
                 Grid::new().columns([GridLength::STAR, GridLength::Auto]).width(152.0).horizontal_alignment(HorizontalAlignment::Left).children((title, Border::new().grid_column(1).vertical_alignment(VerticalAlignment::Center).content(key)))
             } else {
                 title
@@ -489,7 +507,11 @@ fn download_card(title: &str, help: &str, from: &str, controls: impl Into<View>)
 
 /// A card: an optional icon, its text, and its controls on the right.
 fn settings_card(glyph: Option<&str>, title: &str, help: &str, key: Option<&str>, controls: impl Into<View>) -> View {
-    let lines = card_lines(title, help, key);
+    lined_card(glyph, card_lines(title, help, key), controls)
+}
+
+/// The same card, with its lines as they're given: for one that says more than what it is and what it does.
+fn lined_card(glyph: Option<&str>, lines: Vec<View>, controls: impl Into<View>) -> View {
     let Some(glyph) = glyph else {
         return card(Grid::new().columns([GridLength::STAR, GridLength::Auto]).column_spacing(16.0).children((
             children(text_panel().grid_column(0), lines),
@@ -501,6 +523,20 @@ fn settings_card(glyph: Option<&str>, title: &str, help: &str, key: Option<&str>
         children(text_panel().grid_column(1), lines),
         Border::new().grid_column(2).vertical_alignment(VerticalAlignment::Center).content(controls),
     )))
+}
+
+/// What the console keeps compiled: what that is, what's kept now (`kept`, the model's last look at it) and where, as the
+/// General page says where your files are; and the ways to see it and to clear it. With no folder yet, there's nothing to
+/// show in File Explorer.
+fn shaders_card(cx: &Cx, kept: &pms::wads::Kept) -> View {
+    let mut lines = card_lines(copy::CLEAR_SHADERS.0.t(), copy::CLEAR_SHADERS.1.t(), None);
+    lines.push(TextBlock::new().text(copy::shaders_kept(kept)).text_wrapping(TextWrapping::Wrap).font_size(12.0).opacity(0.7).into());
+    lines.push(TextBlock::new().text(pms::shown(&pms::wads::shaders())).font_size(11.0).opacity(0.55).text_wrapping(TextWrapping::Wrap).is_text_selection_enabled(true).into());
+    let buttons = StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).children((
+        Button::new().is_enabled(kept.folder).on_click(act(cx, |s| s.m.show_shaders())).content(s::PIMPBOX_SHOW_IN_FILE_EXPLORER.t()),
+        Button::new().on_click(act(cx, |s| s.confirm_shaders = true)).content(s::PIMPBOX_CLEAR.t()),
+    ));
+    lined_card(Some("\u{E74D}"), lines, buttons)
 }
 
 /// The Reset button of a setting that isn't the default.
@@ -579,11 +615,17 @@ fn switch_card(glyph: &str, title: &str, help: &str, on: bool, set: Callback<boo
 
 /// A switch as the Settings app has it: its On or Off to the left, so that switches line up on the right.
 fn switch(on: bool, set: Callback<bool>) -> View {
-    let toggle = ToggleSwitch::new()
-        .is_on(on)
-        .min_width(0.0)
-        .on_toggled(set)
-        .slots([SlotView::new(ToggleSwitchSlot::OnContent, TextBlock::new()), SlotView::new(ToggleSwitchSlot::OffContent, TextBlock::new())]);
+    switch_named(None, on, set)
+}
+
+/// The same, with what it switches said to whoever can't see what's beside it (a screen reader), where there's a name for that.
+fn switch_named(name: Option<&str>, on: bool, set: Callback<bool>) -> View {
+    let toggle = ToggleSwitch::new().is_on(on).min_width(0.0).on_toggled(set);
+    let toggle = match name {
+        Some(name) => toggle.automation_name(name),
+        None => toggle,
+    };
+    let toggle = toggle.slots([SlotView::new(ToggleSwitchSlot::OnContent, TextBlock::new()), SlotView::new(ToggleSwitchSlot::OffContent, TextBlock::new())]);
     StackPanel::new()
         .orientation(Orientation::Horizontal)
         .spacing(12.0)
@@ -621,12 +663,19 @@ fn fixed_width(text: &str, size: f64) -> View {
 /// Under a use of the network: every program that does it, and what each does of it.
 fn done_by(what: pms::net::Use) -> View {
     let mut lines: Vec<View> = vec![TextBlock::new().text(s::NET_DONE_BY.t()).font_size(11.0).opacity(0.6).into()];
-    for (program, does) in copy::programs(what) {
+    for (program, does, agent) in copy::programs(what) {
         lines.push(
             Grid::new()
                 .columns([GridLength::Pixel(124.0), GridLength::STAR])
                 .column_spacing(8.0)
                 .children((Border::new().grid_column(0).content(fixed_width(program, 12.0)), TextBlock::new().grid_column(1).text(does.t()).font_size(12.0).opacity(0.8).text_wrapping(TextWrapping::Wrap))),
+        );
+        // What it says it is to the servers it asks, under what it does.
+        lines.push(
+            Grid::new()
+                .columns([GridLength::Pixel(124.0), GridLength::STAR])
+                .column_spacing(8.0)
+                .children((TextBlock::new().grid_column(1).text(copy::agent(*agent)).font_size(11.0).opacity(0.6).text_wrapping(TextWrapping::Wrap).is_text_selection_enabled(true),)),
         );
     }
     children(StackPanel::new().spacing(2.0).margin(Thickness::new(18.0, 0.0, 18.0, 8.0)), lines)
@@ -978,33 +1027,20 @@ impl Settings {
         // A table: a line between each row and column and the next, every other row a shade apart, and the one the pointer's
         // over a shade more. `at` is the row's place among them all, and none for the headings.
         let over = self.over_row;
-        let line = |at: Option<usize>, cells: [String; 8], fine_print: String, quiet: bool| -> View {
-            let [name, cpu, memory, gpu, engines, video, resident, sandbox] = cells;
+        // On a PC with both kinds of core (pms::cores), the share of the processors is two figures, in a column twice as wide.
+        let two = m.cores.split().is_some();
+        // `about` is what the name says to whoever points at it, where there's more to it (Explorer's, of the TAPs it has loaded).
+        let line = |at: Option<usize>, cpu: copy::Cpu, cells: [String; 7], fine_print: String, about: String, quiet: bool| -> View {
+            let [name, memory, gpu, engines, video, resident, sandbox] = cells;
             let said = |text: String, _column: i32, right: bool| -> View {
                 // Too long for its column, it goes onto another line: a name, or a heading.
                 let t = TextBlock::new().text(text).font_size(TABLE_TEXT).opacity(if quiet { 0.6 } else { 1.0 }).vertical_alignment(VerticalAlignment::Center).text_wrapping(TextWrapping::Wrap);
                 if right { t.horizontal_alignment(HorizontalAlignment::Right).into() } else { t.into() }
             };
             // A figure: each of its digits in a place as wide as any other's, so that figures line up under each other and
-            // don't shift about as they change; its unit after it, in a place of its own. Nothing at all is said quietly.
-            let figure = |text: String, column: i32| -> View {
-                let figures = text.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(text.len());
-                let (figures, unit) = text.split_at(figures);
-                if figures.is_empty() {
-                    return said(text.clone(), column, true);
-                }
-                // Not how busy a processor's been, though: none at all, to the last place shown, isn't none.
-                let nothing = column != 1 && figures.chars().all(|c| c == '0' || c == '.');
-                let place = |c: String, wide: f64| -> View { Border::new().width(wide).content(TextBlock::new().text(c).font_size(TABLE_TEXT).horizontal_alignment(HorizontalAlignment::Center)) };
-                let mut places: Vec<View> = figures.chars().map(|c| place(c.to_string(), if c == '.' { 3.0 } else { 6.5 })).collect();
-                places.push(place(unit.trim().to_string(), if unit.trim() == "%" { 11.0 } else { 22.0 }));
-                StackPanel::new()
-                    .orientation(Orientation::Horizontal)
-                    .horizontal_alignment(HorizontalAlignment::Right)
-                    .vertical_alignment(VerticalAlignment::Center)
-                    .opacity(if nothing { 0.32 } else { 1.0 })
-                    .keyed_children(places.into_iter().enumerate().map(|(i, v)| KeyedView::new(i.to_string(), v)))
-            };
+            // don't shift about as they change; its unit after it, in a place of its own. Nothing at all is said quietly: and
+            // that's how busy a processor's been, too, when it's none to the last place shown.
+            let figure = |text: String, column: i32| -> View { places(&text).unwrap_or_else(|| said(text.clone(), column, true)) };
             let value = |text: String, column: i32| if quiet { said(text, column, true) } else { figure(text, column) };
             // The engines: as many as fit, and all of them for whoever points at them.
             let kinds: View = if quiet || engines.is_empty() {
@@ -1022,16 +1058,13 @@ impl Settings {
                     .border_thickness(Thickness::new(if column == 0 || column == RESIDENT { 0.0 } else { 1.0 }, 0.0, 0.0, 0.0))
                     .content(content)
             };
-            // XAML's dashed strokes aren't to be had here (windows-reactor's brushes are solid, and its shapes have no dashes), so
-            // the dots are pieces of the line: a grid of rows all the same height, every other one filled, which share out whatever
-            // height the row has. Nothing in it has a height of its own, so it never makes a row taller.
-            let dotted = || -> View {
-                Grid::new()
-                    .grid_column(RESIDENT)
-                    .width(1.0)
-                    .horizontal_alignment(HorizontalAlignment::Left)
-                    .rows(vec![GridLength::STAR; 2 * TABLE_DOTS - 1])
-                    .keyed_children((0..TABLE_DOTS).map(|i| KeyedView::new(i.to_string(), Border::new().grid_row(2 * i as i32).background(Brush::Solid(TABLE_LINE)))))
+            // The share of the processors: one figure, across the column however wide it is; or what was had on the performance
+            // cores and on the efficient ones, with the same dotted line between them. Their headings say what they are to
+            // whoever points.
+            let cpu: View = match cpu {
+                copy::Cpu::One(text) => cell(value(text, 1), 1),
+                copy::Cpu::Two(performance, efficient) if quiet => halves(1, said(performance, 1, true).tooltip(copy::CORES[0].1.t()), said(efficient, 1, true).tooltip(copy::CORES[1].1.t())),
+                copy::Cpu::Two(performance, efficient) => halves(1, value(performance, 1), value(efficient, 1)),
             };
             let shade = match at {
                 Some(at) if over == Some(at) => TABLE_OVER,
@@ -1044,14 +1077,14 @@ impl Settings {
             } else {
                 TextBlock::new().text(sandbox).font_size(TABLE_TEXT).vertical_alignment(VerticalAlignment::Center).text_trimming(TextTrimming::CharacterEllipsis).tooltip(fine_print)
             };
-            let cells = Grid::new().columns(TABLE_COLUMNS).children((
-                cell(said(name, 0, false), 0),
-                cell(value(cpu, 1), 1),
+            let cells = Grid::new().columns(table_columns(two)).children((
+                cell(if about.is_empty() { said(name, 0, false) } else { said(name, 0, false).tooltip(about) }, 0),
+                cpu,
                 cell(value(memory, 2), 2),
                 cell(value(gpu, 3), 3),
                 cell(kinds, 4),
                 cell(value(video, 5), 5),
-                dotted(),
+                dotted(RESIDENT),
                 cell(value(resident, RESIDENT), RESIDENT),
                 cell(boxed, 7),
             ));
@@ -1066,14 +1099,15 @@ impl Settings {
         let running = |at: usize, p: &model::Running| {
             let (gpu, engines, video, resident) = p.gpu.as_ref().map_or_else(Default::default, |g| (format!("{:.1}%", g.busy), g.engines.join(", "), megabytes(g.memory), megabytes(g.resident)));
             let (sandbox, fine_print) = sandbox_said(p.sandbox.as_ref());
-            line(Some(at), [format!("{}{}", "\u{2003}".repeat(p.depth), p.name), p.cpu.map_or_else(String::new, |c| format!("{c:.2}%")), megabytes(p.memory), gpu, engines, video, resident, sandbox], fine_print, false)
+            line(Some(at), copy::cpu(p.cpu, p.split), [format!("{}{}", "\u{2003}".repeat(p.depth), p.name), megabytes(p.memory), gpu, engines, video, resident, sandbox], fine_print, p.hint.clone(), false)
         };
         // A frame around the rows, which have the line under each of them themselves.
         let table = |rows: Vec<View>, above: f64| -> View {
             let rows = StackPanel::new().keyed_children(rows.into_iter().enumerate().map(|(i, v)| KeyedView::new(i.to_string(), v)));
             Border::new().margin(Thickness::new(0.0, above, 0.0, 0.0)).border_brush(Brush::Solid(TABLE_LINE)).border_thickness(Thickness::new(1.0, 1.0, 1.0, 0.0)).content(rows)
         };
-        let mut ours = vec![line(None, [s::GENERAL_NAME.t(), s::GENERAL_CPU.t(), s::GENERAL_MEMORY.t(), s::GENERAL_GPU.t(), s::GENERAL_GPU_ENGINES.t(), s::GENERAL_DEDI_GPU_MEM_COMMIT.t(), s::GENERAL_GPU_MEM_RESIDENT.t(), s::SANDBOX_COLUMN.t()].map(String::from), String::new(), true)];
+        let cpu = if two { copy::Cpu::Two(copy::CORES[0].0.t().into(), copy::CORES[1].0.t().into()) } else { copy::Cpu::One(s::GENERAL_CPU.t().into()) };
+        let mut ours = vec![line(None, cpu, [s::GENERAL_NAME.t(), s::GENERAL_MEMORY.t(), s::GENERAL_GPU.t(), s::GENERAL_GPU_ENGINES.t(), s::GENERAL_DEDI_GPU_MEM_COMMIT.t(), s::GENERAL_GPU_MEM_RESIDENT.t(), s::SANDBOX_COLUMN.t()].map(String::from), String::new(), String::new(), true)];
         ours.extend(m.procs.iter().enumerate().map(|(at, p)| running(at, p)));
         let mut processes = vec![table(ours, 0.0)];
         // And, a little apart, what isn't ours but does our work: the Explorer the taskbar's in, and the Desktop Window Manager.
@@ -1082,6 +1116,10 @@ impl Settings {
         }
         for p in m.theirs.iter().filter(|p| !p.about.is_empty()) {
             processes.push(TextBlock::new().text(p.about).font_size(11.0).opacity(0.6).text_wrapping(TextWrapping::Wrap).margin(Thickness::new(0.0, 0.0, 0.0, 2.0)).into());
+        }
+        // On a PC with both kinds of core: what the two columns of CPU are, and that it's a try-out where it is one.
+        for note in copy::cores_note(m.cores) {
+            processes.push(TextBlock::new().text(note).font_size(11.0).opacity(0.6).text_wrapping(TextWrapping::Wrap).margin(Thickness::new(0.0, 0.0, 0.0, 2.0)).into());
         }
         // What the graphics figures can and can't be trusted for; and what the cards really have in use, to set them against.
         // In a line, with the rest of it for whoever asks.
@@ -1100,6 +1138,26 @@ impl Settings {
             if more {
                 processes.push(quiet(pms::procs::GPU_MEMORY_IS.t().to_string()).into());
             }
+        }
+        // What each process asks of Windows, for whoever wants it counted: a switch that nothing saves, and while it's on a
+        // second table under it, with the same rows. Off, there's no table, and nothing's asked of Windows for one.
+        let (title, help) = copy::ACTIVITY;
+        processes.push(
+            Grid::new().columns([GridLength::STAR, GridLength::Auto]).column_spacing(16.0).margin(Thickness::new(0.0, 12.0, 0.0, 0.0)).children((
+                children(text_panel().grid_column(0), card_lines(title.t(), help.t(), None)),
+                Border::new().grid_column(1).vertical_alignment(VerticalAlignment::Center).content(switch_named(Some(title.t()), m.counting, edit(cx, |s, on: bool| s.set_counting(on)))),
+            )),
+        );
+        if m.counting {
+            // And under it, while it's on, whether the background holds still meanwhile.
+            let (title, help) = copy::ACTIVITY_STILL;
+            processes.push(
+                Grid::new().columns([GridLength::STAR, GridLength::Auto]).column_spacing(16.0).margin(Thickness::new(0.0, 6.0, 0.0, 0.0)).children((
+                    children(text_panel().grid_column(0), card_lines(title.t(), help.t(), None)),
+                    Border::new().grid_column(1).vertical_alignment(VerticalAlignment::Center).content(switch_named(Some(title.t()), self.still, edit(cx, |s, on: bool| s.set_still(on)))),
+                )),
+            );
+            processes.extend(self.activity(cx));
         }
         let running_now: View = StackPanel::new().spacing(3.0).keyed_children(processes.into_iter().enumerate().map(|(i, v)| KeyedView::new(i.to_string(), v)));
         let header = card(StackPanel::new().spacing(12.0).children((top, running_now)));
@@ -1129,6 +1187,7 @@ impl Settings {
                 row("interval_ms", c.interval_ms != b.interval_ms, top!(interval_ms), number(cx, c.interval_ms as f64, 16.0, 60_000.0, "ms", |s, v| s.m.config.interval_ms = v as u64)),
                 row("value_font", c.value_font != b.value_font, top!(value_font), text(cx, c.value_font.as_deref().unwrap_or(""), "Cascadia Mono", 220.0, |s, v| s.m.config.value_font = Some(v).filter(|v| !v.is_empty()))),
                 row("software_gpus", c.software_gpus != b.software_gpus, top!(software_gpus), toggle(cx, c.software_gpus, |s, v| s.m.config.software_gpus = v)),
+                row("meter_top_users", c.meter_top_users != b.meter_top_users, top!(meter_top_users), toggle(cx, c.meter_top_users, |s, v| s.m.config.meter_top_users = v)),
             ],
         );
         let window = group(
@@ -1155,6 +1214,142 @@ impl Settings {
         );
         let legal = group(s::GENERAL_LEGAL.t(), vec![card(TextBlock::new().text(copy::LEGAL).text_wrapping(TextWrapping::Wrap).font_size(11.0).opacity(0.7))]);
         StackPanel::new().spacing(4.0).children((heading(copy::GENERAL), header, speaks, files, startup, self.software_update(cx), taskbar, window, legal))
+    }
+
+    /// What each process has been asking of Windows (pms::activity), while that's counted: a table with the processes' rows
+    /// and one more under Explorer's for its taskbar thread, each figure so many a second; then, apart, what's the whole PC's
+    /// and nobody's in particular; and what it all is, for whoever asks.
+    fn activity(&self, cx: &Cx) -> Vec<View> {
+        let m = &self.m;
+        let quiet = |text: &str| TextBlock::new().text(text).font_size(11.0).opacity(0.6).text_wrapping(TextWrapping::Wrap);
+        // A row: a name, and a figure for each column. `hints` is what each says to whoever points at it: a heading's, what its
+        // column counts and why that costs; the GPU jobs', what kinds they were. `at` is its place, and none for the headings.
+        // Its first is the share of the processors, which on a PC with both kinds of core is two figures (`split`), as in the
+        // table above: a row that has only the one (the taskbar thread's, which Windows doesn't count by core) has it across both.
+        let two = m.cores.split().is_some();
+        let line = |at: Option<usize>, name: View, figures: [String; 6], hints: [String; 6], split: Option<(String, String)>| -> View {
+            let cell = |content: View, column: i32| -> View {
+                Border::new().grid_column(column).padding(Thickness::xy(6.0, 4.0)).border_brush(Brush::Solid(TABLE_LINE)).border_thickness(Thickness::new(if column == 0 { 0.0 } else { 1.0 }, 0.0, 0.0, 0.0)).content(content)
+            };
+            let mut cells = vec![cell(name, 0)];
+            for (i, (text, hint)) in figures.into_iter().zip(hints).enumerate() {
+                let plain = |text: &str| -> View {
+                    let t = TextBlock::new().text(text).font_size(TABLE_TEXT).opacity(if at.is_none() { 0.6 } else { 1.0 }).text_wrapping(TextWrapping::Wrap).vertical_alignment(VerticalAlignment::Center);
+                    t.horizontal_alignment(HorizontalAlignment::Right).into()
+                };
+                if let (0, Some((performance, efficient))) = (i, &split) {
+                    // The two headings say what each is to whoever points; the figures have their places.
+                    let half = |text: &str, help: s::Id| if at.is_none() { plain(text).tooltip(help.t()) } else { places(text).unwrap_or_else(|| plain(text)) };
+                    cells.push(halves(1, half(performance, copy::CORES[0].1), half(efficient, copy::CORES[1].1)));
+                    continue;
+                }
+                let said = || plain(&text);
+                // A heading's said as it is; a figure has a place for each digit, and none of something is said quietly, as
+                // in the table above.
+                let shown = if at.is_none() { said() } else { places(&text).unwrap_or_else(said) };
+                cells.push(cell(if hint.is_empty() { shown } else { shown.tooltip(hint) }, i as i32 + 1));
+            }
+            let shade = if at.is_some_and(|at| at % 2 == 1) { TABLE_OTHER } else { TABLE_CLEAR };
+            Border::new()
+                .background(Brush::Solid(shade))
+                .border_brush(Brush::Solid(TABLE_LINE))
+                .border_thickness(Thickness::new(0.0, 0.0, 0.0, 1.0))
+                .content(Grid::new().columns(activity_columns(two)).keyed_children(cells.into_iter().enumerate().map(|(i, v)| KeyedView::new(i.to_string(), v))))
+        };
+        let named = |name: String, quiet: bool| TextBlock::new().text(name).font_size(TABLE_TEXT).opacity(if quiet { 0.6 } else { 1.0 }).vertical_alignment(VerticalAlignment::Center).text_wrapping(TextWrapping::Wrap);
+        let none = || [const { String::new() }; 6];
+        let running = |at: usize, p: &model::Running| {
+            let rates = p.activity.unwrap_or(pms::activity::Rates::SOON);
+            let mut hints = none();
+            hints[copy::ACTIVITY_GPU_JOBS] = copy::activity_kinds(&rates).unwrap_or_default();
+            let split = match copy::cpu(p.cpu, p.split) {
+                copy::Cpu::Two(performance, efficient) => Some((performance, efficient)),
+                copy::Cpu::One(_) => None,
+            };
+            let name = named(format!("{}{}", "\u{2003}".repeat(p.depth), p.name), false);
+            line(Some(at), if p.hint.is_empty() { name.into() } else { name.tooltip(p.hint.clone()) }, copy::activity_row(p.cpu, &rates), hints, split)
+        };
+        let table = |rows: Vec<View>, above: f64| -> View {
+            let rows = StackPanel::new().keyed_children(rows.into_iter().enumerate().map(|(i, v)| KeyedView::new(i.to_string(), v)));
+            Border::new().margin(Thickness::new(0.0, above, 0.0, 0.0)).border_brush(Brush::Solid(TABLE_LINE)).border_thickness(Thickness::new(1.0, 1.0, 1.0, 0.0)).content(rows)
+        };
+        let headings = two.then(|| (copy::CORES[0].0.t().to_string(), copy::CORES[1].0.t().to_string()));
+        let mut ours = vec![line(None, named(s::GENERAL_NAME.t().to_string(), true).into(), copy::ACTIVITY_COLUMNS.map(|(heading, _)| heading.t().to_string()), copy::ACTIVITY_COLUMNS.map(|(_, help)| help.t().to_string()), headings)];
+        ours.extend(m.procs.iter().enumerate().map(|(at, p)| running(at, p)));
+        let mut parts: Vec<View> = vec![quiet(copy::ACTIVITY_CAPTION.t()).margin(Thickness::new(0.0, 4.0, 0.0, 0.0)).into(), table(ours, 0.0)];
+        if !m.theirs.is_empty() {
+            let mut theirs: Vec<View> = Vec::new();
+            for p in &m.theirs {
+                theirs.push(running(m.procs.len() + theirs.len(), p));
+                // Under Explorer's row, which is the first whenever there's a taskbar to have a thread: the thread that draws it.
+                if let Some(thread) = m.taskbar.as_ref().filter(|_| theirs.len() == 1) {
+                    let (name, about) = copy::ACTIVITY_THREAD;
+                    theirs.push(line(Some(m.procs.len() + 1), named(format!("\u{2003}{}", name.t()), false).tooltip(about.t()), copy::activity_thread_row(thread), none(), None));
+                }
+            }
+            parts.push(table(theirs, 6.0));
+        }
+        parts.push(quiet(copy::ACTIVITY_DASH.t()).into());
+        // The whole PC's, which are everybody's: apart from the table, and said to be. A tile for each, its figure first and big,
+        // a few words under it, and the rest of what it is for whoever points at it. The tiles go onto another row where the
+        // window's too narrow for them side by side.
+        if let Some(pc) = &m.pc {
+            let (title, about) = copy::ACTIVITY_WHOLE_PC;
+            let tile = |stat: copy::Stat| -> View {
+                let figure = StackPanel::new().orientation(Orientation::Horizontal).spacing(5.0).children((
+                    TextBlock::new().text(stat.figure).font_size(PC_FIGURE).font_weight(FontWeight::SEMI_BOLD),
+                    TextBlock::new().text(stat.unit).font_size(12.0).opacity(0.6).vertical_alignment(VerticalAlignment::Bottom).margin(Thickness::new(0.0, 0.0, 0.0, 5.0)),
+                ));
+                let label = TextBlock::new().text(stat.label).font_size(12.0).opacity(0.7).text_trimming(TextTrimming::CharacterEllipsis);
+                Border::new()
+                    .margin(Thickness::new(0.0, 0.0, 8.0, 8.0))
+                    .padding(Thickness::xy(12.0, 6.0))
+                    .corner_radius(CornerRadius::uniform(4.0))
+                    .background(Brush::Solid(TABLE_OTHER))
+                    .border_brush(Brush::Solid(TABLE_LINE))
+                    .border_thickness(Thickness::uniform(1.0))
+                    .content(StackPanel::new().vertical_alignment(VerticalAlignment::Center).children((figure, label)))
+                    .tooltip(stat.help)
+            };
+            let tiles = VariableSizedWrapGrid::new().orientation(Orientation::Horizontal).item_width(PC_TILE.0).item_height(PC_TILE.1).keyed_children(copy::activity_pc(pc).into_iter().enumerate().map(|(i, stat)| KeyedView::new(i.to_string(), tile(stat))));
+            parts.push(TextBlock::new().text(title.t()).font_size(12.0).font_weight(FontWeight::SEMI_BOLD).margin(Thickness::new(0.0, 12.0, 0.0, 4.0)).into());
+            parts.push(tiles);
+            parts.push(quiet(about.t()).into());
+        }
+        // What the figures are and where they're from, and each column's line for whoever can't point at a heading.
+        let more = self.activity_note_open;
+        let ask = Button::new().on_click(act(cx, move |s| s.activity_note_open = !more)).content(TextBlock::new().text(if more { s::GENERAL_SHOW_LESS.t() } else { s::GENERAL_SHOW_MORE.t() }).font_size(11.0));
+        parts.push(Border::new().margin(Thickness::new(0.0, 4.0, 0.0, 0.0)).horizontal_alignment(HorizontalAlignment::Right).content(ask));
+        if more {
+            parts.push(quiet(copy::ACTIVITY_ABOUT.t()).into());
+            parts.extend(copy::CORES.iter().filter(|_| two).chain(copy::ACTIVITY_COLUMNS.iter().skip(1)).map(|(heading, help)| quiet(&format!("{}: {}", heading.t(), help.t())).into()));
+            parts.push(quiet(&format!("{}: {}", copy::ACTIVITY_THREAD.0.t(), copy::ACTIVITY_THREAD.1.t())).into());
+        }
+        parts
+    }
+
+    /// Counting what each process asks of Windows, or not. With the background to be still while it's counted, that's held
+    /// before the count begins, so that none of its frames are in it (it's the settings' own work for the graphics card,
+    /// mostly); and let go once the count's over, to move on from where it stopped.
+    fn set_counting(&mut self, on: bool) {
+        if on && self.still {
+            self.dollars.hold(true);
+        }
+        self.m.set_counting(on);
+        if !on {
+            self.dollars.hold(false);
+        }
+    }
+
+    /// The background held still while what each process asks is counted, or moving as usual. While it's counting, the count
+    /// starts again, held or let go first: its figures are of the one or the other, never both.
+    fn set_still(&mut self, still: bool) {
+        self.still = still;
+        if self.m.counting {
+            self.dollars.hold(still);
+            self.m.set_counting(false);
+            self.m.set_counting(true);
+        }
     }
 
     fn software_update(&self, cx: &Cx) -> View {
@@ -1893,14 +2088,10 @@ impl Settings {
             surf.push(row("tv_intro_to", to != usual_to, Some(act(cx, move |s| s.m.config.tv_intro_to = usual_to)), choice(cx, &to.to_string(), &copy::TV_CHANNELS, |s, v| s.m.config.tv_intro_to = v.parse().unwrap_or(pms::tv::INTRO_TO))));
         }
 
-        let (every, jitter) = (self.m.config.shuffle_seconds, self.m.config.shuffle_jitter);
-        let (usual_every, usual_jitter) = (self.m.baseline.shuffle_seconds, self.m.baseline.shuffle_jitter);
-        let shuffling = vec![
-            row("shuffle_seconds", every != usual_every, Some(act(cx, move |s| s.m.config.shuffle_seconds = usual_every)), number(cx, f64::from(every), 5.0, 3600.0, "s", |s, v| s.m.config.shuffle_seconds = v as u32)),
-            row("shuffle_jitter", jitter != usual_jitter, Some(act(cx, move |s| s.m.config.shuffle_jitter = usual_jitter)), toggle(cx, jitter, |s, v| s.m.config.shuffle_jitter = v)),
-        ];
+        // Smart-o-Matic: nothing to set, only what it does.
+        let smart = vec![settings_card(None, s::TV_SMART_O_MATIC_TITLE.t(), s::TV_SMART_O_MATIC_HELP.t(), None, Border::new())];
         let note = |text: &str| TextBlock::new().text(text.to_string()).text_wrapping(TextWrapping::Wrap).font_size(12.0).opacity(0.7);
-        StackPanel::new().spacing(4.0).children((heading(copy::TV), group(s::TV_YOUR_TVS.t(), surf), group(s::TV_SHUFFLING.t(), shuffling), group(copy::TV_NUMBER_ONE.t(), self.number_one_rows(cx)), note(copy::TV_HELP.t()), note(copy::ORDER_HINT.t())))
+        StackPanel::new().spacing(4.0).children((heading(copy::TV), group(s::TV_YOUR_TVS.t(), surf), group(s::TV_SMART_O_MATIC.t(), smart), group(copy::TV_NUMBER_ONE.t(), self.number_one_rows(cx)), note(copy::TV_HELP.t()), note(copy::ORDER_HINT.t())))
     }
 
     /// Channel 37: whether it goes online, its bumps, and a notification when the station flushes. On the TV page, and on a page
@@ -1911,6 +2102,8 @@ impl Settings {
         if iss.online {
             rows.push(row("iss.bumps", iss.bumps != usual.bumps, Some(act(cx, |s| s.m.iss().bumps = pms::config::Iss::default().bumps)), choice(cx, &iss.bumps, &copy::ISS_BUMPS, |s, v| s.m.iss().bumps = v)));
             rows.push(row("iss.notify_flush", iss.notify_flush != usual.notify_flush, Some(act(cx, |s| s.m.iss().notify_flush = pms::config::Iss::default().notify_flush)), toggle(cx, iss.notify_flush, |s, v| s.m.iss().notify_flush = v)));
+            rows.push(row("iss.notify_went", iss.notify_went != usual.notify_went, Some(act(cx, |s| s.m.iss().notify_went = pms::config::Iss::default().notify_went)), toggle(cx, iss.notify_went, |s, v| s.m.iss().notify_went = v)));
+            rows.push(row("iss.always_live", iss.always_live != usual.always_live, Some(act(cx, |s| s.m.iss().always_live = pms::config::Iss::default().always_live)), toggle(cx, iss.always_live, |s, v| s.m.iss().always_live = v)));
         }
         rows
     }
@@ -1975,8 +2168,8 @@ impl Settings {
         let console = vec![
             row("console_autostart", auto != shipped, Some(act(cx, move |s| s.m.config.console_autostart = shipped)), toggle(cx, auto, |s, v| s.m.config.console_autostart = v)),
             row("console_video", video != usual_video, Some(act(cx, move |s| s.m.config.console_video = usual_video.clone())), choice(cx, &video, copy::CONSOLE_VIDEO, |s, v| s.m.config.console_video = v)),
-            row("console_demos", demos_on, Some(act(cx, |s| s.m.config.console_demos = false)), toggle(cx, demos_on, |s, v| s.m.config.console_demos = v)),
-            settings_card(Some("\u{E74D}"), copy::CLEAR_SHADERS.0.t(), copy::CLEAR_SHADERS.1.t(), None, Button::new().on_click(act(cx, |s| s.confirm_shaders = true)).content(s::PIMPBOX_CLEAR.t())),
+            row("console_demos", !demos_on, Some(act(cx, |s| s.m.config.console_demos = true)), toggle(cx, demos_on, |s, v| s.m.config.console_demos = v)),
+            shaders_card(cx, &self.m.shaders),
         ];
         let note = |text: &str| TextBlock::new().text(text.to_string()).text_wrapping(TextWrapping::Wrap).font_size(12.0).opacity(0.7);
         let demos = if demos_on {
@@ -1984,11 +2177,11 @@ impl Settings {
             let (d, usual) = (self.m.config.demos(), pms::config::Demos::default());
             let mut cards = vec![
                 row("demos.when", d.when != usual.when, Some(act(cx, |s| s.m.demos().when = pms::config::Demos::default().when)), choice(cx, &d.when, copy::DEMOS_WHEN, |s, v| s.m.demos().when = v)),
-                row("demos.every_hours", d.every_hours != usual.every_hours, Some(act(cx, move |s| s.m.demos().every_hours = usual.every_hours)), number(cx, f64::from(d.every_hours), 1.0, 168.0, "h", |s, v| s.m.demos().every_hours = v as u32)),
-                row("demos.at_once", d.at_once != usual.at_once, Some(act(cx, move |s| s.m.demos().at_once = usual.at_once)), number(cx, f64::from(d.at_once), 1.0, 50.0, "", |s, v| s.m.demos().at_once = v as u32)),
-                row("demos.gap_seconds", d.gap_seconds != usual.gap_seconds, Some(act(cx, move |s| s.m.demos().gap_seconds = usual.gap_seconds)), number(cx, f64::from(d.gap_seconds), 1.0, 60.0, "s", |s, v| s.m.demos().gap_seconds = v as u32)),
-                row("demos.most", d.most != usual.most, Some(act(cx, move |s| s.m.demos().most = usual.most)), number(cx, f64::from(d.most), 1.0, 500.0, "", |s, v| s.m.demos().most = v as u32)),
-                row("demos.list_days", d.list_days != usual.list_days, Some(act(cx, move |s| s.m.demos().list_days = usual.list_days)), number(cx, f64::from(d.list_days), 1.0, 90.0, "", |s, v| s.m.demos().list_days = v as u32)),
+                row("demos.every_hours", d.every_hours != usual.every_hours, Some(act(cx, move |s| s.m.demos().every_hours = usual.every_hours)), number(cx, f64::from(d.every_hours), f64::from(pms::config::DEMOS_EVERY_HOURS.0), f64::from(pms::config::DEMOS_EVERY_HOURS.1), "h", |s, v| s.m.demos().every_hours = v as u32)),
+                row("demos.at_once", d.at_once != usual.at_once, Some(act(cx, move |s| s.m.demos().at_once = usual.at_once)), number(cx, f64::from(d.at_once), f64::from(pms::config::DEMOS_AT_ONCE.0), f64::from(pms::config::DEMOS_AT_ONCE.1), "", |s, v| s.m.demos().at_once = v as u32)),
+                row("demos.gap_seconds", d.gap_seconds != usual.gap_seconds, Some(act(cx, move |s| s.m.demos().gap_seconds = usual.gap_seconds)), number(cx, f64::from(d.gap_seconds), f64::from(pms::config::DEMOS_GAP_SECONDS.0), f64::from(pms::config::DEMOS_GAP_SECONDS.1), "s", |s, v| s.m.demos().gap_seconds = v as u32)),
+                row("demos.most", d.most != usual.most, Some(act(cx, move |s| s.m.demos().most = usual.most)), number(cx, f64::from(d.most), f64::from(pms::config::DEMOS_MOST.0), f64::from(pms::config::DEMOS_MOST.1), "", |s, v| s.m.demos().most = v as u32)),
+                row("demos.list_days", d.list_days != usual.list_days, Some(act(cx, move |s| s.m.demos().list_days = usual.list_days)), number(cx, f64::from(d.list_days), f64::from(pms::config::DEMOS_LIST_DAYS.0), f64::from(pms::config::DEMOS_LIST_DAYS.1), "", |s, v| s.m.demos().list_days = v as u32)),
                 row("demos.fired_at_least", d.fired_at_least != usual.fired_at_least, Some(act(cx, move |s| s.m.demos().fired_at_least = usual.fired_at_least)), number(cx, f64::from(d.fired_at_least), 0.0, 1000.0, "", |s, v| s.m.demos().fired_at_least = v as u32)),
             ];
             cards.extend(demo_cards(d.fired_at_least));
@@ -2080,13 +2273,24 @@ impl Settings {
             )));
         } else {
             // A list whose rows can be dragged into another order, each with its arrows as well: for the keyboard, and for a step.
+            // Each favorite's own picture is left of its name, with the same room kept on a row that has none, so that the names
+            // stay in line; with the pictures switched off, there's no room for one on any row.
+            let pictured = self.m.config.twatch.as_ref().is_none_or(|t| t.faces);
+            let room = f64::from(crate::faces::SIZE);
             let mut rows = Vec::new();
             for (i, handle) in list.iter().enumerate() {
                 let swap = move |s: &mut Settings, other: usize| s.m.swap_favorites(i, other);
-                let line = Grid::new().columns([GridLength::Pixel(28.0), GridLength::Pixel(230.0), GridLength::Auto]).children((
+                let place = Border::new().grid_column(1).width(room).height(room).corner_radius(CornerRadius::uniform(room / 2.0)).horizontal_alignment(HorizontalAlignment::Left).vertical_alignment(VerticalAlignment::Center);
+                // The file is one the daemon made itself (faces.rs): its bytes, the same ones each time, so the picture isn't made again.
+                let face: View = match crate::faces::face(handle).filter(|_| pictured) {
+                    Some(face) => place.content(Image::new().source_data(EncodedImage::new(face.png)).width(room).height(room)),
+                    None => place.background(Brush::Solid(parse_color("#18FFFFFF"))).opacity(if pictured { 1.0 } else { 0.0 }).into(),
+                };
+                let line = Grid::new().columns([GridLength::Pixel(28.0), GridLength::Pixel(if pictured { room + 10.0 } else { 0.0 }), GridLength::Pixel(230.0), GridLength::Auto]).children((
                     TextBlock::new().grid_column(0).text(format!("{}", i + 1)).opacity(0.6).vertical_alignment(VerticalAlignment::Center),
-                    TextBlock::new().grid_column(1).text(handle.clone()).vertical_alignment(VerticalAlignment::Center),
-                    StackPanel::new().grid_column(2).orientation(Orientation::Horizontal).spacing(8.0).children((
+                    face,
+                    TextBlock::new().grid_column(2).text(handle.clone()).vertical_alignment(VerticalAlignment::Center),
+                    StackPanel::new().grid_column(3).orientation(Orientation::Horizontal).spacing(8.0).children((
                         Button::new().is_enabled(i > 0).on_click(act(cx, move |s| swap(s, i.wrapping_sub(1)))).content("\u{25B2}").tooltip(s::FAVORITES_HIGHER.t()),
                         Button::new().is_enabled(i + 1 < list.len()).on_click(act(cx, move |s| swap(s, i + 1))).content("\u{25BC}").tooltip(s::FAVORITES_LOWER.t()),
                         Button::new()
@@ -2141,6 +2345,7 @@ impl Settings {
         let d = self.m.baseline.twatch.clone().unwrap_or_default();
         let (top, more, more_on) = (d.top_quality.clone(), d.more_sets, d.more_sets_on);
         let (notify, reset_top) = (d.notify_live, top.clone());
+        let faces = d.faces;
         let (volume, fps) = (d.volume, d.frame_rate);
         let (higher, check, check_extra) = (d.higher_favorite.clone(), d.check_seconds, d.check_extra_seconds);
         let reset_higher = higher.clone();
@@ -2150,6 +2355,7 @@ impl Settings {
             row("twatch.check_seconds", t.check_seconds != check, Some(act(cx, move |s| s.m.twatch().check_seconds = check)), choice(cx, &t.check_seconds.to_string(), &copy::TWATCH_CHECKS, |s, v| s.m.twatch().check_seconds = v.parse().unwrap_or(pms::twatch::live::USUAL_CHECK))),
             row("twatch.check_extra_seconds", t.check_extra_seconds != check_extra, Some(act(cx, move |s| s.m.twatch().check_extra_seconds = check_extra)), choice(cx, &t.check_extra_seconds.to_string(), &copy::TWATCH_CHECK_EXTRAS, |s, v| s.m.twatch().check_extra_seconds = v.parse().unwrap_or(pms::twatch::live::USUAL_CHECK_EXTRA))),
             row("twatch.notify_live", t.notify_live != notify, Some(act(cx, move |s| s.m.twatch().notify_live = notify)), toggle(cx, t.notify_live, |s, v| s.m.twatch().notify_live = v)),
+            row("twatch.faces", t.faces != faces, Some(act(cx, move |s| s.m.twatch().faces = faces)), toggle(cx, t.faces, |s, v| s.m.twatch().faces = v)),
             row("twatch.volume", t.volume != volume, Some(act(cx, move |s| s.m.twatch().volume = volume)), number(cx, f64::from(t.volume), 0.0, 100.0, "%", |s, v| s.m.twatch().volume = v as u32)),
             row("twatch.top_quality", t.top_quality != top, Some(act(cx, move |s| s.m.twatch().top_quality = reset_top.clone())), choice(cx, &t.top_quality, &copy::TWATCH_QUALITIES, |s, v| s.m.twatch().top_quality = v)),
             row("twatch.frame_rate", t.frame_rate != fps, Some(act(cx, move |s| s.m.twatch().frame_rate = fps)), choice(cx, &t.frame_rate.to_string(), &copy::TWATCH_FRAME_RATES, move |s, v| s.m.twatch().frame_rate = v.parse().unwrap_or(fps))),
@@ -2288,21 +2494,12 @@ impl Settings {
     /// Using protection: a switch for each helper's sandbox, what it keeps the helper from, and what went wrong, if anything did.
     fn sandbox(&self, cx: &Cx) -> View {
         use pms::sandbox::Helper;
-        let wanted = self.m.config.sandbox.clone().unwrap_or_default();
         let mut cards: Vec<View> = Vec::new();
         for helper in Helper::ALL {
             let id = format!("sandbox.{}", helper.key());
-            let on = wanted.on(helper);
-            let set = move |s: &mut Settings, v: bool| {
-                let b = s.m.sandboxes();
-                match helper {
-                    Helper::Twatch => b.twatch = v,
-                    Helper::Streamlink => b.streamlink = v,
-                    Helper::Poom => b.poom = v,
-                    Helper::Fetch => b.fetch = v,
-                }
-            };
-            cards.push(row(&id, on, Some(act(cx, move |s| set(s, false))), toggle(cx, on, set)));
+            // Changed is being other than it ships, which is on: Reset shows for one that's been let out, and puts it back in.
+            let (on, usual) = self.m.sandbox(helper);
+            cards.push(row(&id, on != usual, Some(act(cx, move |s| s.m.set_sandbox(helper, usual))), toggle(cx, on, move |s, v| s.m.set_sandbox(helper, v))));
             if let Some(why) = pms::sandbox::trouble(helper).filter(|_| on) {
                 cards.push(TextBlock::new().text(s::SANDBOX_TROUBLE.with(&[("why", &why)])).text_wrapping(TextWrapping::Wrap).font_size(12.0).foreground(Brush::Theme(ThemeBrush::SystemCritical)).margin(Thickness::new(18.0, 0.0, 18.0, 6.0)).into());
             }
@@ -2363,6 +2560,57 @@ impl Settings {
                     }),
                 ),
                 row(
+                    "toasts.pimped_rings",
+                    t.pimped_rings != d.pimped_rings,
+                    {
+                        let to = d.pimped_rings.clone();
+                        Some(act(cx, move |s| {
+                            if let Some(t) = s.m.config.toasts.as_mut() {
+                                t.pimped_rings = to.clone();
+                            }
+                        }))
+                    },
+                    choice(cx, &t.pimped_rings, copy::RINGS, |s, v| {
+                        if let Some(t) = s.m.config.toasts.as_mut() {
+                            t.pimped_rings = v;
+                        }
+                    }),
+                ),
+                row(
+                    "toasts.ptv_style",
+                    t.ptv_style != d.ptv_style,
+                    {
+                        let to = d.ptv_style.clone();
+                        Some(act(cx, move |s| {
+                            if let Some(t) = s.m.config.toasts.as_mut() {
+                                t.ptv_style = to.clone();
+                            }
+                        }))
+                    },
+                    choice(cx, &t.ptv_style, copy::PTV_STYLES, |s, v| {
+                        if let Some(t) = s.m.config.toasts.as_mut() {
+                            t.ptv_style = v;
+                        }
+                    }),
+                ),
+                row(
+                    "toasts.source",
+                    t.source != d.source,
+                    {
+                        let to = d.source.clone();
+                        Some(act(cx, move |s| {
+                            if let Some(t) = s.m.config.toasts.as_mut() {
+                                t.source = to.clone();
+                            }
+                        }))
+                    },
+                    choice(cx, &t.source, copy::SOURCES, |s, v| {
+                        if let Some(t) = s.m.config.toasts.as_mut() {
+                            t.source = v;
+                        }
+                    }),
+                ),
+                row(
                     "toasts.position",
                     t.position != d.position,
                     {
@@ -2396,14 +2644,35 @@ impl Settings {
                         }
                     }),
                 ),
-                wide_row("toasts.ignore", !t.ignore.is_empty(), Some(act(cx, |s| {
-                    if let Some(t) = s.m.config.toasts.as_mut() {
-                        t.ignore.clear();
-                    }
-                })), list(cx, &t.ignore, ListAt::ToastsIgnore, s::TOASTS_FOR_EXAMPLE_TEAMS.t(), false)),
             ]);
+            cards.push(self.sample_cards(cx));
+            cards.push(wide_row("toasts.ignore", !t.ignore.is_empty(), Some(act(cx, |s| {
+                if let Some(t) = s.m.config.toasts.as_mut() {
+                    t.ignore.clear();
+                }
+            })), list(cx, &t.ignore, ListAt::ToastsIgnore, s::TOASTS_FOR_EXAMPLE_TEAMS.t(), false)));
         }
         StackPanel::new().spacing(4.0).children((heading(copy::TOASTS), group_reset(cx, s::TOASTS_TASKBAR_NOTIFICATIONS.t(), Section::Toasts, self.m.at_default(Section::Toasts), cards)))
+    }
+
+    /// The buttons that show a sample of each kind of card in the taskbar, now: under their text, as four buttons are too wide to
+    /// sit beside it (`wide_row` does the same); and under them, why they can't be selected or what the last one came to.
+    fn sample_cards(&self, cx: &Cx) -> View {
+        let running = self.m.daemon_running;
+        let buttons: Vec<View> = copy::SAMPLE_CARDS
+            .iter()
+            .map(|(kind, label)| {
+                let kind = *kind;
+                Button::new().is_enabled(running).on_click(act(cx, move |s| s.m.try_card(kind))).content(label.t())
+            })
+            .collect();
+        let text = children(text_panel(), card_lines(copy::TOASTS_TEST.0.t(), copy::TOASTS_TEST.1.t(), None));
+        let mut parts = vec![text, children(StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0), buttons)];
+        if let Some((said, wrong)) = self.m.card_line() {
+            let line = TextBlock::new().text(said).text_wrapping(TextWrapping::Wrap).font_size(12.0);
+            parts.push(if wrong { line.foreground(Brush::Theme(ThemeBrush::SystemCritical)).into() } else { line.opacity(0.8).into() });
+        }
+        card(children(StackPanel::new().spacing(12.0), parts))
     }
 }
 
@@ -2411,7 +2680,7 @@ impl Settings {
 /// little to them, which shows as a shade lighter on a dark window and a shade darker on a light one.
 const TABLE_COLUMNS: [GridLength; 8] = [
     GridLength::STAR,
-    GridLength::Pixel(62.0),
+    GridLength::Pixel(CPU_COLUMN),
     GridLength::Pixel(82.0),
     GridLength::Pixel(56.0),
     GridLength::Pixel(106.0),
@@ -2419,11 +2688,93 @@ const TABLE_COLUMNS: [GridLength; 8] = [
     GridLength::Pixel(80.0),
     GridLength::Pixel(92.0),
 ];
+/// The table of what each process asks of Windows: a name, and a column for each of copy.rs's `ACTIVITY_COLUMNS`.
+const ACTIVITY_COLUMNS: [GridLength; 7] = [GridLength::STAR, GridLength::Pixel(CPU_COLUMN), GridLength::Pixel(76.0), GridLength::Pixel(76.0), GridLength::Pixel(76.0), GridLength::Pixel(76.0), GridLength::Pixel(84.0)];
+/// The whole PC's tiles, under the table of what each process asks of Windows: how big a figure is, and how much room a tile has
+/// with the gap after it (DIPs).
+const PC_FIGURE: f64 = 24.0;
+const PC_TILE: (f64, f64) = (172.0, 74.0);
+/// How wide either table's column for a share of the processors is, where it's one figure.
+const CPU_COLUMN: f64 = 62.0;
+
+/// How wide each of a share of the processors' two figures is, where it's two: as narrow as "100.0%" allows, as the room
+/// for them comes out of the names' column.
+const CPU_HALF: f64 = 54.0;
+
+/// The processes' table's columns: the share of the processors is the second, wider where it's `two` figures. There the
+/// memory, the card's memory and the sandbox give up a little each, so that the names still have room on one line
+/// (pms-pimpbox.exe, two steps in, was broken across two).
+fn table_columns(two: bool) -> [GridLength; 8] {
+    let mut columns = TABLE_COLUMNS;
+    if two {
+        (columns[1], columns[2], columns[5], columns[7]) = (GridLength::Pixel(2.0 * CPU_HALF), GridLength::Pixel(74.0), GridLength::Pixel(90.0), GridLength::Pixel(84.0));
+    }
+    columns
+}
+
+/// The same for the table of what each process asks of Windows.
+fn activity_columns(two: bool) -> [GridLength; 7] {
+    let mut columns = ACTIVITY_COLUMNS;
+    columns[1] = GridLength::Pixel(if two { 2.0 * CPU_HALF } else { CPU_COLUMN });
+    columns
+}
+
+/// A dotted line down the left of a table's column, for two columns that are halves of one thing: the two of a card's memory
+/// commit, and the two of a share of the processors. XAML's dashed strokes aren't to be had here (windows-reactor's brushes
+/// are solid, and its shapes have no dashes), so the dots are pieces of the line: a grid of rows all the same height, every
+/// other one filled, which share out whatever height the row has. Nothing in it has a height of its own, so it never makes a
+/// row taller.
+fn dotted(column: i32) -> View {
+    Grid::new()
+        .grid_column(column)
+        .width(1.0)
+        .horizontal_alignment(HorizontalAlignment::Left)
+        .rows(vec![GridLength::STAR; 2 * TABLE_DOTS - 1])
+        .keyed_children((0..TABLE_DOTS).map(|i| KeyedView::new(i.to_string(), Border::new().grid_row(2 * i as i32).background(Brush::Solid(TABLE_LINE)))))
+}
+
+/// A table's cell, in `column`, for a share of the processors that's two figures (copy.rs's `Cpu::Two`): what was had on the
+/// performance cores and what on the efficient ones, each in its half, with the column's line at the left and a dotted one
+/// between the two, as the two halves of a card's memory commit have.
+fn halves(column: i32, performance: View, efficient: View) -> View {
+    let half = |content: View, at: i32| -> View { Border::new().grid_column(at).padding(Thickness::xy(6.0, 4.0)).content(content) };
+    Border::new()
+        .grid_column(column)
+        .border_brush(Brush::Solid(TABLE_LINE))
+        .border_thickness(Thickness::new(1.0, 0.0, 0.0, 0.0))
+        .content(Grid::new().columns([GridLength::STAR, GridLength::STAR]).children((half(performance, 0), dotted(1), half(efficient, 1))))
+}
+
+/// A figure of a table: each of its digits in a place as wide as any other's, so that figures line up under each other and
+/// don't shift about as they change; its unit after it, in a place of its own, where it has one. None of something, to the
+/// last place shown, is said quietly: 0.00% of a processor like 0.0 MB. None for a text that doesn't begin with a figure.
+fn places(text: &str) -> Option<View> {
+    let figures = text.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(text.len());
+    let (figures, unit) = (&text[..figures], text[figures..].trim());
+    if figures.is_empty() {
+        return None;
+    }
+    let nothing = figures.chars().all(|c| c == '0' || c == '.');
+    let place = |c: String, wide: f64| -> View { Border::new().width(wide).content(TextBlock::new().text(c).font_size(TABLE_TEXT).horizontal_alignment(HorizontalAlignment::Center)) };
+    let mut places: Vec<View> = figures.chars().map(|c| place(c.to_string(), if c == '.' { 3.0 } else { 6.5 })).collect();
+    if !unit.is_empty() {
+        places.push(place(unit.to_string(), if unit == "%" { 11.0 } else { 22.0 }));
+    }
+    Some(
+        StackPanel::new()
+            .orientation(Orientation::Horizontal)
+            .horizontal_alignment(HorizontalAlignment::Right)
+            .vertical_alignment(VerticalAlignment::Center)
+            .opacity(if nothing { 0.32 } else { 1.0 })
+            .keyed_children(places.into_iter().enumerate().map(|(i, v)| KeyedView::new(i.to_string(), v))),
+    )
+}
+
 /// The processes' table's column of what's resident on the cards, after the commit's.
 const RESIDENT: i32 = 6;
 /// The size of the processes' table's text.
 const TABLE_TEXT: f64 = 11.0;
-/// How many dots the line between the commit and what's resident has in a row.
+/// How many dots the line between the commit and what's resident has in a row, and the one between the two kinds of core.
 const TABLE_DOTS: usize = 5;
 
 /// A process's sandbox, as the processes' table shows it: in short, and all of it, for its tooltip.

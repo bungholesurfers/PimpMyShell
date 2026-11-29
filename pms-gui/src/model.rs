@@ -151,6 +151,9 @@ pub struct Running {
     pub depth: usize,
     /// Its share of all the processors since the look before: none yet, the first time it's seen.
     pub cpu: Option<f32>,
+    /// That share as two, what it had on the performance cores and on the efficient ones: only on a PC that has both kinds
+    /// (`Model::cores`), and none for a process Windows won't say it of, whose share stays the one figure.
+    pub split: Option<pms::cores::Split>,
     /// Its own memory, in bytes.
     pub memory: u64,
     /// How much of the graphics card it's using, which of its engines, and how many bytes of the card's own memory: none
@@ -158,8 +161,12 @@ pub struct Running {
     pub gpu: Option<pms::procs::GpuUse>,
     /// What it is, where its name doesn't say enough.
     pub about: &'static str,
+    /// What its name says to whoever points at it, where there's more to say: Explorer's, of PimpMyShell's TAPs in it.
+    pub hint: String,
     /// The sandbox it's in, as its own token says: None where it can't be asked.
     pub sandbox: Option<pms::sandbox::Sandbox>,
+    /// How often it's been asking things of Windows, over the last few looks: none unless that's being counted (`counting`).
+    pub activity: Option<pms::activity::Rates>,
 }
 
 pub struct Model {
@@ -202,6 +209,8 @@ pub struct Model {
     /// What's wrong with the file. While there is something, nothing here is saved: it's someone's work.
     pub problem: Option<pms::problem::Problem>,
     pub daemon_running: bool,
+    /// What the last sample card asked for came to (`try_card`), and whether that's that it couldn't be asked for.
+    pub card_note: (String, bool),
     pub autostart: String,
     pub last_log: String,
     pub polled: Instant,
@@ -213,17 +222,47 @@ pub struct Model {
     pub theirs: Vec<Running>,
     /// How much of the graphics card each process is using: looked at each time the processes are.
     gpus: Option<pms::procs::Gpus>,
+    /// The TAPs the taskbar's Explorer has loaded, as the last look at its modules found them, with that Explorer's pid: a look
+    /// made on a thread of its own each time the processes are looked at, as it walks a few hundred modules (some milliseconds),
+    /// and shown at the next. `looking_at_taps` while one's under way.
+    taps: Arc<Mutex<Option<TapsIn>>>,
+    looking_at_taps: Arc<std::sync::atomic::AtomicBool>,
     /// The processes are on show (the page they're on is): only then are they counted, which isn't free.
     pub watching_procs: bool,
     /// How much dedicated memory the graphics cards have in use in all, in bytes: what's really on them.
     pub cards_in_use: Option<u64>,
-    /// How long each had had a processor at that look, and when that was.
-    procs_before: (Vec<(u32, u64)>, Instant),
+    /// How long each had had a processor at that look, and when that was; with what it had had on each kind of core, on a
+    /// PC that has both.
+    procs_before: (Vec<(u32, u64, Option<pms::cores::Had>)>, Instant),
+    /// How a process's share of the processors is shown on this PC, as of the last look: as one figure, or as two.
+    pub cores: pms::cores::How,
+    /// What each process asks of Windows is to be counted: a switch on the General page, which nothing saves, so that it's
+    /// off whenever the settings open. It's counted only while the processes are on show as well (`watching_procs`).
+    pub counting: bool,
+    /// The looks that counting has taken so far. There's one only while it's counting: without it nothing's asked of
+    /// Windows for this, and nothing's kept.
+    watch: Option<pms::activity::Watch>,
+    /// The same for the thread of Explorer's that draws the taskbar, and for the whole PC: none unless it's being counted.
+    pub taskbar: Option<pms::activity::ThreadRates>,
+    pub pc: Option<pms::activity::PcRates>,
     pub update: Arc<Mutex<Update>>,
+    /// What the console's kept compiled, as it was at the last look (`look_at_shaders`): when its page opens, after it's cleared,
+    /// and with each look at PimpMyShell while the page shows. Never as a window's drawn: that's every frame, for one of them.
+    pub shaders: pms::wads::Kept,
+    /// The page that shows them is on show.
+    watching_shaders: bool,
     /// The file as we last read or wrote it. Others write it too (you in an editor, the daemon with the answer to its
     /// question or a notice's *Keep Windows notifications*): `follow_disk` notices.
     disk: Option<String>,
 }
+
+/// What the last look at an Explorer's modules found of PimpMyShell's TAPs (none where they couldn't be listed), and which Explorer.
+type TapsIn = (u32, Option<pms::system::Taps>);
+
+/// How often the windows look in on PimpMyShell: whether it runs, and its processes while they're on show.
+pub const POLL_EVERY: Duration = Duration::from_secs(2);
+/// How long after counting's switched on its first look is taken (`set_counting`).
+const COUNT_AFTER: Duration = Duration::from_millis(800);
 
 const SAVES: s::Id = s::MODEL_SAVES;
 const NOT_SAVING: s::Id = s::MODEL_NOT_SAVING;
@@ -275,16 +314,26 @@ impl Model {
             message,
             problem,
             daemon_running: false,
+            card_note: Default::default(),
             autostart: String::new(),
             last_log: String::new(),
             polled: Instant::now() - Duration::from_secs(10),
             procs: Vec::new(),
             theirs: Vec::new(),
             gpus: None,
+            taps: Arc::default(),
+            looking_at_taps: Arc::default(),
             watching_procs: true,
             cards_in_use: None,
             procs_before: (Vec::new(), Instant::now()),
+            cores: pms::cores::How::Whole,
+            counting: false,
+            watch: None,
+            taskbar: None,
+            pc: None,
             update: Arc::default(),
+            shaders: pms::wads::kept_shaders_in(&pms::wads::shaders()),
+            watching_shaders: false,
             disk: on_disk(&path_read),
         };
         gui.proxy_text = shown_proxy(&gui.config);
@@ -298,36 +347,128 @@ impl Model {
 
     pub fn poll_daemon(&mut self) {
         self.daemon_running = pms::daemon::running();
+        // What a daemon that's gone was asked says nothing about the next one.
+        if !self.daemon_running {
+            self.card_note = Default::default();
+        }
         self.autostart = pms::daemon::autostart(&["status".into()]).unwrap_or_default();
         let log = pms_tap::logfile::Log::Daemon.path();
         self.last_log = std::fs::read_to_string(log).ok().and_then(|t| t.lines().last().map(str::to_string)).unwrap_or_default();
         self.polled = Instant::now();
+        // The console may have compiled its shader since: it's a look at a folder's list, and only while that's on show.
+        if self.watching_shaders {
+            self.look_at_shaders();
+        }
         if !self.watching_procs {
+            // Nobody's looking at them: nothing's counted, and what was is let go, to start afresh when somebody is.
+            self.forget_activity();
             self.follow_disk();
             return;
         }
         if self.gpus.is_none() {
             self.gpus = pms::procs::Gpus::new();
         }
-        let (now, before) = (pms::procs::ours(), &self.procs_before);
+        // One look at what's running serves for all of it: ours, Explorer and the Desktop Window Manager, and what they ask.
+        let look = pms::procs::Look::new();
+        let now = look.ours();
+        let explorer = look.shell();
+        let shell = explorer.as_ref().map(|p| p.pid);
+        let theirs: Vec<(pms::procs::Proc, &'static str)> = [explorer.map(|p| (p, "")), look.dwm().map(|p| (p, pms::procs::DWM_IS.t()))].into_iter().flatten().collect();
+        let activity = if self.counting {
+            let all: Vec<&pms::procs::Proc> = now.iter().chain(theirs.iter().map(|(p, _)| p)).collect();
+            Some(self.watch.get_or_insert_with(pms::activity::Watch::new).look(&look, &all))
+        } else {
+            self.forget_activity();
+            None
+        };
+        let before = &self.procs_before;
         let apart = before.1.elapsed();
+        // On a PC with both kinds of core, what each has had on each kind: asked of the process itself, and of none on any
+        // other PC.
+        self.cores = pms::cores::how();
+        let cores = self.cores;
+        let had: Vec<(u32, Option<pms::cores::Had>)> = now.iter().chain(theirs.iter().map(|(p, _)| p)).map(|p| (p.pid, pms::cores::had(p.pid, cores))).collect();
+        let had_now = |pid: u32| had.iter().find(|(p, _)| *p == pid).and_then(|(_, had)| *had);
         let graphics = self.gpus.as_mut().map(pms::procs::Gpus::look);
         self.cards_in_use = self.gpus.as_ref().and_then(pms::procs::Gpus::in_use);
-        let running = |p: &pms::procs::Proc, about: &'static str| Running {
-            name: if p.pid == std::process::id() { format!("{} {}", p.name, HERE.t()) } else { p.name.clone() },
-            depth: p.depth,
-            cpu: before.0.iter().find(|(pid, _)| *pid == p.pid).map(|(_, busy)| pms::procs::share(*busy, p.busy, apart)),
-            memory: p.private,
-            // One that isn't using a card at all is using none of it: which is known, where the counters are.
-            gpu: graphics.as_ref().map(|g| g.get(&p.pid).cloned().unwrap_or_default()),
-            about,
-            sandbox: pms::sandbox::of_process(p.pid),
+        let running = |p: &pms::procs::Proc, about: &'static str| {
+            let was = before.0.iter().find(|(pid, ..)| *pid == p.pid);
+            let cpu = was.map(|(_, busy, _)| pms::procs::share(*busy, p.busy, apart));
+            let split = cpu.zip(was.and_then(|(.., had)| *had)).zip(had_now(p.pid)).and_then(|((cpu, before), now)| pms::cores::split(cpu, before, now));
+            Running {
+                name: if p.pid == std::process::id() { format!("{} {}", p.name, HERE.t()) } else { p.name.clone() },
+                depth: p.depth,
+                cpu,
+                split,
+                memory: p.private,
+                // One that isn't using a card at all is using none of it: which is known, where the counters are.
+                gpu: graphics.as_ref().map(|g| g.get(&p.pid).cloned().unwrap_or_default()),
+                about,
+                hint: String::new(),
+                sandbox: pms::sandbox::of_process(p.pid),
+                // One that's only now there has nothing to say until the next look.
+                activity: activity.as_ref().map(|a| a.procs.get(&p.pid).copied().unwrap_or(pms::activity::Rates::SOON)),
+            }
         };
-        let theirs: Vec<(pms::procs::Proc, &'static str)> = [pms::procs::shell().map(|p| (p, "")), pms::procs::dwm().map(|p| (p, pms::procs::DWM_IS.t()))].into_iter().flatten().collect();
         self.procs = now.iter().map(|p| running(p, "")).collect();
         self.theirs = theirs.iter().map(|(p, about)| running(p, about)).collect();
-        self.procs_before = (now.iter().chain(theirs.iter().map(|(p, _)| p)).map(|p| (p.pid, p.busy)).collect(), Instant::now());
+        // Explorer's row says whether PimpMyShell's TAP is in it: the TAP serves its pipe for the daemon that's running, which is
+        // a look at the pipes' folder; and how many Explorer has loaded, as the last look at its modules found (none yet for an
+        // Explorer that hasn't been looked at), with the next look started now.
+        if let Some(shell) = shell {
+            let serving = self.daemon_running && pms::tap_serving();
+            let taps = self.taps.lock().unwrap_or_else(std::sync::PoisonError::into_inner).filter(|(pid, _)| *pid == shell).and_then(|(_, taps)| taps);
+            let (name, hint) = copy::explorer(serving, taps);
+            // Explorer's is the first of theirs, whenever there's a taskbar.
+            if let Some(row) = self.theirs.first_mut() {
+                (row.name, row.hint) = (name, hint);
+            }
+            self.look_at_taps(shell);
+        }
+        self.procs_before = (now.iter().chain(theirs.iter().map(|(p, _)| p)).map(|p| (p.pid, p.busy, had_now(p.pid))).collect(), Instant::now());
+        self.taskbar = activity.as_ref().and_then(|a| a.taskbar);
+        self.pc = activity.map(|a| a.pc);
         self.follow_disk();
+    }
+
+    /// Has the TAPs Explorer `pid` has loaded counted, on a thread of its own, unless that's being done already: for the next look.
+    fn look_at_taps(&self, pid: u32) {
+        use std::sync::atomic::Ordering;
+        if self.looking_at_taps.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let (taps, looking) = (self.taps.clone(), self.looking_at_taps.clone());
+        let started = std::thread::Builder::new().name("taps".into()).spawn(move || {
+            let found = pms::system::taps_in(pid);
+            *taps.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((pid, found));
+            looking.store(false, Ordering::Release);
+        });
+        if started.is_err() {
+            self.looking_at_taps.store(false, Ordering::Release);
+        }
+    }
+
+    /// What each process asks of Windows is counted from now on, or isn't any more. Its first look comes with the next look
+    /// at PimpMyShell, which is brought forward to now; the figures come with the one after, as a figure takes two.
+    pub fn set_counting(&mut self, on: bool) {
+        self.counting = on;
+        if on {
+            // Not quite now: the switch's own animation, and the table coming up, are some frames of the settings' own (a burst at
+            // the display's rate, measured at about 0.4 s), which are what switching it on did, not what's going on to be counted.
+            self.polled = Instant::now() - POLL_EVERY + COUNT_AFTER;
+        } else {
+            self.forget_activity();
+        }
+    }
+
+    /// Nothing's counted now: the looks so far are let go, and with them every figure they made.
+    fn forget_activity(&mut self) {
+        if self.watch.take().is_some() {
+            (self.taskbar, self.pc) = (None, None);
+            for p in self.procs.iter_mut().chain(&mut self.theirs) {
+                p.activity = None;
+            }
+        }
     }
 
     /// The config as edited, with the counter rows folded back in.
@@ -381,7 +522,15 @@ impl Model {
             }
             self.checked = Some(config.clone());
         }
+        // From the look at what's on disk to the save, the daemon doesn't write the file (what a TV's remote asked for).
+        let _writing = config::WriteLock::take();
         if !self.follow_disk() {
+            return;
+        }
+        // A newer PimpMyShell's settings, which this one doesn't wholly know: saving would leave out what it doesn't.
+        if config::newer(&self.path).is_some() {
+            self.message = (s::MODEL_NEWER.t().to_string(), true);
+            self.saved = text; // don't retry until the next edit
             return;
         }
         // Keep the hand-written original (with its comments) the first time we overwrite it.
@@ -461,6 +610,32 @@ impl Model {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (s::MODEL_NO_SHADERS.t().to_string(), false),
             Err(e) => (s::MODEL_COULDNT_CLEAR.with(&[("what", &pms::shown(&kept)), ("why", &e)]), true),
         };
+        // What's said to be kept is what's left.
+        self.look_at_shaders();
+    }
+
+    /// Looks at what the console's kept compiled: a handful of small files, counted by their folder's list.
+    pub fn look_at_shaders(&mut self) {
+        self.shaders = pms::wads::kept_shaders_in(&pms::wads::shaders());
+    }
+
+    /// Says whether the page that shows what the console's kept compiled is on show: it's looked at as the page comes up, and
+    /// then with each look at PimpMyShell (`poll_daemon`) for as long as it stays.
+    pub fn watch_shaders(&mut self, showing: bool) {
+        if showing && !self.watching_shaders {
+            self.look_at_shaders();
+        }
+        self.watching_shaders = showing;
+    }
+
+    /// The folder the console keeps them in, in Explorer: once there is one. The console makes it when it first has something
+    /// to keep, and clearing takes it away again: until then there's nothing to show, and Explorer, asked for a folder that
+    /// isn't there, opens another.
+    pub fn show_shaders(&self) {
+        let kept = pms::wads::shaders();
+        if kept.is_dir() {
+            let _ = std::process::Command::new("explorer.exe").arg(kept).spawn();
+        }
     }
 
     /// Puts `name` in the console: the daemon notices.
@@ -492,6 +667,25 @@ impl Model {
     /// Its settings.
     pub fn sandboxes(&mut self) -> &mut pms::config::Sandboxes {
         self.config.sandbox.get_or_insert_with(Default::default)
+    }
+
+    /// Whether `helper` runs sandboxed, and whether it does as PimpMyShell ships (it does): its switch shows the first, and
+    /// its Reset, which is there only while the two differ, puts back the second. What the file spells out doesn't come
+    /// into it: a `[sandbox]` that says what's the default anyway is no change.
+    pub fn sandbox(&self, helper: pms::sandbox::Helper) -> (bool, bool) {
+        (self.config.sandboxed(helper), self.baseline.sandboxed(helper))
+    }
+
+    /// Puts `helper` in its sandbox, or lets it out.
+    pub fn set_sandbox(&mut self, helper: pms::sandbox::Helper, on: bool) {
+        use pms::sandbox::Helper;
+        let b = self.sandboxes();
+        match helper {
+            Helper::Twatch => b.twatch = on,
+            Helper::Streamlink => b.streamlink = on,
+            Helper::Poom => b.poom = on,
+            Helper::Fetch => b.fetch = on,
+        }
     }
 
     /// Which processes are in efficiency mode.
@@ -707,6 +901,27 @@ impl Model {
         });
     }
 
+    /// Asks the daemon for a sample card of `kind` in the taskbar, now. What's on the page is saved first, without waiting for
+    /// edits to settle, so that the card has the rings and the time the page shows: the daemon reads the file before it shows it.
+    pub fn try_card(&mut self, kind: pms::notices::Sample) {
+        self.save_now();
+        self.card_note = match pms::daemon::sample_card(kind) {
+            Ok(_) => (s::MODEL_CARD_ASKED.t().into(), false),
+            Err(_) if !pms::daemon::running() => (String::new(), false),
+            Err(e) => (s::MODEL_CARD_FAILED.with(&[("why", &e)]), true),
+        };
+        self.daemon_running = pms::daemon::running();
+    }
+
+    /// What to say under the buttons that try a card, and whether it's something wrong: why they can't be selected, or what the
+    /// last one came to.
+    pub fn card_line(&self) -> Option<(String, bool)> {
+        if !self.daemon_running {
+            return Some((s::TOASTS_TEST_NOT_RUNNING.t().into(), false));
+        }
+        Some(self.card_note.clone()).filter(|(said, _)| !said.is_empty())
+    }
+
     /// No TVs at all.
     pub fn remove_tvs(&mut self) {
         self.config.meters.retain(|m| !is_tv(m));
@@ -920,7 +1135,7 @@ impl Model {
         let b = self.baseline.clone();
         match section {
             Section::Taskbar => {
-                (c.theme, c.meter_height, c.bar_height, c.interval_ms, c.value_font, c.software_gpus) = (b.theme, b.meter_height, b.bar_height, b.interval_ms, b.value_font, b.software_gpus)
+                (c.theme, c.meter_height, c.bar_height, c.interval_ms, c.value_font, c.software_gpus, c.meter_top_users) = (b.theme, b.meter_height, b.bar_height, b.interval_ms, b.value_font, b.software_gpus, b.meter_top_users)
             }
             // Twatch TV's pictures are on this page too, without making a Twatch TV section where there isn't one.
             Section::Performance => {
@@ -1439,7 +1654,7 @@ mod tests {
         assert_eq!(m.kept(Section::Twatch), ["Your favorites"]);
         m.reset(Section::Twatch);
         let t = m.config.twatch.clone().unwrap();
-        assert_eq!((t.favorites, t.top_quality.as_str()), (vec!["crab".to_string()], "480p"));
+        assert_eq!((t.favorites, t.top_quality.as_str()), (vec!["crab".to_string()], pms::twatch::USUAL_QUALITY));
         std::fs::remove_file(&m.path).unwrap();
     }
 
@@ -1478,6 +1693,29 @@ mod tests {
         assert!(!m.warning(Section::Taskbar).contains("won't change"));
         assert!(m.warning(Section::Taskbar).starts_with("Everything in"));
         std::fs::remove_file(&m.path).unwrap();
+    }
+
+    #[test]
+    fn a_sandbox_is_changed_only_when_its_off() {
+        use pms::sandbox::Helper;
+        // A file that spells out what's the default anyway, every helper sandboxed: nothing's changed, so nothing has a Reset.
+        let path = std::env::temp_dir().join(format!("pms-gui-test-sandbox-{}.toml", std::process::id()));
+        std::fs::write(&path, "config_version = 2\n\n[sandbox]\ntwatch = true\nstreamlink = true\npoom = true\nfetch = true\n").unwrap();
+        let mut m = Model::open(path.clone());
+        assert!(m.config.sandbox.is_some(), "the file's own words were read");
+        for helper in Helper::ALL {
+            assert_eq!(m.sandbox(helper), (true, true), "{}: on, as it ships", helper.key());
+        }
+        assert!(!config::to_toml(&m.current()).unwrap().contains("sandbox"), "and saved, the file wouldn't say it again");
+        // One let out is a change, and the only one; put back, it's as it ships, and the file has nothing to say of it.
+        m.set_sandbox(Helper::Poom, false);
+        assert_eq!(Helper::ALL.map(|helper| m.sandbox(helper)), [(true, true), (true, true), (true, true), (false, true)]);
+        assert!(config::to_toml(&m.current()).unwrap().contains("[sandbox]\npoom = false\n"));
+        let usual = m.sandbox(Helper::Poom).1;
+        m.set_sandbox(Helper::Poom, usual);
+        assert_eq!(m.sandbox(Helper::Poom), (true, true));
+        assert!(!config::to_toml(&m.current()).unwrap().contains("sandbox"));
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]

@@ -7,6 +7,7 @@
 //! The pieces, each of which knows as little as it can about the others:
 //!
 //!   live.rs       who's live, how often to look, who goes on which set: decisions only
+//!   faces.rs      the favorites' own pictures, fetched now and then and kept for the cards, the remotes and the settings
 //!   look.rs       what a set draws itself
 //!   player.rs     the player process, and how high a stream may go
 //!   streamlink.rs (beside this) turning a channel into a stream
@@ -14,6 +15,7 @@
 //! This file runs them. One thread owns every set, and anything slow (a look, asking Streamlink, a picture) happens on a thread of
 //! its own and comes back as an `Event`, so that nothing that's drawing ever waits for the net.
 
+mod faces;
 pub mod live;
 mod look;
 mod player;
@@ -32,7 +34,7 @@ use crate::pressure::Pressure;
 use crate::streamlink::{self, Asked as Answer, Stream};
 use crate::tv::Canvas;
 use live::{Slot, Watch};
-use player::{Pace, Player, Quality, Said, Tier, Why};
+use player::{Fallback, Pace, Player, Quality, Said, Tier, Why};
 
 /// The most sets that can come and go, beside the one you put there.
 pub const MOST_MORE_SETS: u32 = 9;
@@ -50,8 +52,10 @@ const WANTED_FOR: Duration = Duration::from_secs(5);
 const ANNOUNCED: Duration = Duration::from_secs(8);
 /// How long before a favorite that went live is news again, if it drops out and comes back.
 const TOLD_AGAIN: Duration = Duration::from_secs(30 * 60);
-/// The highest qualities there are to choose from, lowest first.
-pub const QUALITIES: [&str; 5] = ["360p", "480p", "720p", "720p60", "1080p60"];
+/// The highest qualities there are to choose from, lowest first, and the one that's chosen unless you say. Twitch has 160p only
+/// for a stream it transcodes: one that has nothing as low as you've chosen plays the lowest it has (player::Pace).
+pub const QUALITIES: [&str; 6] = ["160p", "360p", "480p", "720p", "720p60", "1080p60"];
+pub const USUAL_QUALITY: &str = "160p";
 /// The most frames a second a set can be told to show (`frame_rate`): 0 is every one the stream has.
 pub const FRAME_RATES: [&str; 3] = ["0", "30", "15"];
 /// What a set looks at when it has nothing moving.
@@ -76,6 +80,9 @@ const NUMBER: i64 = 2500;
 const STILL_EVERY: Duration = Duration::from_secs(60);
 /// A stream that's sent no frames for this long has a problem.
 const NO_FRAMES: Duration = Duration::from_secs(20);
+/// And one that's sent none at all yet, for this long: longer than the player itself gives a stream to come (30 s for its
+/// first segment, and 10 s more for a picture), so that what the player makes of it, and does about it, is heard first.
+const NO_FIRST_FRAME: Duration = Duration::from_secs(45);
 /// How long to wait before trying again, after each failure in a row.
 const RETRIES: [Duration; 3] = [Duration::from_secs(10), Duration::from_secs(30), Duration::from_secs(60)];
 /// How often to see whether Streamlink has been fetched, while it's missing.
@@ -105,7 +112,7 @@ static NO_STREAMLINK: Mutex<(bool, bool)> = Mutex::new((false, false));
 /// so that losing it again is news.
 const TOLD_NO_STREAMLINK: &str = "streamlink-told.txt";
 /// What's been asked for that only the daemon can do.
-static ASKED: Mutex<Asked> = Mutex::new(Asked { add_set: false, more_sets: None, removed: Vec::new(), quality: 0, volume: 0, went_live: Vec::new() });
+static ASKED: Mutex<Asked> = Mutex::new(Asked { add_set: false, more_sets: None, removed: Vec::new(), quality: Vec::new(), volume: Vec::new(), went_live: Vec::new() });
 
 /// What the sets have asked of the daemon.
 #[derive(Default)]
@@ -117,10 +124,12 @@ pub struct Asked {
     pub more_sets: Option<(u32, bool)>,
     /// Sets to take off the taskbar, by name, and whether each is one that's always there (as opposed to coming and going).
     pub removed: Vec<(String, bool)>,
-    /// How many steps to move the highest quality, up or down.
-    pub quality: i32,
-    /// And the volume, by tens.
-    pub volume: i32,
+    /// The presses of the keys for a lower and a higher top quality, in the order they came: steps down (under 0) and up, each
+    /// run of presses the same way as one number. In order, and not their sum: each stops at its end, as the remote that showed
+    /// it did, so a press at an end (the lowest, where it starts) doesn't take back the next one the other way.
+    pub quality: Vec<i32>,
+    /// And the volume's, by tens.
+    pub volume: Vec<i32>,
     /// Favorites that have just gone live, for telling you about.
     pub went_live: Vec<String>,
 }
@@ -133,6 +142,22 @@ pub fn take_asked() -> Asked {
 fn ask(what: impl FnOnce(&mut Asked)) {
     if let Ok(mut asked) = ASKED.lock() {
         what(&mut asked);
+    }
+}
+
+/// How many times a key's been pressed between two looks at its screen's count of them, which goes round. A key for less or
+/// more steps once for each: two presses quicker than the sets are looked at were one step, and two on the remote that showed them.
+fn times(was: u32, now: u32) -> i32 {
+    i32::try_from(now.wrapping_sub(was)).unwrap_or(i32::MAX)
+}
+
+/// `by` more presses of a row's keys (of the one for less, under 0), after those in `steps`: with the last run, if that went the
+/// same way.
+fn stepped(steps: &mut Vec<i32>, by: i32) {
+    match steps.last_mut() {
+        Some(last) if (*last < 0) == (by < 0) => *last = last.saturating_add(by),
+        _ if by != 0 => steps.push(by),
+        _ => {}
     }
 }
 
@@ -246,24 +271,53 @@ pub fn add_set(config: &mut Config) {
     config.meters.insert(at + 1, set);
 }
 
-/// Moves the highest quality `by` steps, stopping at either end.
-pub fn step_quality(config: &mut Config, by: i32) {
-    if by != 0 {
+/// Moves the highest quality by each of `steps` in turn (the presses of its keys, as `Asked` keeps them), stopping at either end
+/// each time.
+pub fn step_quality(config: &mut Config, steps: &[i32]) {
+    if !steps.is_empty() {
         let t = config.twatch.get_or_insert_with(Default::default);
-        let at = QUALITIES.iter().position(|q| *q == t.top_quality).unwrap_or(1) as i32;
-        t.top_quality = QUALITIES[(at + by).clamp(0, QUALITIES.len() as i32 - 1) as usize].to_string();
+        t.top_quality = steps.iter().fold(t.top_quality.clone(), |top, by| quality_after(&top, *by));
     }
 }
 
-/// Steps every set's volume `by` tens, from 0 to 100.
-pub fn step_volume(config: &mut Config, by: i32) {
-    if by != 0 {
+/// The highest quality `by` steps from `top`, stopping at either end. One that isn't any of them steps from the usual.
+fn quality_after(top: &str, by: i32) -> String {
+    let at = QUALITIES.iter().position(|q| *q == top).or_else(|| QUALITIES.iter().position(|q| *q == USUAL_QUALITY)).unwrap_or(0) as i32;
+    QUALITIES[(at + by).clamp(0, QUALITIES.len() as i32 - 1) as usize].to_string()
+}
+
+/// Steps every set's volume by each of `steps` in turn, in tens, from 0 to 100.
+pub fn step_volume(config: &mut Config, steps: &[i32]) {
+    if !steps.is_empty() {
         let t = config.twatch.get_or_insert_with(Default::default);
-        let now = t.volume.min(100) as i32;
-        // Onto the tens first, from wherever a hand-written value put it.
-        let to = if by > 0 { (now / 10 + by) * 10 } else { ((now + 9) / 10 + by) * 10 };
-        t.volume = to.clamp(0, 100) as u32;
+        t.volume = steps.iter().fold(t.volume, |volume, by| volume_after(volume, *by));
     }
+}
+
+/// The volume `by` tens from `now`, from 0 to 100: onto the tens first, from wherever a hand-written value put it.
+fn volume_after(now: u32, by: i32) -> u32 {
+    let now = now.min(100) as i32;
+    let to = if by > 0 { (now / 10 + by) * 10 } else { ((now + 9) / 10 + by) * 10 };
+    to.clamp(0, 100) as u32
+}
+
+/// What `now` is shown as, then what one press after another of the key for less, and of the key for more, would make it, nearest
+/// first, each stopping at its end; tab-separated, for the remote, which shows what a press asked for before the set has done it.
+fn steps_from<T: PartialEq + Clone>(now: T, after: impl Fn(&T, i32) -> T, show: impl Fn(&T) -> String) -> String {
+    let way = |by: i32| {
+        let (mut at, mut out) = (now.clone(), Vec::new());
+        // A step that goes nowhere is the end; and never more steps than there could be, whatever `after` does.
+        for _ in 0..101 {
+            let next = after(&at, by);
+            if next == at {
+                break;
+            }
+            out.push(show(&next));
+            at = next;
+        }
+        out.join(",")
+    };
+    format!("{}\t{}\t{}", show(&now), way(-1), way(1))
 }
 
 /// Whether Windows says the internet connection is metered: a data cap, paying by the byte, roaming, or over the limit. Asked at
@@ -295,6 +349,8 @@ struct Setup {
     /// The sets, and whether each is one that's always there.
     sets: Vec<(String, bool)>,
     favorites: Vec<String>,
+    /// The favorites' own pictures are fetched, and shown (`[twatch] faces`).
+    faces: bool,
     pictures: Pictures,
     best: Quality,
     top: String,
@@ -416,7 +472,13 @@ fn setup(config: &Config, resting: bool, battery: bool, busy: bool, dark: bool) 
     let check_extra = Duration::from_secs(u64::from(mine.check_extra_seconds.min(3600)));
     let (pictures, more, more_on) = (Pictures::parse(&mine.pictures), more_sets_kept(config), more_sets_on(config));
     let best = Quality::parse(&mine.top_quality).unwrap_or(Quality::USUAL);
-    Setup { sets, favorites: live::tidy(&mine.favorites), pictures, best, top: mine.top_quality, notify: mine.notify_live, more, more_on, stay: mine.higher_favorite == "stay", check, check_extra, battery, metered: false, volume: mine.volume.min(100), fps: if mine.frame_rate == 0 { 0 } else { mine.frame_rate.clamp(5, 60) }, power: crate::efficiency::flags_in(config, crate::efficiency::Part::Twatch), media: MediaControls::parse(&mine.media_controls), busy, resting, dark, pressure: Pressure::default() }
+    Setup { sets, favorites: live::tidy(&mine.favorites), faces: mine.faces, pictures, best, top: mine.top_quality, notify: mine.notify_live, more, more_on, stay: mine.higher_favorite == "stay", check, check_extra, battery, metered: false, volume: mine.volume.min(100), fps: if mine.frame_rate == 0 { 0 } else { mine.frame_rate.clamp(5, 60) }, power: crate::efficiency::flags_in(config, crate::efficiency::Part::Twatch), media: MediaControls::parse(&mine.media_controls), busy, resting, dark, pressure: Pressure::default() }
+}
+
+/// Favorite `handle`'s own picture, for showing beside its name: its file, if the settings have the favorites' pictures on and
+/// there's one saved (faces.rs keeps them).
+pub fn face(config: &Config, handle: &str) -> Option<PathBuf> {
+    config.twatch.as_ref().is_none_or(|t| t.faces).then(|| pms_tap::face(handle)).flatten()
 }
 
 /// What the A beside the sets says in its remote: whether `n` sets come by themselves (`on`), and what selecting it does.
@@ -519,7 +581,7 @@ struct Set {
     /// goes over it, on nothing, whenever that changes (`over_drawn`).
     surface_offer: u64,
     direct: bool,
-    over_drawn: Option<(bool, bool, u32, u32)>,
+    over_drawn: Option<(bool, bool, bool, u32, u32)>,
     /// What's up is only what goes over the video, see-through elsewhere: with the video gone, that's a hole in the taskbar, so
     /// it isn't a picture to keep up while dozing.
     see_through: bool,
@@ -556,6 +618,15 @@ struct Set {
     stream: Option<Stream>,
     pace: Option<Pace>,
     rate: u32,
+    /// Windows' MediaPlayer is playing it, Windows' Media Engine having failed to (how): its light and its remote say so.
+    fallback: Option<Fallback>,
+    /// The size of bigger picture the set's remote wants (it's up), as the player was last told: the player draws one, and
+    /// its surface is offered through the set's screen.
+    preview_told: Option<(u32, u32)>,
+    /// The channel the engine failed on, and how: its next player has Windows' MediaPlayer play it, for as long as the set
+    /// stays on it.
+    no_engine: Option<String>,
+    gave_up: Fallback,
     number: i64,
     shown: u64,
     frame_at: Instant,
@@ -631,6 +702,10 @@ impl Set {
             stream: None,
             pace: None,
             rate: 0,
+            fallback: None,
+            preview_told: None,
+            no_engine: None,
+            gave_up: Fallback::Stopped,
             number: 0,
             shown: 0,
             frame_at: now,
@@ -650,6 +725,10 @@ impl Set {
         self.stream = None;
         self.pace = None;
         self.rate = 0;
+        self.fallback = None;
+        if self.preview_told.take().is_some() {
+            self.screen.offer_preview(0, 0);
+        }
         self.shown = 0;
         self.video_off = false;
         self.volume_told = None;
@@ -671,15 +750,16 @@ impl Set {
         self.go_direct(false);
     }
 
-    /// The player says it has a surface (`handle`, 0 none): Explorer's offered it, through the set's screen.
-    fn offer_surface(&mut self, handle: u64) {
+    /// The player says it has a surface (`handle`, 0 none; `part` of it, where it's every stream's): Explorer's offered it,
+    /// through the set's screen.
+    fn offer_surface(&mut self, handle: u64, part: Option<pms_screen::Part>) {
         let Feed::Playing(player) = &self.feed else { return };
-        if handle == 0 {
+        let pid = player.pid();
+        if handle == 0 || pid == 0 {
             return self.withdraw_surface();
         }
-        let pid = player.pid();
         self.go_direct(false);
-        self.surface_offer = self.screen.offer_surface(pid, handle);
+        self.surface_offer = self.screen.offer_surface_part(pid, handle, part);
     }
 
     /// What Explorer made of the offer, as far as it's said: the video goes straight there while it's showing it, and the usual
@@ -696,6 +776,18 @@ impl Set {
                 self.go_direct(false);
             }
             None => self.go_direct(false),
+        }
+    }
+
+    /// The set's remote is up and wants a bigger picture of what's playing, or no longer: the player's told.
+    fn follow_preview(&mut self) {
+        let wanted = self.screen.preview_wanted();
+        if wanted != self.preview_told
+            && let Feed::Playing(player) = &mut self.feed
+        {
+            let (width, height) = wanted.unwrap_or((0, 0));
+            player.tell(&format!("preview {width} {height}"));
+            self.preview_told = wanted;
         }
     }
 
@@ -719,6 +811,9 @@ impl Set {
         self.tries = 0;
         self.retry_at = Instant::now();
         self.number = if who.is_some() { NUMBER } else { 0 };
+        if self.no_engine != who {
+            self.no_engine = None;
+        }
         self.showing = who;
     }
 
@@ -861,7 +956,7 @@ impl Set {
             true
         } else if over_video {
             // Only what goes over the video, on nothing (Explorer shows the video under it), and only when that changes.
-            let over = (self.number > 0, self.lowered(), w, h);
+            let over = (self.number > 0, self.lowered(), self.fallback.is_some(), w, h);
             if self.over_drawn == Some(over) {
                 false
             } else {
@@ -942,6 +1037,20 @@ impl Set {
         if self.lowered() {
             look::lowered(c);
         }
+        if self.fallback.is_some() {
+            look::fallback(c);
+        }
+    }
+
+    /// What the remote says while Windows' MediaPlayer plays it instead of Windows' Media Engine, in its light's colour.
+    fn fallback_words(&self) -> &'static str {
+        use crate::lang::twatch as t;
+        match self.fallback {
+            Some(Fallback::Start) => t::OWN_PLAYER_COULDNT.t(),
+            Some(Fallback::Picture) => t::OWN_PLAYER_NO_PICTURE.t(),
+            Some(Fallback::Stopped) => t::OWN_PLAYER_STOPPED.t(),
+            None => "",
+        }
     }
 
     /// The quality line for the remote, and why the quality's lower than it could be, if it is: the set's light says that too,
@@ -1009,11 +1118,22 @@ fn still(handle: &str) -> Result<Option<Picture>, String> {
 
 /// Asks about `handle`, and reads its renditions: for the TwaTV `label` says, as a somebody of its own through the proxy (a
 /// net::Session, made for this), which the stream it finds carries on to its player.
+///
+/// Through a proxy that gives each login a route of its own, Twitch refuses some routes, and what Streamlink says then is
+/// what it says of a channel that's off: no playable streams, for every channel (seen 2026-11-26). A set only asks about a
+/// channel that looked live a moment ago, so that answer through the proxy is asked about once more, as somebody else.
 fn find(handle: &str, label: &str) -> (Answer, Vec<Tier>) {
-    let session = crate::net::Session::new(label);
+    let mut session = crate::net::Session::new(label);
     let asked = match std::env::var("PMS_TWATCH_SOURCE") {
         Ok(master) => Answer::Live(Stream { master, title: format!("{handle}, from a test stream"), category: "Testing".into(), session: Some(session.clone()) }),
-        Err(_) => streamlink::ask(handle, Some(&session)),
+        Err(_) => match streamlink::ask(handle, Some(&session)) {
+            Answer::Offline if crate::net::route_as(crate::net::Use::Streams, Some(&session)).is_some() => {
+                crate::log(format!("Twatch TV {label}: Streamlink found no stream for a channel that looked live: asking once more, as somebody else through the proxy"));
+                session = crate::net::Session::new(label);
+                streamlink::ask(handle, Some(&session))
+            }
+            asked => asked,
+        },
     };
     let tiers = match &asked {
         Answer::Live(stream) => crate::fetch::fetch_as(crate::net::Use::Video, &session, crate::fetch::Kind::Get, &stream.master, Duration::from_secs(15), 3, 1 << 20)
@@ -1028,7 +1148,7 @@ fn find(handle: &str, label: &str) -> (Answer, Vec<Tier>) {
 
 /// Opens `url` in the browser. Only ever a page of ours or a valid channel's.
 fn open(url: &str) {
-    let _ = std::process::Command::new("rundll32.exe").args(["url.dll,FileProtocolHandler", url]).spawn();
+    let _ = pms_spawn::apart(|| std::process::Command::new("rundll32.exe").args(["url.dll,FileProtocolHandler", url]).spawn());
 }
 
 struct Running {
@@ -1127,8 +1247,11 @@ impl Running {
         self.watches.iter().filter(|w| w.live).map(|w| w.handle.clone()).collect()
     }
 
+    /// What the sets were tuned to, written whole (a file half written would lose it all at the next start), and said when it can't be.
     fn save(&self) {
-        let _ = std::fs::write(state_file(), kept_text(&self.sets));
+        if let Err(e) = crate::config::write_whole(&state_file(), kept_text(&self.sets)) {
+            crate::log(format!("Twatch TV: couldn't keep what the sets were tuned to: {e}"));
+        }
     }
 
     /// Streamlink couldn't open a channel that Twitch says is live: most likely Twitch changed something, and the fix is a newer
@@ -1168,7 +1291,8 @@ impl Running {
                             watch.failures = 0;
                         }
                         Err(e) => {
-                            crate::log(format!("Twatch TV: couldn't tell if {handle} is live: {e}"));
+                            // Never who: the logs leave the favorites out, and what went wrong has the address in it.
+                            crate::log(format!("Twatch TV: couldn't tell if a favorite is live: {}", e.replace(&handle[..], "(its name)")));
                             watch.failures += 1;
                         }
                     }
@@ -1180,8 +1304,10 @@ impl Running {
                 match asked {
                     Answer::Live(stream) => {
                         let pace = Pace::new(tiers, setup.best, Instant::now());
-                        match Player::start(&stream.master, stream.session.as_ref(), &pace, set, id, events) {
+                        let own_player = s.no_engine.is_some() && s.no_engine == s.showing;
+                        match Player::start(&stream.master, stream.session.as_ref(), &pace, own_player, set, id, events) {
                             Ok(mut player) => {
+                                s.fallback = own_player.then_some(s.gave_up);
                                 player.tell(&format!("mute {}", u8::from(s.muted)));
                                 player.tell(&format!("volume {}", setup.volume));
                                 player.tell(&format!("fps {}", setup.fps));
@@ -1256,7 +1382,24 @@ impl Running {
                     Said::Buffering => {}
                     Said::Rate(rate) => s.rate = rate,
                     Said::Note(note) => crate::log(format!("{}: {note}", s.name)),
-                    Said::Surface(handle) => s.offer_surface(handle),
+                    // The stream's over where it was (a player that ended, or one of the streams of the one player for every
+                    // set): another player, of its own, at once, and not counted as a stream in trouble.
+                    Said::Fallback(how, why) if how == Fallback::Stopped || matches!(&s.feed, Feed::Playing(player) if player.walled()) => {
+                        let what = if how == Fallback::Stopped { "stopped partway" } else { "couldn't play it" };
+                        crate::log(format!("{}: Windows' Media Engine {what} ({why}), so Windows' MediaPlayer plays it from here", s.name));
+                        (s.no_engine, s.gave_up) = (s.showing.clone(), how);
+                        s.dozing |= s.has_picture();
+                        s.stop();
+                    }
+                    Said::Fallback(how, why) => {
+                        crate::log(format!("{}: Windows' Media Engine couldn't play it ({why}), so Windows' MediaPlayer does", s.name));
+                        s.fallback = Some(how);
+                    }
+                    Said::Surface(handle, part) => s.offer_surface(handle, part),
+                    Said::Preview(handle) => {
+                        let pid = if let Feed::Playing(player) = &s.feed { player.pid() } else { 0 };
+                        s.screen.offer_preview(if handle == 0 { 0 } else { pid }, if pid == 0 { 0 } else { handle });
+                    }
                     Said::Failed(why) => s.trouble(&format!("the player: {why}")),
                     Said::Ended => {
                         let who = s.showing.clone();
@@ -1282,6 +1425,7 @@ impl Running {
                 if now == s.pressed[n] {
                     continue;
                 }
+                let presses = times(s.pressed[n], now);
                 s.pressed[n] = now;
                 changed = true;
                 // Somebody's here: it isn't going anywhere for now.
@@ -1303,10 +1447,11 @@ impl Running {
                         let first = self.watches.first().map(|w| w.handle.clone());
                         (s.held, s.pinned, s.only) = (false, None, s.only.clone().or_else(|| s.showing.clone()).or(first));
                     }
-                    Button::QualityUp => ask(|a| a.quality += 1),
-                    Button::QualityDown => ask(|a| a.quality -= 1),
-                    Button::VolumeUp => ask(|a| a.volume += 1),
-                    Button::VolumeDown => ask(|a| a.volume -= 1),
+                    // Every press counts, and in the order they came: the remote has shown what each made it.
+                    Button::QualityUp => ask(|a| stepped(&mut a.quality, presses)),
+                    Button::QualityDown => ask(|a| stepped(&mut a.quality, -presses)),
+                    Button::VolumeUp => ask(|a| stepped(&mut a.volume, presses)),
+                    Button::VolumeDown => ask(|a| stepped(&mut a.volume, -presses)),
                     Button::AddFavorite => crate::tray::open_settings_on("twatch"),
                     Button::NukeTv => {
                         let (name, fixed) = (s.name.clone(), s.fixed);
@@ -1435,6 +1580,7 @@ impl Running {
 
     /// Once a second: who to look at, who goes where, and how each stream is doing.
     fn think(&mut self, setup: &Setup, now: Instant) {
+        player::tidy(now);
         // The video's to go another way: what's playing starts again, that way.
         // Or the player's sandbox was switched on or off: likewise.
         let proxy = crate::net::proxy_for(crate::net::Use::Video);
@@ -1447,6 +1593,7 @@ impl Running {
             }
             self.video_proxy = proxy;
             self.video_sandboxed = sandboxed;
+            player::end_wall();
             for s in &mut self.sets {
                 if matches!(s.feed, Feed::Playing(_) | Feed::Asking) {
                     s.dozing |= s.has_picture();
@@ -1513,11 +1660,11 @@ impl Running {
                 let wants = s.on && s.showing.is_some() && shows == Shows::Video;
                 let (needs_player, needs) = (wants && !has_player, wants && has_player && !has_streamlink);
                 if needs_player && !s.needs_player {
-                    crate::log(format!("{}: {} is live, but {} isn't there to play them", s.name, s.showing.as_deref().unwrap_or_default(), crate::parts::TWATCH));
+                    crate::log(format!("{}: a favorite's live, but {} isn't there to play them", s.name, crate::parts::TWATCH));
                     crate::parts::found_missing(crate::parts::TWATCH);
                 }
                 if needs && !s.needs_streamlink {
-                    crate::log(format!("{}: {} is live, but there's no Streamlink to play them", s.name, s.showing.as_deref().unwrap_or_default()));
+                    crate::log(format!("{}: a favorite's live, but there's no Streamlink to play them", s.name));
                     found_no_streamlink();
                 }
                 if needs != s.needs_streamlink || needs_player != s.needs_player {
@@ -1646,6 +1793,8 @@ impl Running {
     fn tell(&mut self, setup: &Setup) {
         use crate::lang::twatch as t;
         let list: String = self.watches.iter().map(|w| format!("fav\t{}\t{}\n", w.handle, u8::from(w.live))).collect();
+        // Whether the remote shows the favorites' own pictures, where there are any (`pms_tap::face`): a line that isn't there is no.
+        let list = if setup.faces { format!("faces\t1\n{list}") } else { list };
         let (favorites, live) = (setup.favorites.as_slice(), self.live());
         let checked = self.watches.iter().filter_map(|w| w.looked).max().map(|t| t.elapsed().as_secs());
         let rank = |handle: &str| favorites.iter().position(|f| f == handle);
@@ -1693,7 +1842,10 @@ impl Running {
             };
             // Where the picture comes from, while there's one, and what's missing, while video is wanted and can't be had.
             let via = match &s.feed {
-                Feed::Playing(_) if s.has_picture() => t::VIA_STREAMLINK.with(&[("version", &self.streamlink_version.as_deref().unwrap_or_default())]),
+                Feed::Playing(_) if s.has_picture() => {
+                    let player = if s.fallback.is_some() { t::PLAYER_OWN } else { t::PLAYER_ENGINE };
+                    t::VIA_STREAMLINK.with(&[("player", &player.t()), ("version", &self.streamlink_version.as_deref().unwrap_or_default())])
+                }
                 Feed::Stills if s.has_picture() => t::VIA_PREVIEWS.t().to_string(),
                 _ => String::new(),
             };
@@ -1710,8 +1862,12 @@ impl Running {
             let clean = |t: &str| t.replace(['\t', '\n', '\r'], " ");
             let (quality, lowered) = s.quality(setup);
             let now = format!("now\t{}\t{}\t{}\t{}\t{}\nlive\t{}\nlow\t{}\n", s.showing.as_deref().or(s.only.as_deref()).unwrap_or(""), clean(&title), clean(&category), clean(&quality), clean(state), u8::from(live), clean(&lowered));
+            let now = format!("{now}old\t{}\n", clean(s.fallback_words()));
             let seen = checked.map_or(String::new(), |ago| format!("seen\t{ago}\n"));
-            s.screen.set_info(&format!("{now}how\t{}\nvia\t{}\nwarn\t{}\ntop\t{}\nvol\t{}%\n{seen}{list}", clean(&plan), clean(&via), clean(&warn), setup.top, setup.volume));
+            // The quality and the volume, each with what its keys would make it.
+            let top = steps_from(clean(&setup.top).replace(',', " "), |q, by| quality_after(q, by), String::clone);
+            let volume = steps_from(setup.volume.min(100), |v, by| volume_after(*v, by), |v| format!("{v}%"));
+            s.screen.set_info(&format!("{now}how\t{}\nvia\t{}\nwarn\t{}\ntop\t{top}\nvol\t{volume}\n{seen}{list}", clean(&plan), clean(&via), clean(&warn)));
             // A set's shuffle light is its hold: the one says it'll wander off, and the other that it won't.
             s.screen.set_status(Status { tv_on: s.on, collapsed: s.small && !s.on, modern: true, muted: s.muted, shuffle: !s.follows(), only: s.only.is_some(), ..Status::default() });
         }
@@ -1734,12 +1890,13 @@ impl Running {
         let usual = self.sets.iter().find_map(|s| s.screen.wanted());
         for s in &mut self.sets {
             s.follow_surface();
+            s.follow_preview();
             // A set still out of sight has to have its picture ready for when it's shown.
             let seen = s.screen.wanted().is_some() && !s.hidden;
             if let Some(size) = s.screen.wanted().or(usual) {
                 s.draw(dt, size, idle, seen);
             }
-            if matches!(s.feed, Feed::Playing(_)) && s.frame_at.elapsed() > NO_FRAMES {
+            if matches!(s.feed, Feed::Playing(_)) && s.frame_at.elapsed() > if s.shown == 0 { NO_FIRST_FRAME } else { NO_FRAMES } {
                 s.trouble("no frames for a while");
             }
         }
@@ -1793,7 +1950,7 @@ fn feed(s: &mut Set, index: usize, setup: &Setup, pictures: bool, has_streamlink
     }
 }
 
-fn run(stop: &AtomicBool, setup: &Mutex<Option<Setup>>, events: Sender<Event>, incoming: Receiver<Event>) {
+fn run(stop: &AtomicBool, setup: &Mutex<Option<Arc<Setup>>>, events: Sender<Event>, incoming: Receiver<Event>) {
     // One look at a time.
     let (looks, wanted) = channel::<String>();
     let answers = events.clone();
@@ -1808,6 +1965,7 @@ fn run(stop: &AtomicBool, setup: &Mutex<Option<Setup>>, events: Sender<Event>, i
     let (mut last, mut thought) = (now, now - Duration::from_secs(5));
     while !stop.load(Ordering::Relaxed) {
         let began = Instant::now();
+        // Shared, not copied: it's Vecs of Strings, and this is every frame.
         let Some(setup) = setup.lock().ok().and_then(|s| s.clone()) else { break };
         group.sync(&setup);
         while let Ok(event) = incoming.try_recv() {
@@ -1835,7 +1993,9 @@ fn run(stop: &AtomicBool, setup: &Mutex<Option<Setup>>, events: Sender<Event>, i
             (true, true) => crate::tv::BUSY_FPS,
             (true, false) => crate::tv::FPS,
         };
-        std::thread::sleep(Duration::from_secs(1).div_f64(f64::from(rate)).saturating_sub(began.elapsed()));
+        // On the ticks the daemon's own sets keep (tv.rs), so that what they send Explorer goes in the same frame of its taskbar.
+        let now = pms_screen::now_ms();
+        std::thread::sleep(Duration::from_millis(pms_screen::tick(now, rate, 0) - now));
     }
     if let Ok(mut c) = CELLS.lock() {
         c.clear();
@@ -1844,6 +2004,9 @@ fn run(stop: &AtomicBool, setup: &Mutex<Option<Setup>>, events: Sender<Event>, i
         h.clear();
     }
     group.save();
+    // The sets' streams first, then the player that had them all.
+    drop(group);
+    player::end_wall();
 }
 
 /// The sets, and the thread that looks after them.
@@ -1851,11 +2014,14 @@ fn run(stop: &AtomicBool, setup: &Mutex<Option<Setup>>, events: Sender<Event>, i
 pub struct Group {
     thread: Option<JoinHandle<()>>,
     stop: Arc<AtomicBool>,
-    setup: Arc<Mutex<Option<Setup>>>,
+    setup: Arc<Mutex<Option<Arc<Setup>>>>,
+    /// The favorites' own pictures, kept on a thread of their own.
+    faces: faces::Faces,
 }
 
 impl Group {
     pub fn stop(&mut self) {
+        self.faces.stop();
         self.stop.store(true, Ordering::Relaxed);
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
@@ -1872,13 +2038,22 @@ impl Group {
             self.stop();
             return;
         }
+        // Only while there's a set, and the settings say so: off, none is fetched (and none shown: `face`).
+        self.faces.keep(wanted.faces.then_some(wanted.favorites.as_slice()));
+        // Its thread only ends by itself in a panic (the hook has said what and where): started again, a few times a run at most.
+        static RESTARTS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        if self.thread.as_ref().is_some_and(|t| t.is_finished()) && RESTARTS.fetch_add(1, Ordering::Relaxed) < 5 {
+            let _ = self.thread.take().map(std::thread::JoinHandle::join);
+            self.setup.clear_poison();
+            crate::log("Twatch TV: its thread stopped; starting it again");
+        }
         if let Ok(mut setup) = self.setup.lock() {
-            *setup = Some(wanted);
+            *setup = Some(Arc::new(wanted));
         }
         if self.thread.is_none() {
             let (stop, setup) = (self.stop.clone(), self.setup.clone());
             let (events, incoming) = channel();
-            self.thread = Some(std::thread::spawn(move || run(&stop, &setup, events, incoming)));
+            self.thread = std::thread::Builder::new().name("twatch".into()).spawn(move || run(&stop, &setup, events, incoming)).ok();
         }
     }
 }
@@ -2023,12 +2198,60 @@ mod tests {
     #[test]
     fn the_highest_quality_steps_and_stops_at_the_ends() {
         let mut c = config(SET);
-        step_quality(&mut c, 1);
-        assert_eq!(c.twatch.as_ref().unwrap().top_quality, "720p");
-        step_quality(&mut c, 9);
-        assert_eq!(c.twatch.as_ref().unwrap().top_quality, "1080p60");
-        step_quality(&mut c, -9);
+        step_quality(&mut c, &[1]);
         assert_eq!(c.twatch.as_ref().unwrap().top_quality, "360p");
+        step_quality(&mut c, &[9]);
+        assert_eq!(c.twatch.as_ref().unwrap().top_quality, "1080p60");
+        step_quality(&mut c, &[-9]);
+        assert_eq!(c.twatch.as_ref().unwrap().top_quality, "160p");
+        step_quality(&mut c, &[1]);
+        assert_eq!(c.twatch.as_ref().unwrap().top_quality, "360p");
+        c.twatch.as_mut().unwrap().top_quality = "8k".into();
+        step_quality(&mut c, &[1]);
+        assert_eq!(c.twatch.as_ref().unwrap().top_quality, "360p", "one that's none of them steps from the usual");
+        let mut untouched = config(SET);
+        step_quality(&mut untouched, &[]);
+        step_volume(&mut untouched, &[]);
+        assert!(untouched.twatch.is_none(), "nothing pressed, nothing said about Twatch TV");
+    }
+
+    #[test]
+    fn every_press_of_a_key_for_less_or_more_is_a_step_in_the_order_they_came() {
+        // Two presses between two looks at the screen's count of them are two steps, and the count goes round.
+        assert_eq!((times(7, 8), times(7, 9), times(u32::MAX, 1)), (1, 2, 2));
+        let mut steps = Vec::new();
+        stepped(&mut steps, times(7, 9));
+        stepped(&mut steps, 1);
+        assert_eq!(steps, [3], "the same way: one run");
+        let mut c = config(SET);
+        step_quality(&mut c, &steps);
+        assert_eq!(c.twatch.as_ref().unwrap().top_quality, "720p");
+        // At the lowest, where it starts: the key for lower, which does nothing there, then the one for higher, both before the
+        // daemon has looked. Summed, they were no step at all, and the remote had shown one up.
+        let mut steps = Vec::new();
+        stepped(&mut steps, -1);
+        stepped(&mut steps, 1);
+        assert_eq!(steps, [-1, 1], "the other way: not taken off what came before");
+        let mut c = config(SET);
+        step_quality(&mut c, &steps);
+        assert_eq!(c.twatch.as_ref().unwrap().top_quality, "360p");
+        // The volume, which starts at its other end: louder, then quieter.
+        let mut c = config(SET);
+        step_volume(&mut c, &[1, -1]);
+        assert_eq!(c.twatch.as_ref().unwrap().volume, 90);
+        step_volume(&mut c, &[-20, 2, -1]);
+        assert_eq!(c.twatch.as_ref().unwrap().volume, 10, "all the way down, two up, one down");
+    }
+
+    #[test]
+    fn the_remote_is_told_what_its_keys_would_do() {
+        let top = |q: &str| steps_from(q.to_string(), |q, by| quality_after(q, by), String::clone);
+        assert_eq!(top("480p"), "480p\t360p,160p\t720p,720p60,1080p60");
+        assert_eq!(top("1080p60"), "1080p60\t720p60,720p,480p,360p,160p\t", "nothing more at the top");
+        assert_eq!(top("8k"), "8k\t160p\t360p,480p,720p,720p60,1080p60", "from the usual, as the keys go");
+        let volume = |v: u32| steps_from(v, |v, by| volume_after(*v, by), |v| format!("{v}%"));
+        assert_eq!(volume(100), "100%\t90%,80%,70%,60%,50%,40%,30%,20%,10%,0%\t");
+        assert_eq!(volume(45), "45%\t40%,30%,20%,10%,0%\t50%,60%,70%,80%,90%,100%", "onto the tens first");
     }
 
     #[test]
@@ -2137,8 +2360,8 @@ mod tests {
     }
 
     #[test]
-    fn it_plays_480p_unless_you_say_otherwise() {
-        assert!(setup(&config(SET), false, false, false, false).best == Quality::parse("480p").unwrap());
+    fn it_plays_160p_unless_you_say_otherwise() {
+        assert!(setup(&config(SET), false, false, false, false).best == Quality::parse("160p").unwrap());
     }
 
     #[test]

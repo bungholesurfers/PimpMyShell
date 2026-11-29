@@ -120,6 +120,79 @@ const HEADER: &str = "# Your PimpMyShell settings: only what you've changed. Eve
 config_version = 2
 ";
 
+/// The newest `config_version` this build knows, which HEADER writes. A file a newer PimpMyShell wrote (one an older build finds,
+/// on a roaming profile, or after going back a version) can hold settings this build doesn't know, which it would leave out as it
+/// saved: so it never writes over one, and says so (`newer`).
+pub const CONFIG_VERSION: i64 = 2;
+
+/// The `config_version` of the file at `path`, when it's newer than this build knows: a file this build leaves alone.
+pub fn newer(path: &Path) -> Option<i64> {
+    newer_in(&std::fs::read_to_string(path).ok()?)
+}
+
+fn newer_in(text: &str) -> Option<i64> {
+    let table: toml::Table = text.parse().ok()?;
+    table.get(LAYERED)?.as_integer().filter(|v| *v > CONFIG_VERSION)
+}
+
+/// Why a newer file isn't written over, for the log.
+fn newer_says(path: &Path, version: i64) -> String {
+    format!("{}: left alone, as a newer PimpMyShell wrote it (config_version {version}; this one knows up to {CONFIG_VERSION})", path.display())
+}
+
+/// Writes `contents` to `path` whole, through a temporary file beside it, so that what reads it (the daemon's reload, the settings
+/// window) finds the old file or the new one and never half of one. The temporary file is named for this process, as the daemon and
+/// the settings window both write these files, and two writers sharing one could each rename the other's half-written file into place.
+pub fn write_whole(path: &Path, contents: impl AsRef<[u8]>) -> Result<(), String> {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".{}.tmp", std::process::id()));
+    let tmp = path.with_file_name(name);
+    std::fs::write(&tmp, contents).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("{}: {e}", path.display())
+    })
+}
+
+/// Held while a process reads the settings file, decides what to change, and writes it: the daemon (for what a TV's remote asked)
+/// and the settings window each go by what's in the file, and neither may write between the other's reading and writing. One for
+/// the session, whatever the file. Taken with a short wait, and gone without after that: a writer that's stuck mustn't stop the rest.
+pub struct WriteLock(windows::Win32::Foundation::HANDLE);
+
+impl WriteLock {
+    pub fn take() -> Option<WriteLock> {
+        use windows::Win32::Foundation::{CloseHandle, WAIT_ABANDONED, WAIT_OBJECT_0};
+        use windows::Win32::System::Threading::{CreateMutexW, WaitForSingleObject};
+        let handle = match unsafe { CreateMutexW(None, false, windows_core::w!(r"Local\PimpMyShellConfigWrite")) } {
+            Ok(h) => h,
+            Err(e) => {
+                crate::log(format!("the settings' write lock: {e}; writing without it"));
+                return None;
+            }
+        };
+        // An abandoned one (its writer died) is ours all the same: the file was written whole, or not at all.
+        match unsafe { WaitForSingleObject(handle, 2_000) } {
+            WAIT_OBJECT_0 | WAIT_ABANDONED => Some(WriteLock(handle)),
+            _ => {
+                crate::log("the settings' write lock is still held after 2 s: writing without it");
+                let _ = unsafe { CloseHandle(handle) };
+                None
+            }
+        }
+    }
+}
+
+impl Drop for WriteLock {
+    fn drop(&mut self) {
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::System::Threading::ReleaseMutex;
+        unsafe {
+            let _ = ReleaseMutex(self.0);
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
 /// A first run: no config yet at `path`, so start from the example.
 pub fn ensure(path: &Path) -> Result<(), String> {
     if path.exists() {
@@ -161,6 +234,11 @@ pub struct Config {
     /// meters and `agg = "engine"` counters. Default false: they're left out.
     #[serde(default, skip_serializing_if = "is_false")]
     pub software_gpus: bool,
+    /// A built-in meter's tooltip, once the pointer has rested on it, has the programs using its device most above it, and for a
+    /// CPU thread or a GPU engine that part's own above that (tops.rs). On unless you say otherwise; nothing's counted for it
+    /// until somebody looks.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub meter_top_users: bool,
     /// While a game fills the screen and keeps the graphics card busy (games.rs), the TVs say so and draw nothing, Twatch TVs make
     /// way, and the console stops, unless someone's played it since it started. On unless you say otherwise.
     #[serde(default = "yes", skip_serializing_if = "is_true")]
@@ -177,24 +255,29 @@ pub struct Config {
     #[serde(default = "usual_video", skip_serializing_if = "is_usual_video")]
     pub console_video: String,
     /// The console's title loop plays real speed demos from the Doom Speed Demo Archive (demos.rs), each checked here first, in
-    /// place of the game's own. Off unless you say so: it goes online.
-    #[serde(default, skip_serializing_if = "is_false")]
+    /// place of the game's own. On unless you say otherwise; it goes online for them, as little and as seldom as `[demos]` says.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub console_demos: bool,
-    /// A TV starting up runs through its channels, from `tv_intro_from` to `tv_intro_to`, game or no game. Off, it comes on where
-    /// it was left.
+    /// A TV starting up runs through its channels, from `tv_intro_from` to `tv_intro_to`, game or no game, and is in Smart-o-Matic
+    /// from there on. Off, it comes on where it was left, and as it was left.
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub tv_intro: bool,
-    /// The channel the run starts on (Captain Midnight's, 1295), and the one it ends on and stays (the console's, 304).
+    /// The channel the run starts on (Captain Midnight's, 1295), and the one it ends on (the console's, 304), where Smart-o-Matic
+    /// takes over.
     #[serde(default = "intro_from", skip_serializing_if = "is_intro_from")]
     pub tv_intro_from: u32,
     #[serde(default = "intro_to", skip_serializing_if = "is_intro_to")]
     pub tv_intro_to: u32,
-    /// How long every shuffling TV stays on a channel, in seconds.
-    #[serde(default = "shuffle_seconds", skip_serializing_if = "is_usual_shuffle")]
-    pub shuffle_seconds: u32,
-    /// Shuffling TVs each go up to a quarter of that late. Off, they all go together.
-    #[serde(default = "yes", skip_serializing_if = "is_true")]
-    pub shuffle_jitter: bool,
+    /// How long every shuffling TV stayed on a channel, and whether each went a little late, from before Smart-o-Matic knew for
+    /// itself (tv.rs's `DWELL`). Read, and forgotten.
+    #[serde(default, skip_serializing)]
+    pub shuffle_seconds: Option<toml::Value>,
+    #[serde(default, skip_serializing)]
+    pub shuffle_jitter: Option<toml::Value>,
+    /// One of PimpMyShell's programs found holding far more memory than it needs (leaks.rs) is restarted without asking.
+    /// Off unless you say so: then a notice asks, and offers this.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub restart_leaks: bool,
     /// A notification when Explorer is holding a lot of ours (explorer.rs). Explorer is only ever restarted when you ask.
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub notify_explorer: bool,
@@ -232,7 +315,7 @@ pub struct Config {
     pub efficiency: Option<Efficiency>,
     /// How much the Doom Speed Demo Archive is asked of, and when, while `console_demos` is on (demos.rs). Absent: the defaults.
     pub demos: Option<Demos>,
-    /// Channel 37, Number One: the ISS's urine tank (iss/). Absent: its defaults, which have it switched off.
+    /// Channel 37, Number One: the ISS's urine tank (iss/). Absent: its defaults, which have it switched on.
     pub iss: Option<Iss>,
     /// A proxy, and what goes through it (net.rs). It lives in a file of its own (`network_path`), as the favorites do, so that the
     /// settings file can be shared without it: read here from a file from before that, and not written here again. Absent: none.
@@ -334,9 +417,7 @@ pub fn save_network(path: &Path, network: &Network) -> Result<(), String> {
     let usual = toml::Table::try_from(Network::default()).map_err(|e| e.to_string())?;
     mine.retain(|key, value| usual.get(key) != Some(value));
     let text = format!("{NETWORK_HEADER}{}", toml::to_string(&mine).map_err(|e| e.to_string())?);
-    let tmp = file.with_extension("toml.tmp");
-    std::fs::write(&tmp, text).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, &file).map_err(|e| format!("{}: {e}", file.display()))
+    write_whole(&file, text)
 }
 
 fn is_history(s: &Style) -> bool {
@@ -407,14 +488,6 @@ fn is_intro_to(channel: &u32) -> bool {
     *channel == crate::tv::INTRO_TO
 }
 
-fn shuffle_seconds() -> u32 {
-    crate::tv::USUAL_SHUFFLE
-}
-
-fn is_usual_shuffle(seconds: &u32) -> bool {
-    *seconds == crate::tv::USUAL_SHUFFLE
-}
-
 impl Config {
     /// Software update's channel is the newest release, not the stable tag.
     pub fn latest_channel(&self) -> bool {
@@ -431,7 +504,11 @@ impl Config {
 /// too: an existing line `key = ...` before the first table is replaced, else the line goes first. The result must
 /// load, or the file is left alone; it is written via a temporary file.
 pub fn set_top_level(path: &Path, key: &str, value: &str) -> Result<(), String> {
+    let _writing = WriteLock::take();
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if let Some(version) = newer_in(&text) {
+        return Err(newer_says(path, version));
+    }
     let line = format!("{key} = {value}");
     let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
     let tables = lines.iter().position(|l| l.trim_start().starts_with('[')).unwrap_or(lines.len());
@@ -444,9 +521,7 @@ pub fn set_top_level(path: &Path, key: &str, value: &str) -> Result<(), String> 
     }
     let new = lines.join("\n") + "\n";
     strictly(&new, key).map_err(|e| format!("setting {key}: {e}"))?;
-    let tmp = path.with_extension("toml.tmp");
-    std::fs::write(&tmp, new).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+    write_whole(path, new)
 }
 
 /// Sets `key = value` (TOML) in the table `[table]` of the file at `path`, keeping the rest as `set_top_level` does:
@@ -454,7 +529,11 @@ pub fn set_top_level(path: &Path, key: &str, value: &str) -> Result<(), String> 
 /// changes, a table that isn't there yet comes at the end (it means the defaults, not "off", as in a file holding every
 /// setting: there the table must be there). And the result must load, or the file is left alone.
 pub fn set_in_table(path: &Path, table: &str, key: &str, value: &str) -> Result<(), String> {
+    let _writing = WriteLock::take();
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if let Some(version) = newer_in(&text) {
+        return Err(newer_says(path, version));
+    }
     let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
     let header = format!("[{table}]");
     let found = lines.iter().position(|l| l.split('#').next().is_some_and(|h| h.trim() == header));
@@ -475,9 +554,7 @@ pub fn set_in_table(path: &Path, table: &str, key: &str, value: &str) -> Result<
     }
     let new = lines.join("\n") + "\n";
     strictly(&new, &format!("{table}.{key}")).map_err(|e| format!("setting {table}.{key}: {e}"))?;
-    let tmp = path.with_extension("toml.tmp");
-    std::fs::write(&tmp, new).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+    write_whole(path, new)
 }
 
 pub fn load(path: &Path) -> Result<Config, String> {
@@ -512,13 +589,16 @@ pub fn last_good(path: &Path) -> Option<PathBuf> {
     Some(last_good_path(path)).filter(|p| p.is_file())
 }
 
-/// Puts the last settings that loaded back. What's there now stays beside them as `.toml.broken`, as it's someone's work.
+/// Puts the last settings that loaded back. What's there now stays beside them as `.toml.broken`, as it's someone's work. Written
+/// whole, as a new file: a copy would keep the last good one's time, older than what it replaces, and a reload that goes by times
+/// could miss it.
 pub fn restore_last_good(path: &Path) -> Result<(), String> {
     let good = last_good(path).ok_or("there are no earlier settings to go back to")?;
     if path.is_file() {
         std::fs::copy(path, path.with_extension("toml.broken")).map_err(|e| format!("{}: {e}", path.display()))?;
     }
-    std::fs::copy(&good, path).map(drop).map_err(|e| format!("{}: {e}", path.display()))
+    let text = std::fs::read(&good).map_err(|e| format!("{}: {e}", good.display()))?;
+    write_whole(path, text)
 }
 
 /// What a reset keeps: the answer about updates, which is yours more than a setting is. The favorites and the network settings have
@@ -538,9 +618,7 @@ pub fn reset(path: &Path) -> Result<(), String> {
     let _ = parse_at(path, &was);
     let old: toml::Table = toml::from_str(&was).unwrap_or_default();
     let kept: toml::Table = KEPT_BY_RESET.iter().filter_map(|key| Some((key.to_string(), old.get(*key)?.clone()))).collect();
-    let tmp = path.with_extension("toml.tmp");
-    std::fs::write(&tmp, file_text(&kept)?).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+    write_whole(path, file_text(&kept)?)
 }
 
 /// The favorites' own file, beside the settings: a line of it gone wrong can't stop the rest from loading.
@@ -606,9 +684,7 @@ pub fn save_watchlist(path: &Path, favorites: &[String]) -> Result<(), String> {
     let top: String = was.iter().flat_map(|t| t.lines()).take_while(|l| l.trim_start().starts_with('#')).map(|l| format!("{l}\n")).collect();
     let top = if top.is_empty() { WATCHLIST_HEADER.to_string() } else { top };
     let text = format!("{top}{}", favorites.iter().map(|f| format!("{f}\n")).collect::<String>());
-    let tmp = file.with_extension("txt.tmp");
-    std::fs::write(&tmp, text).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, &file).map_err(|e| format!("{}: {e}", file.display()))
+    write_whole(&file, text)
 }
 
 /// `config` in a form to compare: the settings file, and the favorites and network settings, which aren't in it.
@@ -749,7 +825,7 @@ pub fn settings_page(id: &str) -> &'static str {
         ("backdrop" | "start_glow" | "app_glow", _) => "look",
         ("network", _) => "network",
         ("", "console_autostart" | "console_video" | "console_demos") => "pimpbox",
-        ("", k) if k.starts_with("tv_intro") || k.starts_with("shuffle_") => "tv",
+        ("", k) if k.starts_with("tv_intro") => "tv",
         ("", "meter") => "meters",
         ("", "counters") => "counters",
         ("", "backdrop" | "start_glow" | "app_glow") => "look",
@@ -781,6 +857,9 @@ const MEDIA_CONTROLS: [&str; 3] = ["never", "unmuted", "playing"];
 const CARD_POSITIONS: [&str; 4] = ["clock", "tray", "tv", "mic"];
 const CARD_STYLES: [&str; 2] = ["standard", "pimped"];
 const CONFIRMS: [&str; 3] = ["card", "window", "off"];
+const SOURCES: [&str; 2] = ["windows", "database"];
+const PTV_STYLES: [&str; 3] = ["space", "same", "pimped"];
+const RINGS: [&str; 3] = ["some", "many", "off"];
 const MIC_POSITIONS: [&str; 2] = ["tray", "start"];
 
 /// Whether `s` is a color as the taskbar takes one: #RRGGBB, or #AARRGGBB.
@@ -813,7 +892,6 @@ fn not_usable(c: &Config) -> Option<String> {
         choice("console_video", &c.console_video, &CONSOLE_VIDEO),
         choice("tv_intro_from", &c.tv_intro_from.to_string(), &channels),
         choice("tv_intro_to", &c.tv_intro_to.to_string(), &channels),
-        range("shuffle_seconds", c.shuffle_seconds, 5, 3600),
     ];
     if let Some(t) = &c.twatch {
         found.extend([
@@ -837,16 +915,16 @@ fn not_usable(c: &Config) -> Option<String> {
     if let Some(d) = &c.demos {
         found.extend([
             choice("demos.when", &d.when, &DEMOS_WHEN),
-            range("demos.every_hours", d.every_hours, 1, 168),
-            range("demos.at_once", d.at_once, 1, 50),
-            range("demos.gap_seconds", d.gap_seconds, 1, 60),
-            range("demos.most", d.most, 1, 500),
-            range("demos.list_days", d.list_days, 1, 90),
+            range("demos.every_hours", d.every_hours, DEMOS_EVERY_HOURS.0, DEMOS_EVERY_HOURS.1),
+            range("demos.at_once", d.at_once, DEMOS_AT_ONCE.0, DEMOS_AT_ONCE.1),
+            range("demos.gap_seconds", d.gap_seconds, DEMOS_GAP_SECONDS.0, DEMOS_GAP_SECONDS.1),
+            range("demos.most", d.most, DEMOS_MOST.0, DEMOS_MOST.1),
+            range("demos.list_days", d.list_days, DEMOS_LIST_DAYS.0, DEMOS_LIST_DAYS.1),
             range("demos.fired_at_least", d.fired_at_least, 0, 1000),
         ]);
     }
     if let Some(t) = &c.toasts {
-        found.extend([choice("toasts.position", &t.position, &CARD_POSITIONS), choice("toasts.style", &t.style, &CARD_STYLES), choice("toasts.confirm_clicks", &t.confirm_clicks, &CONFIRMS)]);
+        found.extend([choice("toasts.position", &t.position, &CARD_POSITIONS), choice("toasts.style", &t.style, &CARD_STYLES), choice("toasts.confirm_clicks", &t.confirm_clicks, &CONFIRMS), choice("toasts.source", &t.source, &SOURCES), choice("toasts.ptv_style", &t.ptv_style, &PTV_STYLES), choice("toasts.pimped_rings", &t.pimped_rings, &RINGS)]);
     }
     if let Some(h) = &c.hotmic {
         found.extend([color("hotmic.color", &h.color), choice("hotmic.position", &h.position, &MIC_POSITIONS)]);
@@ -881,6 +959,7 @@ fn brought_up_to_date(mut config: Config) -> Config {
     if let Some(i) = &mut config.iss {
         i.every = None;
     }
+    (config.shuffle_seconds, config.shuffle_jitter) = (None, None);
     // The console was on channel 6, before Number One came, on 37, and it went to 304.
     for channel in [&mut config.tv_intro_from, &mut config.tv_intro_to] {
         *channel = crate::tv::renumbered(*channel);
@@ -942,9 +1021,7 @@ pub fn adopt_layers(path: &Path) -> Result<bool, String> {
     if !backup.exists() {
         std::fs::write(&backup, &text).map_err(|e| format!("{}: {e}", backup.display()))?;
     }
-    let tmp = path.with_extension("toml.tmp");
-    std::fs::write(&tmp, file_text(&crate::layers::diff(defaults(), &adopted))?).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))?;
+    write_whole(path, file_text(&crate::layers::diff(defaults(), &adopted))?)?;
     Ok(true)
 }
 
@@ -952,6 +1029,9 @@ pub fn adopt_layers(path: &Path) -> Result<bool, String> {
 /// the defaults. Comments in the old file are not kept.
 pub fn save(path: &Path, config: &Config) -> Result<(), String> {
     let text = to_toml(config)?;
+    if let Some(version) = newer(path) {
+        return Err(newer_says(path, version));
+    }
     // First: the settings stop holding the favorites as soon as they're written, and they mustn't go missing.
     if let Some(t) = &config.twatch {
         save_watchlist(path, &t.favorites)?;
@@ -959,9 +1039,7 @@ pub fn save(path: &Path, config: &Config) -> Result<(), String> {
     if let Some(n) = &config.network {
         save_network(path, n)?;
     }
-    let tmp = path.with_extension("toml.tmp");
-    std::fs::write(&tmp, text).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+    write_whole(path, text)
 }
 
 /// Whether `config` is all defaults.
@@ -1273,17 +1351,18 @@ impl Sandboxes {
 #[derive(Deserialize, Serialize, Clone, PartialEq, Debug)]
 #[serde(deny_unknown_fields, default)]
 pub struct Demos {
-    /// When demos are fetched and checked: "always" (while PimpMyShell runs), or "console" (only while the console's on).
+    /// When demos are fetched and checked: "console" (only while the console's on, the usual: the archive's only asked where
+    /// somebody might be watching), or "always" (while PimpMyShell runs).
     pub when: String,
-    /// Hours from one go to the next, 1 to 168.
+    /// Hours from one go to the next, 3 to 168.
     pub every_hours: u32,
-    /// How many demos are fetched and checked in a go, 1 to 50.
+    /// How many demos are fetched and checked in a go, 1 to 20.
     pub at_once: u32,
-    /// Seconds from one download to the next, 1 to 60.
+    /// Seconds from one download to the next, 3 to 60.
     pub gap_seconds: u32,
-    /// How many demos are fetched for a game in all, 1 to 500: once that many have been, no more are.
+    /// How many demos are fetched for a game in all, 1 to 200: once that many have been, no more are.
     pub most: u32,
-    /// Days from asking the archive what it has to asking again, 1 to 90.
+    /// Days from asking the archive what it has to asking again, 7 to 90.
     pub list_days: u32,
     /// How many times the player has to fire a weapon in a demo for it to be shown, 0 to 1000: a run that never engages
     /// anything is a dull one to watch. 0, any that plays.
@@ -1292,22 +1371,39 @@ pub struct Demos {
 
 impl Default for Demos {
     fn default() -> Demos {
-        Demos { when: DEMOS_WHEN[0].into(), every_hours: 6, at_once: 10, gap_seconds: 5, most: 40, list_days: 7, fired_at_least: 10 }
+        // Four a day, sixty-nine in all (the owner's numbers, 2026-11-27): a little at a time, of somebody else's site.
+        Demos { when: DEMOS_WHEN[0].into(), every_hours: 24, at_once: 4, gap_seconds: 5, most: 69, list_days: 7, fired_at_least: 10 }
     }
 }
+
+/// How little and how much each of the speed demos' numbers may be: for the settings windows, for what's read from the file
+/// (anything outside goes back to the usual), and for demos.rs. Nobody's settings have the archive asked every hour, or for
+/// fifty at a time a second apart.
+pub const DEMOS_EVERY_HOURS: (u32, u32) = (3, 168);
+pub const DEMOS_AT_ONCE: (u32, u32) = (1, 20);
+pub const DEMOS_GAP_SECONDS: (u32, u32) = (3, 60);
+pub const DEMOS_MOST: (u32, u32) = (1, 200);
+pub const DEMOS_LIST_DAYS: (u32, u32) = (7, 90);
 
 /// Channel 37, Number One: the ISS's urine tank, from NASA's telemetry.
 #[derive(Deserialize, Serialize, Clone, PartialEq, Debug)]
 #[serde(deny_unknown_fields, default)]
 pub struct Iss {
     /// It goes online for the telemetry (Settings > Network says where), in the background, as often as the tank wants (iss/plan.rs):
-    /// off unless you switch it on. Off, the channel says so.
+    /// on unless you switch it off. Off, the channel says so.
     pub online: bool,
     /// How often it looked, from before that was the tank's to say. Read, and forgotten.
     #[serde(default, skip_serializing)]
     pub every: Option<String>,
     /// A notification when the station empties its urine tank, once Number One's switched on. On unless you say (the user's call).
     pub notify_flush: bool,
+    /// A notification when somebody on the station's gone (the tank's risen), no more often than every quarter of an hour.
+    /// On unless you say (the owner's call, 2026-11-28).
+    pub notify_went: bool,
+    /// Live all the time somebody's at the PC, not only for the last of a drain: a session held with the server, as pISSStream
+    /// holds one, so that a rise or a flush is known the second it happens. Off unless you say: it's about 120 requests an
+    /// hour, where a look every quarter of an hour is four.
+    pub always_live: bool,
     /// PTV's bumps, its idents and homages, on the channel: "often" (the usual: an ident on the quarter hour and a homage on the
     /// hour, an ident when you're back, a homage when the station flushes, and the showroom when it's first tuned to), "hourly"
     /// (the homage on the hour, and nothing else) or "off".
@@ -1316,12 +1412,12 @@ pub struct Iss {
 
 impl Default for Iss {
     fn default() -> Iss {
-        Iss { online: false, every: None, notify_flush: true, bumps: crate::iss::BUMPS[0].into() }
+        Iss { online: true, every: None, notify_flush: true, notify_went: true, always_live: false, bumps: crate::iss::BUMPS[0].into() }
     }
 }
 
 /// When demos are fetched and checked: the usual one first.
-pub const DEMOS_WHEN: [&str; 2] = ["always", "console"];
+pub const DEMOS_WHEN: [&str; 2] = ["console", "always"];
 
 impl Config {
     /// What the settings say about speed demos' traffic: theirs, or the defaults.
@@ -1355,7 +1451,11 @@ pub struct Twatch {
     pub thumbnails: Option<bool>,
     /// Say so when a favorite goes live.
     pub notify_live: bool,
-    /// The most it plays: "1080p60", "720p60", "720p", "480p" (default) or "360p". It goes lower by itself when it has to.
+    /// Fetch each favorite's own picture from Twitch, and show it beside their name: on the card that says they're live, in the
+    /// remotes and in the settings (default true). False: none is fetched, and none shown (twatch/faces.rs).
+    pub faces: bool,
+    /// The most it plays: "1080p60", "720p60", "720p", "480p", "360p" or "160p" (default). It goes lower by itself when it has to;
+    /// a stream with nothing that low plays the lowest it has.
     pub top_quality: String,
     /// At most how many frames a second each set shows: 0 (default) for every one the stream has, or 30 or 15. Each frame shown
     /// costs the CPU the same whatever the set's size, and those left out cost nothing.
@@ -1377,7 +1477,7 @@ pub struct Twatch {
 
 impl Default for Twatch {
     fn default() -> Self {
-        Twatch { favorites: Vec::new(), more_sets: 3, more_sets_on: true, pictures: "low_memory".into(), thumbnails: None, notify_live: true, top_quality: "480p".into(), frame_rate: 0, higher_favorite: "switch".into(), check_seconds: crate::twatch::live::USUAL_CHECK, check_extra_seconds: crate::twatch::live::USUAL_CHECK_EXTRA, volume: 100, metered_pictures: true, media_controls: "never".into() }
+        Twatch { favorites: Vec::new(), more_sets: 3, more_sets_on: true, pictures: "low_memory".into(), thumbnails: None, notify_live: true, faces: true, top_quality: crate::twatch::USUAL_QUALITY.into(), frame_rate: 0, higher_favorite: "switch".into(), check_seconds: crate::twatch::live::USUAL_CHECK, check_extra_seconds: crate::twatch::live::USUAL_CHECK_EXTRA, volume: 100, metered_pictures: true, media_controls: "never".into() }
     }
 }
 
@@ -1406,6 +1506,45 @@ pub struct Toasts {
     /// a window of its own with room for all of it; "off". Answering *Shut up, computer* makes it "off".
     #[serde(skip_serializing_if = "is_card")]
     pub confirm_clicks: String,
+    /// Where arriving notifications are found: "windows", by asking Windows' notification listener when its database says
+    /// something changed; or "database", in that database alone, with nothing asked of Windows' notification service
+    /// (which some PCs' takes badly). The database's layout is Windows' own, and an update can change it: then it's the
+    /// listener again, whatever this says.
+    #[serde(default = "default_source", skip_serializing_if = "is_windows")]
+    pub source: String,
+    /// How the cards of what PTV tells you look (Number One's news): "space", PTV's own (a window on space, with a sea in it
+    /// that rises when somebody's gone and falls when the tank's flushed); "same", as `style` has the rest; or "pimped",
+    /// gold, whatever the rest are.
+    #[serde(default = "default_ptv_style", skip_serializing_if = "is_space")]
+    pub ptv_style: String,
+    /// The rings of light that go out from a pimped card's logo: "some" (one every quarter of a second or so), "many"
+    /// (twice as many) or "off".
+    #[serde(default = "default_rings", skip_serializing_if = "is_some_rings")]
+    pub pimped_rings: String,
+}
+
+fn default_rings() -> String {
+    "some".to_string()
+}
+
+fn is_some_rings(rings: &String) -> bool {
+    rings == "some"
+}
+
+fn default_ptv_style() -> String {
+    "space".to_string()
+}
+
+fn is_space(style: &String) -> bool {
+    style == "space"
+}
+
+fn default_source() -> String {
+    "windows".to_string()
+}
+
+fn is_windows(source: &String) -> bool {
+    source == "windows"
 }
 
 fn is_card(how: &String) -> bool {
@@ -1481,13 +1620,22 @@ impl AppGlow {
 
 impl Default for Toasts {
     fn default() -> Self {
-        Toasts { enabled: true, duration_ms: 7000, ignore: Vec::new(), position: default_position(), style: "standard".into(), confirm_clicks: "card".into() }
+        Toasts { enabled: true, duration_ms: 7000, ignore: Vec::new(), position: default_position(), style: "standard".into(), confirm_clicks: "card".into(), source: default_source(), ptv_style: default_ptv_style(), pimped_rings: default_rings() }
     }
 }
 
 impl Toasts {
     pub fn pimped(&self) -> bool {
         self.style == "pimped"
+    }
+
+    /// How many rings a pimped card's logo sends out, as the TAP's `rings=` has it: 0 none, 1 some, 2 many.
+    pub fn rings(&self) -> u8 {
+        match self.pimped_rings.as_str() {
+            "off" => 0,
+            "many" => 2,
+            _ => 1,
+        }
     }
 
     pub fn ignores(&self, app: &str, aumid: &str) -> bool {
@@ -1634,6 +1782,61 @@ mod tests {
         std::fs::remove_file(&backup).unwrap();
     }
 
+    /// A folder of the test's own, for files that are written beside the settings; each is taken away by its name.
+    fn own_folder(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("pms-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A file from a newer PimpMyShell loads, as far as this one knows it, but nothing here writes over it; one of this version is
+    /// written as ever.
+    #[test]
+    fn a_newer_versions_file_is_left_alone() {
+        let dir = own_folder("newer");
+        let path = dir.join("pms.toml");
+        let newer_file = "config_version = 3\ninterval_ms = 500\n";
+        std::fs::write(&path, newer_file).unwrap();
+        assert_eq!(newer(&path), Some(3));
+        let config = load(&path).unwrap();
+        assert_eq!(config.interval_ms, 500);
+        assert!(save(&path, &config).unwrap_err().contains("newer"));
+        assert!(set_top_level(&path, "update_check", "true").is_err());
+        assert!(set_in_table(&path, "toasts", "enabled", "false").is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), newer_file, "untouched");
+        std::fs::write(&path, HEADER).unwrap();
+        assert_eq!(newer(&path), None);
+        save(&path, &Config { interval_ms: 500, ..load(&path).unwrap() }).unwrap();
+        assert_eq!(load(&path).unwrap().interval_ms, 500);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "and no temporary file is left beside it");
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
+    }
+
+    /// The last good settings come back as a file written now, not with the time they were last good at: a reload that goes by
+    /// times sees it.
+    #[test]
+    fn the_last_good_settings_come_back_new() {
+        let dir = own_folder("last-good");
+        let path = dir.join("pms.toml");
+        let good = format!("{HEADER}interval_ms = 500\n");
+        std::fs::write(&path, &good).unwrap();
+        remember_good(&path);
+        let kept = last_good(&path).unwrap();
+        let long_ago = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        std::fs::File::options().write(true).open(&kept).unwrap().set_modified(long_ago).unwrap();
+        std::fs::write(&path, "interval_ms = [").unwrap();
+        restore_last_good(&path).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), good);
+        assert!(std::fs::metadata(&path).unwrap().modified().unwrap() > long_ago + std::time::Duration::from_secs(365 * 24 * 3600));
+        let broken = path.with_extension("toml.broken");
+        assert_eq!(std::fs::read_to_string(&broken).unwrap(), "interval_ms = [");
+        for file in [&path, &kept, &broken] {
+            std::fs::remove_file(file).unwrap();
+        }
+        std::fs::remove_dir(&dir).unwrap();
+    }
+
     /// The daemon's stand-in for a config that doesn't load: empty, a stock taskbar.
     #[test]
     fn empty_is_stock() {
@@ -1668,8 +1871,11 @@ mod tests {
         assert_eq!(to_toml(&config).unwrap(), format!("{HEADER}\n[twatch]\nvolume = 40\n"));
         config.twatch = Some(Twatch { more_sets_on: false, ..Twatch::default() });
         assert_eq!(to_toml(&config).unwrap(), format!("{HEADER}\n[twatch]\nmore_sets_on = false\n"), "sets that come by themselves switched off, and their number kept as it is");
+        config.twatch = Some(Twatch { faces: false, ..Twatch::default() });
+        assert_eq!(to_toml(&config).unwrap(), format!("{HEADER}\n[twatch]\nfaces = false\n"), "the favorites' pictures switched off");
+        assert_eq!(parse(&format!("{HEADER}\n[twatch]\nfaces = true\n")).ok().and_then(|c| c.twatch).map(|t| t.faces), Some(true));
         // A file holding every value, as 0.1.5's first builds wrote, is the same as one holding the change alone.
-        let full = format!("{HEADER}\n[twatch]\ncheck_seconds = 600\ncheck_extra_seconds = 300\nhigher_favorite = \"switch\"\nmetered_pictures = true\nmore_sets = 3\nnotify_live = true\npictures = \"low_memory\"\ntop_quality = \"480p\"\nvolume = 40\n");
+        let full = format!("{HEADER}\n[twatch]\ncheck_seconds = 600\ncheck_extra_seconds = 300\nhigher_favorite = \"switch\"\nmetered_pictures = true\nmore_sets = 3\nnotify_live = true\npictures = \"low_memory\"\ntop_quality = \"160p\"\nvolume = 40\n");
         assert_eq!(to_toml(&parse(&full).unwrap()).unwrap(), format!("{HEADER}\n[twatch]\nvolume = 40\n"));
     }
 
@@ -1741,24 +1947,24 @@ prxy = 1
     #[test]
     fn a_value_that_cant_be_used_goes_back_to_its_default_and_says_where() {
         // Of the right kind, but not one of the choices, out of range, or not a color: each on its own, with the rest kept.
-        let text = format!("{HEADER}tv_intro_from = 99\ntheme = \"purple\"\nmeter_height = \"huge\"\nshuffle_seconds = 1\nshuffle_jitter = false\n\n[twatch]\ntop_quality = \"8k\"\nvolume = 40\n\n[toasts]\nposition = \"moon\"\nstyle = \"pimped\"\n\n[hotmic]\ncolor = \"notacolor\"\nposition = \"middle\"\n");
+        let text = format!("{HEADER}tv_intro_from = 99\ntheme = \"purple\"\nmeter_height = \"huge\"\n\n[twatch]\ntop_quality = \"8k\"\nvolume = 40\ncheck_extra_seconds = 9999\n\n[toasts]\nposition = \"moon\"\nstyle = \"pimped\"\n\n[hotmic]\ncolor = \"notacolor\"\nposition = \"middle\"\n");
         let c = parse(&text).unwrap();
         let mut settings: Vec<String> = c.issues.iter().map(|e| issue_setting(e)).collect();
         settings.sort();
-        assert_eq!(settings, ["hotmic.color", "hotmic.position", "meter_height", "shuffle_seconds", "theme", "toasts.position", "tv_intro_from", "twatch.top_quality"]);
-        assert_eq!((c.tv_intro_from, c.theme.as_str(), c.meter_height.as_str(), c.shuffle_seconds), (crate::tv::INTRO_FROM, "auto", "tall", crate::tv::USUAL_SHUFFLE));
-        assert!(!c.shuffle_jitter, "what's fine stays");
+        assert_eq!(settings, ["hotmic.color", "hotmic.position", "meter_height", "theme", "toasts.position", "tv_intro_from", "twatch.check_extra_seconds", "twatch.top_quality"]);
+        assert_eq!((c.tv_intro_from, c.theme.as_str(), c.meter_height.as_str()), (crate::tv::INTRO_FROM, "auto", "tall"));
+        assert_eq!(c.twatch.as_ref().map(|t| t.check_extra_seconds), Some(Twatch::default().check_extra_seconds));
         assert_eq!(c.mic_position(), "tray");
         let start = parse(&format!("{HEADER}[hotmic]\nposition = \"start\"\n")).unwrap();
         assert_eq!((start.mic_position(), start.issues.len()), ("start", 0));
-        assert_eq!(c.twatch.as_ref().map(|t| (t.top_quality.as_str(), t.volume)), Some(("480p", 40)));
+        assert_eq!(c.twatch.as_ref().map(|t| (t.top_quality.as_str(), t.volume)), Some(("160p", 40)));
         assert_eq!(c.toasts.as_ref().map(|t| (t.position.as_str(), t.style.as_str())), Some(("tray", "pimped")));
         // Each is found in the file, and said plainly.
         let p = crate::problem::Problem::read(&text, c.issues.iter().find(|e| issue_setting(e) == "tv_intro_from").unwrap());
         assert_eq!(p.source.as_deref(), Some("tv_intro_from = 99"));
         assert!(p.what.contains("`99` isn't one of the choices"), "{}", p.what);
-        let p = crate::problem::Problem::read(&text, c.issues.iter().find(|e| issue_setting(e) == "shuffle_seconds").unwrap());
-        assert_eq!(p.source.as_deref(), Some("shuffle_seconds = 1"));
+        let p = crate::problem::Problem::read(&text, c.issues.iter().find(|e| issue_setting(e) == "twatch.check_extra_seconds").unwrap());
+        assert_eq!(p.source.as_deref(), Some("check_extra_seconds = 9999"));
         // A meter's style that's gone: that meter keeps the style it comes with, and the others theirs.
         let c = parse(&format!("{HEADER}[[meter]]\nlabel = \"CPU\"\nstyle = \"sparkles\"\n")).unwrap();
         let usual = parse(HEADER).unwrap();
@@ -1782,6 +1988,19 @@ prxy = 1
     }
 
     #[test]
+    fn the_shuffles_old_timing_is_read_and_forgotten() {
+        // Smart-o-Matic knows for itself now: what a file said, however it said it, is no problem, and isn't written again.
+        for old in ["shuffle_seconds = 45\nshuffle_jitter = false\n", "shuffle_seconds = 1\n", "shuffle_jitter = \"maybe\"\n"] {
+            let c = parse(&format!("{HEADER}theme = \"dark\"\n{old}")).unwrap();
+            assert!(c.issues.is_empty(), "{old}: {:?}", c.issues);
+            assert_eq!((c.theme.as_str(), &c.shuffle_seconds, &c.shuffle_jitter), ("dark", &None, &None));
+            assert!(!to_toml(&c).unwrap().contains("shuffle"));
+        }
+        let c = parse("shuffle_seconds = 45\nshuffle_jitter = false\n").unwrap();
+        assert!(c.issues.is_empty(), "nor in a file from before layers: {:?}", c.issues);
+    }
+
+    #[test]
     fn the_videos_old_switch_is_read_and_forgotten() {
         let c = parse(&format!("{HEADER}[network]\nstreams = true\nvideo = false\n")).unwrap();
         assert!(c.issues.is_empty(), "it was a setting, so it's no problem: {:?}", c.issues);
@@ -1793,7 +2012,7 @@ prxy = 1
         let dir = std::env::temp_dir().join(format!("pms-config-reset-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("pms.toml");
-        let mine = format!("{HEADER}theme = \"dark\"\nupdate_check = false\nshuffle_seconds = 7\n");
+        let mine = format!("{HEADER}theme = \"dark\"\nupdate_check = false\ntv_intro = false\n");
         std::fs::write(&path, &mine).unwrap();
         save_watchlist(&path, &["somebody".to_string()]).unwrap();
         reset(&path).unwrap();
@@ -1865,14 +2084,21 @@ prxy = 1
     }
 
     #[test]
-    fn number_one_is_off_until_you_say_and_its_defaults_are_not_written() {
+    fn number_one_is_on_unless_you_say_and_its_defaults_are_not_written() {
         let c = parse(HEADER).unwrap();
-        assert!(c.iss.is_none() && !Iss::default().online && Iss::default().notify_flush && Iss::default().bumps == "often");
+        assert!(c.iss.is_none() && Iss::default().online && Iss::default().notify_flush && !Iss::default().always_live && Iss::default().bumps == "often");
+        // What's on unless you say: Number One, the speed demos, and every helper's sandbox. Said off, each stays off, and is
+        // written, so that it's still off the next time.
+        assert!(c.console_demos && crate::sandbox::Helper::ALL.iter().all(|h| c.sandboxed(*h)));
+        let c = parse(&format!("{HEADER}console_demos = false\n\n[iss]\nonline = false\n\n[sandbox]\npoom = false\n")).unwrap();
+        assert!(!c.console_demos && !c.iss.as_ref().unwrap().online && !c.sandboxed(crate::sandbox::Helper::Poom) && c.sandboxed(crate::sandbox::Helper::Fetch));
+        let written = to_toml(&c).unwrap();
+        assert!(written.contains("console_demos = false") && written.contains("online = false") && written.contains("poom = false"), "{written}");
         let c = parse(&format!("{HEADER}[iss]\nonline = true\nevery = \"live\"\n")).unwrap();
         assert!(c.issues.is_empty(), "how often it looks is the tank's to say now: an old `every` is read, and forgotten: {:?}", c.issues);
         assert_eq!(c.iss.as_ref().map(|i| (i.online, i.every.clone(), i.notify_flush)), Some((true, None, true)));
         let written = to_toml(&c).unwrap();
-        assert!(written.contains("online = true") && !written.contains("notify_flush") && !written.contains("every ="), "{written}");
+        assert!(!written.contains("online") && !written.contains("notify_flush") && !written.contains("every ="), "what's as usual isn't written: {written}");
         // Switched off, that's what's written.
         let c = parse(&format!("{HEADER}[iss]\nonline = true\nnotify_flush = false\n")).unwrap();
         assert!(to_toml(&c).unwrap().contains("notify_flush = false"));

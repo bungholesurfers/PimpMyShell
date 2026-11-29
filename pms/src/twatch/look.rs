@@ -17,6 +17,7 @@ const NAME: [u8; 3] = [255, 150, 40];
 const WORDS: [u8; 3] = [255, 255, 255];
 const BAR: [u8; 3] = [14, 72, 178];
 const LOWERED: [u8; 3] = [255, 176, 32];
+const FALLBACK: [u8; 3] = [64, 156, 255];
 const PURPLE: [u8; 3] = [130, 70, 235];
 const PURPLE_LIGHT: [u8; 3] = [190, 150, 255];
 /// How many pixels a dot of its letters is, at this height.
@@ -374,6 +375,16 @@ pub fn lowered(c: &mut Canvas) {
     rect(c, x, y, side, side, LOWERED);
 }
 
+/// The light for Windows' MediaPlayer playing it, Windows' Media Engine having failed to: in the other corner from the
+/// lowered light's, so that both can show.
+pub fn fallback(c: &mut Canvas) {
+    let s = dot(c);
+    let side = 2 * s;
+    let (x, y) = (c.w.saturating_sub(side + s), s);
+    rect(c, x.saturating_sub(1), y.saturating_sub(1), side + 2, side + 2, BLACK);
+    rect(c, x, y, side, side, FALLBACK);
+}
+
 /// A still picture, RGB, `width` by `height`, averaged down to fill the screen.
 pub fn still(c: &mut Canvas, rgb: &[u8], width: usize, height: usize) {
     if width == 0 || height == 0 || rgb.len() < width * height * 3 {
@@ -467,6 +478,7 @@ mod tests {
             boot(&mut c, 500, 1000);
             channel(&mut c, "a_very_long_handle_for_a_little_set");
             lowered(&mut c);
+            fallback(&mut c);
         }
     }
 

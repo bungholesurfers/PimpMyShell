@@ -15,7 +15,8 @@ use crate::lang::net as t;
 /// What a request is for, which says whether it goes through the proxy.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Use {
-    /// Twitch's preview pictures: who's live, and the stills.
+    /// Twitch's pictures: its previews, for who's live and for the stills, and the favorites' own, with the start of each one's
+    /// channel page for where that is (twatch/faces.rs).
     Live,
     /// Streamlink finding a stream.
     Streams,
@@ -337,6 +338,9 @@ pub fn try_out(what: Use) -> Result<String, String> {
     let said = if proxied { t::TRY_REACHED_PROXY } else { t::TRY_REACHED_DIRECT };
     Ok(said.with(&[("name", &name), ("ms", &ms())]))
 }
+
+/// What the Twatch TV player says it is to the servers it fetches from (its User-Agent), for the settings to say.
+pub const PLAYER_AGENT: &str = pms_screen::PLAYER_AGENT;
 
 /// Everything PimpMyShell and the programs it runs use the network for, for the settings to say: what it is, what it's part of
 /// (the uses of one part go together), and all of where it goes, and when. Their words are in lang/ (`[net]`).
