@@ -641,6 +641,15 @@ mod tests {
         let asked = ask(unsafe { GetCurrentProcess() }).expect("our own count");
         let mixed = fold(cores().iter().map(|core| core.class));
         let Columns { zero, other } = asked.columns;
+        // Some Windows doesn't keep these counts at all: GitHub's Windows Server runners say 0 in both columns however long the
+        // process has run. Then the share stays one figure, and a try on a PC with both kinds of core comes out wrong.
+        if zero == 0 && other == 0 {
+            assert!(asked.whole.0 > 0 && had_of(asked, How::TryOut(TWO)).is_none(), "{asked:?}");
+            assert!(mixed.is_none_or(|kinds| had_of(asked, How::Mixed(kinds)).is_none()), "{asked:?}");
+            assert_eq!(judged(BURN, 0, 0), Proof::Wrong);
+            assert!(std::thread::spawn(|| cores().iter().any(keep_to)).join().unwrap());
+            return;
+        }
         match mixed {
             Some(kinds) => assert!(had_of(asked, How::Mixed(kinds)).is_some(), "{asked:?}"),
             None => assert!(comes_to(zero, asked.whole) && other <= zero && had_of(asked, How::TryOut(TWO)).is_some(), "{asked:?}"),
