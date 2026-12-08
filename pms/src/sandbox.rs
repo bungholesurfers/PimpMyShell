@@ -41,10 +41,15 @@ pub enum Helper {
     Poom,
     /// pms-fetch.exe: Twitch's pictures, and the stream's first playlist.
     Fetch,
+    /// ROCK, the other game the console plays (pms-rock.exe): it draws with the graphics card's OpenGL, so its container isn't
+    /// the stricter kind, and it keeps win32k (the console starts it, with its own mitigations: pms-pimpbox's games.rs).
+    Rock,
+    /// NOVIDEO's ray tracer (pms-novideo.exe): Lena's picture, read and traced into the room Jetsung Wang's jacket reflects.
+    Novideo,
 }
 
 impl Helper {
-    pub const ALL: [Helper; 4] = [Helper::Fetch, Helper::Twatch, Helper::Streamlink, Helper::Poom];
+    pub const ALL: [Helper; 6] = [Helper::Fetch, Helper::Twatch, Helper::Streamlink, Helper::Poom, Helper::Rock, Helper::Novideo];
 
     /// Its name in the settings, and in its container's.
     pub fn key(self) -> &'static str {
@@ -53,6 +58,8 @@ impl Helper {
             Helper::Streamlink => "streamlink",
             Helper::Poom => "poom",
             Helper::Fetch => "fetch",
+            Helper::Rock => "rock",
+            Helper::Novideo => "novideo",
         }
     }
 
@@ -68,13 +75,18 @@ impl Helper {
             Helper::Streamlink => "PimpMyShell: Streamlink",
             Helper::Poom => "PimpMyShell: the game in the PIMPBOX",
             Helper::Fetch => "PimpMyShell: pictures and playlists",
+            Helper::Rock => "PimpMyShell: ROCK, in the PIMPBOX",
+            Helper::Novideo => "PimpMyShell: NOVIDEO's ray tracer",
         }
     }
 
     /// Whether its container is the stricter kind (LPAC), which ALL APPLICATION PACKAGES doesn't count for: most of Windows'
-    /// own registry and COM are closed to it, but for what it's given.
+    /// own registry and COM are closed to it, but for what it's given. Never ROCK's: in one, the graphics card's OpenGL driver
+    /// doesn't load, and OpenGL quietly becomes Microsoft's in software, a whole core's worth (tried 2026-11-29). NOVIDEO's is,
+    /// but for its tracer on the graphics card (novideo.rs's `run`), which takes it as an AppContainer: in an LPAC, the card's
+    /// Vulkan driver doesn't load either (tried 2026-12-06).
     fn lpac(self) -> bool {
-        matches!(self, Helper::Poom | Helper::Fetch)
+        matches!(self, Helper::Poom | Helper::Fetch | Helper::Novideo)
     }
 
     /// Whether it fetches from the internet itself.
@@ -223,9 +235,10 @@ fn take_away(name: &str, folders: &[&Path]) -> Result<(), String> {
 /// an old one's, takes back. (Its own copy's program folder is given to the capability, not to it.)
 fn shared_folders(helper: Helper) -> Vec<PathBuf> {
     match helper {
-        Helper::Twatch | Helper::Fetch => Vec::new(),
+        Helper::Twatch | Helper::Fetch | Helper::Novideo => Vec::new(),
         Helper::Streamlink => vec![crate::streamlink::home()],
         Helper::Poom => vec![crate::wads::dir(), crate::wads::saves()],
+        Helper::Rock => vec![crate::rock::home(), crate::rock::saves()],
     }
 }
 
@@ -932,6 +945,82 @@ mod tests {
             LocalFree(descriptor);
             found
         }
+    }
+
+    /// ROCK's sandbox, as the console starts its game in it: a container that isn't the stricter kind, holding PimpMyShell's
+    /// own capability and nothing else (no network); its home read, its saves written, and nothing else of yours; with ROCK's
+    /// mitigations (pms-pimpbox's games.rs: fonts and low-label images kept from it), and win32k on, for OpenGL. Windows'
+    /// own cmd.exe stands in for the game.
+    #[test]
+    fn rock_reads_its_data_writes_its_saves_and_nothing_else() {
+        use std::io::Write;
+        let root = std::env::temp_dir().join(format!("pms-test-rocksandbox-{}", std::process::id()));
+        let (home, other) = (root.join("rock"), root.join("yours"));
+        let (data, saves) = (home.join("Data"), home.join("saves"));
+        /// Its files and folders by name, and the container, taken away whatever happens.
+        struct Made(PathBuf);
+        impl Drop for Made {
+            fn drop(&mut self) {
+                let (home, other) = (self.0.join("rock"), self.0.join("yours"));
+                let _ = remove(Helper::Rock, &[&home, &home.join("saves")]);
+                for file in [home.join("Data").join("track.txt"), home.join("Data").join("written.txt"), home.join("saves").join("out.txt"), home.join("saves").join("leak.txt"), other.join("secret.txt")] {
+                    let _ = std::fs::remove_file(file);
+                }
+                for folder in [home.join("Data"), home.join("saves"), home, other, self.0.clone()] {
+                    let _ = std::fs::remove_dir(folder);
+                }
+            }
+        }
+        let _made = Made(root.clone());
+        for folder in [&data, &saves, &other] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        std::fs::write(data.join("track.txt"), "Crete").unwrap();
+        std::fs::write(other.join("secret.txt"), "yours").unwrap();
+        let c = container(Helper::Rock, &[(&home, false), (&saves, true)], false).expect("ROCK's container");
+        assert!(!c.lpac, "not the stricter kind: the graphics card's driver doesn't load in one");
+        assert_eq!(c.capabilities, [capability(INSTALL_FILES).unwrap()], "PimpMyShell's own capability, and no network");
+        let cmd = PathBuf::from(std::env::var("ComSpec").unwrap_or_else(|_| r"C:\Windows\System32\cmd.exe".into()));
+        use pms_spawn::mitigate::*;
+        let mut child = pms_spawn::Command::new(&cmd)
+            .stdin(pms_spawn::Stdio::Piped)
+            .stdout(pms_spawn::Stdio::Piped)
+            .current_dir(&saves)
+            .container(c)
+            .mitigations(THEIRS | NO_FONTS | NO_LOW_LABEL_IMAGES)
+            .spawn()
+            .expect("it starts in it");
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetProcessMitigationPolicy(process: *mut c_void, policy: i32, buffer: *mut c_void, length: usize) -> i32;
+        }
+        let policy = |which: i32| {
+            let mut flags = 0u32;
+            assert_ne!(unsafe { GetProcessMitigationPolicy(child.handle(), which, (&raw mut flags).cast(), 4) }, 0);
+            flags
+        };
+        // ProcessSystemCallDisablePolicy, ProcessFontDisablePolicy, ProcessImageLoadPolicy.
+        assert_eq!(policy(4) & 1, 0, "win32k on");
+        assert_eq!(policy(9) & 1, 1, "no fonts but Windows' own");
+        assert_eq!(policy(10) & 2, 2, "no low-label images");
+        assert!(matches!(of_process(child.id()), Some(Sandbox::Container { lpac: Some(false), .. })), "in a container, as its token says");
+        let line = format!(
+            "type \"{}\" > \"{}\"\r\ntype \"{}\" > \"{}\"\r\necho x > \"{}\"\r\nexit\r\n",
+            data.join("track.txt").display(),
+            saves.join("out.txt").display(),
+            other.join("secret.txt").display(),
+            saves.join("leak.txt").display(),
+            data.join("written.txt").display()
+        );
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(line.as_bytes()).unwrap();
+        drop(stdin);
+        let mut said = String::new();
+        let _ = std::io::Read::read_to_string(&mut child.stdout.take().unwrap(), &mut said);
+        child.wait();
+        assert_eq!(std::fs::read_to_string(saves.join("out.txt")).unwrap_or_default().trim(), "Crete", "its data read, into its saves: {said}");
+        assert_eq!(std::fs::read_to_string(saves.join("leak.txt")).unwrap_or_default(), "", "nothing else of yours read");
+        assert!(!data.join("written.txt").exists(), "and its data not written");
     }
 
     /// Every helper's start grants what it's let into again: that never adds a second entry, and a sandbox switched off and on

@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PimpMyShell <pimpmyshell@invalid>
+Date: Sun, 29 Nov 2026 19:39:30 -0800
+Subject: [PATCH 2/5] PIMPBOX: the console hears when a race begins, and when
+ the game can't go on
+
+For the PIMPBOX's console (pms-pimpbox/LINK.md):
+
+- PlayArea, once a race is loaded and before it's shown, calls PimpBox_RaceBegins: it says "pms-rock: racing", which
+  the console waits for before it puts the game in efficiency mode (loading in it can take forty times as long); and a
+  game that's been told to rest waits there, loaded, until it's woken.
+- DoFatalAlert calls PimpBox_FellOver: a game that can't go on ends with 1, not 0 (CleanQuit's QuitRequest would make it
+  0, which the console takes for a quit from the game's menu).
+
+Only with PIMPBOX. This change, like the game, is under CC BY-NC-SA 4.0.
+---
+ Source/System/Main.c | 7 +++++++
+ Source/System/Misc.c | 6 ++++++
+ 2 files changed, 13 insertions(+)
+
+diff --git a/Source/System/Main.c b/Source/System/Main.c
+index e321745..ceec5dc 100644
+--- a/Source/System/Main.c
++++ b/Source/System/Main.c
+@@ -13,6 +13,9 @@
+ #include "miscscreens.h"
+ #include "network.h"
+ #include <SDL3/SDL.h>
++#if PIMPBOX
++#include "pimpbox.h"
++#endif
+ 
+ 
+ /****************************/
+@@ -909,6 +912,10 @@ static void PlayArea(void)
+ 	gDisableHiccupTimer = true;
+ 	gIsInGame = true;
+ 
++#if PIMPBOX
++	PimpBox_RaceBegins();									// PIMPBOX: the console hears of it; and a game that's resting waits here
++#endif
++
+ 		/******************/
+ 		/* MAIN GAME LOOP */
+ 		/******************/
+diff --git a/Source/System/Misc.c b/Source/System/Misc.c
+index 87b7497..040de01 100644
+--- a/Source/System/Misc.c
++++ b/Source/System/Misc.c
+@@ -11,6 +11,9 @@
+ 
+ #include "game.h"
+ #include "network.h"
++#if PIMPBOX
++#include "pimpbox.h"
++#endif
+ 
+ extern	SDL_Window* 	gSDLWindow;
+ 
+@@ -76,6 +79,9 @@ void DoFatalAlert(const char* format, ...)
+ 
+ 	SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Game Fatal Alert: %s", message);
+ 	SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, GAME_FULL_NAME, message, NULL);//gSDLWindow);
++#if PIMPBOX
++	PimpBox_FellOver(message);								// PIMPBOX: so that it ends as a game that fell over does, not with 0
++#endif
+ 
+ 	Exit2D();
+ 	CleanQuit();

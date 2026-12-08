@@ -1,0 +1,22 @@
+PTV's Earth: four cube maps made from NASA's maps of the planet by `cargo xtask earth` (xtask/src/earth.rs, which says how;
+pms/src/iss/earth.rs draws from them). NASA's imagery isn't under copyright; NASA asks to be credited as its source, and doesn't
+endorse PimpMyShell.
+
+land.dds, sea.dds - the land's colors and the sea's, by day:
+  Blue Marble: Next Generation, with topography, August 2004 (world.topo.200408.3x5400x2700.jpg).
+  NASA Earth Observatory; produced by Reto Stockli, NASA Earth Observatory.
+  https://science.nasa.gov/earth/earth-observatory/blue-marble-next-generation/base-topography/
+
+shore.dds - how much of each texel is land:
+  the water mask of "Draining the Oceans", its first frame (watermask.00000.png, 4096 by 2048).
+  NASA/Goddard Space Flight Center Scientific Visualization Studio.
+  https://svs.gsfc.nasa.gov/3487/
+
+lights.dds - the lights at night:
+  Black Marble 2016, the lights alone in grey (BlackMarble_2016_3km_gray.jpg).
+  NASA Earth Observatory images by Joshua Stevens, using Suomi NPP VIIRS data from Miguel Roman, NASA GSFC.
+  https://science.nasa.gov/earth/earth-observatory/earth-at-night/maps/
+
+Fetched 2026-12-02; the files' addresses, lengths and SHA-256 are pinned in xtask/src/earth.rs. Changed: laid on a cube's six
+faces, made smaller (512, 64, 768 and 512 texels across a face), the land's colors and the sea's parted by the mask, the lights
+made brighter and kept as their square root, and all of it block-compressed (BC1, BC4).

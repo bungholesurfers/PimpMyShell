@@ -1,7 +1,7 @@
 # Builds PimpMyShell on every push to main and every pull request: `cargo xtask check` (clippy, where warnings are
 # errors, and the tests, of the workspace and of what's ours in the PIMPBOX's, which is one of its own; and that every
-# handler in the TAP runs through its guard), and a plain release build, whose exes are kept as the run's artifact for
-# trying out. Releases, built with fat LTO or PGO and packaged, are release.yml's.
+# handler in the TAP runs through its guard), a plain release build, and the installer made of it, all kept as the run's
+# artifact for trying out. Releases, built with fat LTO or PGO and signed for the updater, are release.yml's.
 name: CI
 
 on:
@@ -23,22 +23,42 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+defaults:
+  run:
+    shell: pwsh
+
 jobs:
   build:
-    runs-on: windows-latest
+    runs-on: windows-2025
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
-      # rust-toolchain.toml names the compiler and its components; `rustup install` installs them.
+      # rust-toolchain.toml names the compiler and its components; `rustup install` installs them. Each command's failure is
+      # its own: a step otherwise fails only on its last one's.
       - name: Toolchain
         run: |
           rustup install
+          if ($LASTEXITCODE -ne 0) { throw 'rustup could not install the toolchain rust-toolchain.toml names' }
           rustup show active-toolchain
 
-      - uses: Swatinem/rust-cache@v2
+      # Both workspaces build what their Cargo.lock says, or fail here: never a lock file brought up to date on the runner.
+      - name: Lock files
+        run: |
+          cargo metadata --locked --format-version 1 | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'Cargo.lock is not up to date with Cargo.toml' }
+          cargo metadata --locked --format-version 1 --manifest-path pms-pimpbox/Cargo.toml | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'pms-pimpbox/Cargo.lock is not up to date with its Cargo.toml' }
 
-      # The whole workspace, xtask (the build tasks) and the dev tools (pms-art, pms-recon) included; then the PIMPBOX.
-      # The same as `cargo xtask check` on a PC, so that what passes there passes here.
+      # v2, at the commit it named when it was pinned: someone else's code, run with the job's token.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+
+      # The whole workspace, xtask (the build tasks) and the dev tools (pms-art, pms-recon) included; then the PIMPBOX, and
+      # ROCK with its imports checked: C and C++, made by CMake and the runner's Visual Studio, from its source fetched at
+      # pinned commits (rock.rs finds Visual Studio, and says plainly if there's none). The same as `cargo xtask check` on a
+      # PC, so that what passes there passes here.
       - name: Check
         run: cargo xtask check
 
@@ -46,17 +66,39 @@ jobs:
       - name: Build
         run: cargo xtask build
 
+      # The installer too, so that a mistake in it shows before a tag does. The runner's own Inno Setup if it has one, else
+      # Chocolatey's; the script wants 6.7 or later, and says so if it's older.
+      - name: Inno Setup
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'Inno Setup could not be installed' }
+          }
+
+      - name: Package
+        run: cargo xtask installer --no-build
+
       - uses: actions/upload-artifact@v7
         with:
           name: pms-${{ github.sha }}
           path: |
+            target/installer/pms-setup-*.exe
             target/release/pmsd.exe
             target/release/pms.exe
             target/release/pms-gui.exe
             target/release/pms_tap.dll
             target/release/pms-twatch.exe
             target/release/pms-fetch.exe
+            target/release/pms-novideo.exe
+            target/release/pms-novideo-gpu.exe
             target/release/pms-pimpbox.exe
             target/release/pms-poom.exe
+            target/release/pms-rock.exe
+            pms-pimpbox/COPYING
+            pms-pimpbox/engine/NOTICE.md
+            pms-pimpbox/rock/LICENSE.md
+            pms-pimpbox/rock/NOTICE.md
+            assets/fonts/OFL.txt
             pms.example.toml
+            LICENSE
           if-no-files-found: error

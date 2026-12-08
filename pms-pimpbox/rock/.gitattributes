@@ -1,0 +1,4 @@
+# Kept byte for byte, whatever Git does with line ends elsewhere: the patches are applied exactly (xtask/src/rock.rs), and the
+# licence is as the game ships it.
+*.patch -text
+LICENSE.md -text

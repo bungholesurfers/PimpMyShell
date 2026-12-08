@@ -1,0 +1,264 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PimpMyShell <pimpmyshell@invalid>
+Date: Sun, 29 Nov 2026 19:41:50 -0800
+Subject: [PATCH 5/5] PIMPBOX: draw with OpenGL 1.1 too, for Microsoft's GDI
+ Generic
+
+On a PC with no OpenGL driver of its own (and in an LPAC AppContainer, which can't reach one), Windows' OpenGL is its
+software renderer, GDI Generic: OpenGL 1.1. ROCK falls back on it, at 320x200. Without these, the game dies on its first
+terrain texture. Only when GL_VERSION says 1.1 (gGL11Only); any later OpenGL draws as before.
+
+- Textures of 16-bit 1-5-5-5 pixels (1.2's) are made 32-bit.
+- Textures whose sides aren't powers of two (the 130x130 terrain tiles, 640x480 pictures), or are bigger than 1.1 allows
+  (2048x1536 credits, 512x4096 track strips), are resampled to the nearest power of two: texture coordinates are 0 to 1,
+  so they still fit. One to four bytes a pixel, by the texture's format.
+- GL_CLAMP for GL_CLAMP_TO_EDGE (OGL_CLAMP_TO_EDGE); no glDisable(GL_RESCALE_NORMAL).
+
+This change, like the game, is under CC BY-NC-SA 4.0.
+---
+ Source/3D/MetaObjects.c      |   4 +-
+ Source/3D/OGL_Support.c      | 118 ++++++++++++++++++++++++++++++++++-
+ Source/Headers/ogl_support.h |   4 ++
+ Source/System/File.c         |   8 +--
+ Source/Terrain/Terrain.c     |   4 +-
+ 5 files changed, 129 insertions(+), 9 deletions(-)
+
+diff --git a/Source/3D/MetaObjects.c b/Source/3D/MetaObjects.c
+index d5183ea..efa1f0c 100644
+--- a/Source/3D/MetaObjects.c
++++ b/Source/3D/MetaObjects.c
+@@ -755,12 +755,12 @@ uint32_t				matFlags;
+ 					/* SET TEXTURE WRAPPING MODE */
+ 
+ 		if (matFlags & BG3D_MATERIALFLAG_CLAMP_U)
+-			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, OGL_CLAMP_TO_EDGE);
+ 		else
+ 			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+ 
+ 		if (matFlags & BG3D_MATERIALFLAG_CLAMP_V)
+-			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, OGL_CLAMP_TO_EDGE);
+ 		else
+ 			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+ 	}
+diff --git a/Source/3D/OGL_Support.c b/Source/3D/OGL_Support.c
+index 67c8591..2cc7d61 100644
+--- a/Source/3D/OGL_Support.c
++++ b/Source/3D/OGL_Support.c
+@@ -52,6 +52,8 @@ static void OGL_UpdatePaneDimensions(Byte whichPane);
+ 
+ SDL_GLContext	gAGLContext = nil;
+ 
++Boolean			gGL11Only = false;					// PIMPBOX: only OpenGL 1.1 here (GDI Generic): see OGL_FitTextureForGL11
++
+ 
+ //OGLMatrix4x4	gViewToFrustumMatrix,gWorldToViewMatrix,gWorldToFrustumMatrix;
+ OGLMatrix4x4	gViewToFrustumMatrix,gLocalToViewMatrix,gLocalToFrustumMatrix;
+@@ -361,6 +363,15 @@ static void OGL_CreateDrawContext(void)
+ 	bool didMakeCurrent = SDL_GL_MakeCurrent(gSDLWindow, gAGLContext);
+ 	GAME_ASSERT_MESSAGE(didMakeCurrent, SDL_GetError());
+ 
++			/* PIMPBOX: SEE IF IT'S ONLY OPENGL 1.1 */
++
++	{
++		const char* version = (const char*) glGetString(GL_VERSION);
++		gGL11Only = version && version[0] == '1' && version[1] == '.' && version[2] < '2';
++		if (gGL11Only)
++			SDL_Log("OpenGL %s: working round what 1.1 hasn't got", version);
++	}
++
+ 
+ #if 0
+ 			/* GET OPENGL EXTENSIONS */
+@@ -429,7 +440,8 @@ OGLStyleDefType *styleDefPtr = &setupDefPtr->styles;
+     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);		// set default blend func
+ 	glDisable(GL_BLEND);									// but turn it off by default
+ 
+-	glDisable(GL_RESCALE_NORMAL);
++	if (!gGL11Only)											// PIMPBOX: 1.2's
++		glDisable(GL_RESCALE_NORMAL);
+ 
+     glHint(GL_FOG_HINT, GL_NICEST);		// pixel accurate fog?
+ 
+@@ -911,6 +923,99 @@ static void OGL_FixTextureGamma(uint8_t* imageMemory, int width, int height, GLi
+ }
+ 
+ 
++/***************** PIMPBOX: FIT A TEXTURE FOR OPENGL 1.1 **************************/
++//
++// What OpenGL 1.1 (Microsoft's GDI Generic) can't take as it is: 16-bit 1-5-5-5 pixels (1.2's), and textures whose sides
++// aren't powers of two, or are bigger than it allows. Made 32-bit, and resampled (bilinear) to the nearest power of two.
++// Texture coordinates are 0..1, so they still fit. Returns a new buffer for the caller to free, or NULL if it's fine as it
++// is (or in a format it doesn't know, which it leaves to OpenGL).
++//
++
++static int NearestPowerOfTwo(int n, int most)
++{
++	int p = 1;
++	while (p * 2 <= n) p *= 2;
++	if (p * 2 <= most && (p * 2 - n) < (n - p)) p *= 2;
++	return p > most ? most : p;
++}
++
++static void* OGL_FitTextureForGL11(void* imageMemory, int* width, int* height, GLint srcFormat, GLint* dataType)
++{
++	static GLint most = 0;
++	if (!most)
++		glGetIntegerv(GL_MAX_TEXTURE_SIZE, &most);
++
++	int w = *width, h = *height;
++	uint8_t* pixels = NULL;
++	int bytes;													// a pixel's, once it's bytes
++
++	switch (srcFormat)
++	{
++		case GL_RGBA:
++		case GL_BGRA:				bytes = 4; break;
++		case GL_RGB:
++		case GL_BGR:				bytes = 3; break;
++		case GL_LUMINANCE_ALPHA:	bytes = 2; break;
++		case GL_LUMINANCE:
++		case GL_ALPHA:				bytes = 1; break;
++		default:					return NULL;
++	}
++
++	if (*dataType == GL_UNSIGNED_SHORT_1_5_5_5_REV)				// BGRA 1-5-5-5, first component lowest: into BGRA bytes
++	{
++		pixels = (uint8_t*) AllocPtr(w * h * 4);
++		const uint16_t* in = (const uint16_t*) imageMemory;
++		for (int i = 0; i < w * h; i++)
++		{
++			uint16_t c = in[i];
++			uint8_t b = c & 31, g = (c >> 5) & 31, r = (c >> 10) & 31;
++			pixels[i*4+0] = (uint8_t) ((b << 3) | (b >> 2));
++			pixels[i*4+1] = (uint8_t) ((g << 3) | (g >> 2));
++			pixels[i*4+2] = (uint8_t) ((r << 3) | (r >> 2));
++			pixels[i*4+3] = (c & 0x8000) ? 255 : 0;
++		}
++		*dataType = GL_UNSIGNED_BYTE;
++		bytes = 4;
++	}
++	else if (*dataType != GL_UNSIGNED_BYTE)
++	{
++		return NULL;
++	}
++
++	int w2 = NearestPowerOfTwo(w, most), h2 = NearestPowerOfTwo(h, most);
++	if (w2 == w && h2 == h)
++		return pixels;
++
++	const uint8_t* src = pixels ? pixels : (const uint8_t*) imageMemory;
++	uint8_t* out = (uint8_t*) AllocPtr(w2 * h2 * bytes);
++	for (int y = 0; y < h2; y++)
++	{
++		float fy = (y + 0.5f) * h / h2 - 0.5f;
++		int y0 = fy < 0 ? 0 : (int) fy;
++		int y1 = y0 + 1 < h ? y0 + 1 : h - 1;
++		float ty = fy - y0; if (ty < 0) ty = 0;
++		for (int x = 0; x < w2; x++)
++		{
++			float fx = (x + 0.5f) * w / w2 - 0.5f;
++			int x0 = fx < 0 ? 0 : (int) fx;
++			int x1 = x0 + 1 < w ? x0 + 1 : w - 1;
++			float tx = fx - x0; if (tx < 0) tx = 0;
++			for (int c = 0; c < bytes; c++)
++			{
++				float a = src[(y0*w+x0)*bytes+c] * (1-tx) + src[(y0*w+x1)*bytes+c] * tx;
++				float b = src[(y1*w+x0)*bytes+c] * (1-tx) + src[(y1*w+x1)*bytes+c] * tx;
++				out[(y*w2+x)*bytes+c] = (uint8_t) (a * (1-ty) + b * ty + 0.5f);
++			}
++		}
++	}
++	if (pixels)
++		SafeDisposePtr((Ptr) pixels);
++	*width = w2;
++	*height = h2;
++	return out;
++}
++
++
+ /***************** OGL TEXTUREMAP LOAD **************************/
+ 
+ GLuint OGL_TextureMap_Load(void *imageMemory, int width, int height,
+@@ -942,6 +1047,14 @@ GLuint	textureName;
+ 		OGL_FixTextureGamma(imageMemory, width, height, srcFormat, dataType);
+ 	}
+ 
++	void* fitted = NULL;										// PIMPBOX: what 1.1 can take
++	if (gGL11Only)
++	{
++		fitted = OGL_FitTextureForGL11(imageMemory, &width, &height, srcFormat, &dataType);
++		if (fitted)
++			imageMemory = fitted;
++	}
++
+ 	glTexImage2D(GL_TEXTURE_2D,
+ 				0,										// mipmap level
+ 				destFormat,								// format in OpenGL
+@@ -952,6 +1065,9 @@ GLuint	textureName;
+ 				dataType,								// size of each r,g,b
+ 				imageMemory);							// pointer to the actual texture pixels
+ 
++	if (fitted)
++		SafeDisposePtr((Ptr) fitted);
++
+ 
+ 			/* SEE IF RAN OUT OF MEMORY WHILE COPYING TO OPENGL */
+ 
+diff --git a/Source/Headers/ogl_support.h b/Source/Headers/ogl_support.h
+index 95cf3af..f954857 100644
+--- a/Source/Headers/ogl_support.h
++++ b/Source/Headers/ogl_support.h
+@@ -353,6 +353,10 @@ void OGL_FixColorGamma(OGLColorRGBA* color);
+ GLenum _OGL_CheckError(const char* file, int line);
+ #define OGL_CheckError() _OGL_CheckError(__FILE__, __LINE__)
+ 
++// PIMPBOX: whether the OpenGL here is only 1.1 (Microsoft's GDI Generic), which has no GL_CLAMP_TO_EDGE (1.2's).
++extern Boolean gGL11Only;
++#define OGL_CLAMP_TO_EDGE (gGL11Only ? GL_CLAMP : GL_CLAMP_TO_EDGE)
++
+ void OGL_PushState(void);
+ void OGL_PopState(void);
+ 
+diff --git a/Source/System/File.c b/Source/System/File.c
+index c75cca2..f93c448 100644
+--- a/Source/System/File.c
++++ b/Source/System/File.c
+@@ -1465,8 +1465,8 @@ static void LoadTerrainSuperTileTextures(short fRefNum)
+ 														GL_BGRA, GL_RGB, GL_UNSIGNED_SHORT_1_5_5_5_REV);
+ 
+ 		OGL_Texture_SetOpenGLTexture(gSuperTileTextureNames[i]);
+-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);		// set clamp mode after each texture set since OGL just likes it that way
+-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, OGL_CLAMP_TO_EDGE);		// set clamp mode after each texture set since OGL just likes it that way
++		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, OGL_CLAMP_TO_EDGE);
+ 	}
+ 
+ 	SafeDisposePtr(lzss);
+@@ -1599,8 +1599,8 @@ static void LoadTerrainSuperTileTextures(short fRefNum)
+ 
+ 		// Clamp to edge
+ 		OGL_Texture_SetOpenGLTexture(gSuperTileTextureNames[unique]);
+-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, OGL_CLAMP_TO_EDGE);
++		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, OGL_CLAMP_TO_EDGE);
+ 	}
+ 
+ #undef TILEIMAGE
+diff --git a/Source/Terrain/Terrain.c b/Source/Terrain/Terrain.c
+index a8dea57..e956eaf 100644
+--- a/Source/Terrain/Terrain.c
++++ b/Source/Terrain/Terrain.c
+@@ -868,8 +868,8 @@ uint32_t			pictRowBytes;
+ 				textureName = gSuperTileTextureNames[unique];
+ 				OGL_Texture_SetOpenGLTexture(textureName);
+ 
+-				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);		// set clamp mode after each texture set since OGL just likes it that way
+-				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, OGL_CLAMP_TO_EDGE);		// set clamp mode after each texture set since OGL just likes it that way
++				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, OGL_CLAMP_TO_EDGE);
+ 
+ 
+ 					/* SUBMIT THE GEOMETRY */

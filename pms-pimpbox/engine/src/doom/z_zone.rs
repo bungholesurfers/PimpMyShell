@@ -457,7 +457,9 @@ pub unsafe extern "C" fn Z_CheckHeapQuiet() -> bool {
 
     while block != sentinel && count < most {
         let size = (*block).size;
-        if size <= 0 || size > 10_000_000 {
+        // No block is bigger than the zone it's in: its big free block can be most of it (POOM's zone is 64 MB), so a fixed
+        // limit here called a healthy heap broken, and stopped looking.
+        if size <= 0 || size > (*zone).size {
             eprintln!(
                 "Z_CheckHeapQuiet: block {:?} has invalid size {}",
                 block, size

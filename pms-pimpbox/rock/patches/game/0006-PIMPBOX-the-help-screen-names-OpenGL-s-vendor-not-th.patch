@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PimpMyShell <pimpmyshell@invalid>
+Date: Sun, 29 Nov 2026 21:50:00 -0800
+Subject: [PATCH 6/6] PIMPBOX: the help screen names OpenGL's vendor, not the card
+
+The help screen's small print said GL_VERSION and GL_RENDERER: the graphics card's own name, in a picture the PIMPBOX
+shows on the taskbar, where anybody's screenshot can pick it up. It says OpenGL's version and its vendor instead, as
+ROCK's platform layer has them ("4.6 [NVIDIA]"), never the card or its driver's version.
+
+Only with PIMPBOX. This change, like the game, is under CC BY-NC-SA 4.0.
+---
+ Source/Screens/MiscScreens.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/Source/Screens/MiscScreens.c b/Source/Screens/MiscScreens.c
+index 8f864c9..41107a8 100644
+--- a/Source/Screens/MiscScreens.c
++++ b/Source/Screens/MiscScreens.c
+@@ -12,4 +12,7 @@
+ #include "game.h"
+ #include "miscscreens.h"
++#if PIMPBOX
++#include "pimpbox.h"
++#endif
+ 
+ 
+@@ -1030,5 +1033,10 @@
+ 				 SDL_GetRevision(),
+ 				 SDL_GetCurrentVideoDriver(),
++#if PIMPBOX
++				 PimpBox_OpenGLVersion(),			// PIMPBOX: OpenGL's version and vendor, never the card's name
++				 PimpBox_OpenGLVendor());
++#else
+ 				 (const char*)glGetString(GL_VERSION),
+ 				 (const char*)glGetString(GL_RENDERER));
++#endif
+ 	textDef.coord.y = 200;

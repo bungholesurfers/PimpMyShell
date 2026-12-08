@@ -132,6 +132,16 @@ pub enum WadJob {
     Failed(String),
 }
 
+/// Looking for THC's place by its name, written by its thread: under way, what was found, or what went wrong.
+#[derive(Clone, Default)]
+pub enum PlaceSearch {
+    #[default]
+    Idle,
+    Searching,
+    Found(Vec<pms::weather::Found>),
+    Failed(String),
+}
+
 /// The updater's state, written by its thread.
 #[derive(Clone, Default)]
 pub enum Update {
@@ -188,7 +198,15 @@ pub struct Model {
     pub use_notes: Arc<Mutex<Vec<String>>>,
     /// Which of those tries didn't work.
     pub use_failed: Arc<Mutex<Vec<bool>>>,
+    /// THC's place, as its file beside the settings has it (looked at with each look at PimpMyShell), or what's wrong with that
+    /// file; the name being typed to look for one; and what came of looking.
+    pub place: Result<Option<pms::weather::place::Place>, String>,
+    pub place_text: String,
+    pub place_search: Arc<Mutex<PlaceSearch>>,
     pub wad_job: Arc<Mutex<WadJob>>,
+    /// Fetching ROCK's data; and removing it.
+    pub rock_job: Arc<Mutex<WadJob>>,
+    pub rock_removing: Arc<std::sync::atomic::AtomicBool>,
     /// Fetching Streamlink.
     pub streamlink_job: Arc<Mutex<WadJob>>,
     /// What ships (pms.example.toml): what a setting's Reset goes back to, and what counts as "changed".
@@ -211,6 +229,8 @@ pub struct Model {
     pub daemon_running: bool,
     /// What the last sample card asked for came to (`try_card`), and whether that's that it couldn't be asked for.
     pub card_note: (String, bool),
+    /// What asking the daemon for NOVIDEO's window came to, if it couldn't (`open_novideo`).
+    pub novideo_note: String,
     pub autostart: String,
     pub last_log: String,
     pub polled: Instant,
@@ -251,6 +271,10 @@ pub struct Model {
     pub shaders: pms::wads::Kept,
     /// The page that shows them is on show.
     watching_shaders: bool,
+    /// ROCK drawing in software because the graphics card's OpenGL fell over (pms::rock::fallback), as it was at the last look: with
+    /// each look at PimpMyShell, and once the card's been asked for again. A warning at the top of the PIMPBOX's page and ROCK's,
+    /// and a mark on them in the list of pages. Never as a window's drawn: that's every frame.
+    pub rock_software: Option<pms::rock::Fallback>,
     /// The file as we last read or wrote it. Others write it too (you in an editor, the daemon with the answer to its
     /// question or a notice's *Keep Windows notifications*): `follow_disk` notices.
     disk: Option<String>,
@@ -302,9 +326,14 @@ impl Model {
             proxy_note: Arc::default(),
             use_notes: Arc::new(Mutex::new(vec![String::new(); pms::net::USES.len()])),
             use_failed: Arc::new(Mutex::new(vec![false; pms::net::USES.len()])),
+            place: pms::weather::place::read(&path_read),
+            place_text: String::new(),
+            place_search: Arc::default(),
             typed: None,
             checked: None,
             wad_job: Arc::default(),
+            rock_job: Arc::default(),
+            rock_removing: Arc::default(),
             streamlink_job: Arc::default(),
             baseline: example(),
             counters,
@@ -315,6 +344,7 @@ impl Model {
             problem,
             daemon_running: false,
             card_note: Default::default(),
+            novideo_note: String::new(),
             autostart: String::new(),
             last_log: String::new(),
             polled: Instant::now() - Duration::from_secs(10),
@@ -334,6 +364,7 @@ impl Model {
             update: Arc::default(),
             shaders: pms::wads::kept_shaders_in(&pms::wads::shaders()),
             watching_shaders: false,
+            rock_software: None,
             disk: on_disk(&path_read),
         };
         gui.proxy_text = shown_proxy(&gui.config);
@@ -355,6 +386,10 @@ impl Model {
         let log = pms_tap::logfile::Log::Daemon.path();
         self.last_log = std::fs::read_to_string(log).ok().and_then(|t| t.lines().last().map(str::to_string)).unwrap_or_default();
         self.polled = Instant::now();
+        // Another window may have chosen THC's place, or cleared it.
+        self.place = pms::weather::place::read(&self.path);
+        // ROCK may have fallen back to software since, or the console that kept it there may have gone: a small file or two.
+        self.look_at_rock();
         // The console may have compiled its shader since: it's a look at a folder's list, and only while that's on show.
         if self.watching_shaders {
             self.look_at_shaders();
@@ -597,6 +632,65 @@ impl Model {
         }
     }
 
+    /// Fetches ROCK's data on a thread of its own, its licence first: the daemon notices it's there once it's all unpacked. One
+    /// that was cut short carries on where it stopped.
+    pub fn get_rock(&self) {
+        pms::net::follow(&self.config);
+        let shared = self.rock_job.clone();
+        *shared.lock().unwrap() = WadJob::Getting(0, 0);
+        std::thread::spawn(move || {
+            if !pms::notices::accepts_rock_license() {
+                *shared.lock().unwrap() = WadJob::Idle;
+                return;
+            }
+            let progress = |done, total| *shared.lock().unwrap() = WadJob::Getting(done, total);
+            *shared.lock().unwrap() = match pms::rock::get(&progress) {
+                Ok(()) => WadJob::Idle,
+                Err(e) => WadJob::Failed(e),
+            };
+        });
+    }
+
+    /// Removes ROCK's data, by the names it was unpacked as, on a thread of its own: it waits a moment for the console to let go
+    /// of it, if it's playing it.
+    pub fn remove_rock(&self) {
+        let (shared, removing) = (self.rock_job.clone(), self.rock_removing.clone());
+        *shared.lock().unwrap() = WadJob::Idle;
+        removing.store(true, std::sync::atomic::Ordering::Relaxed);
+        std::thread::spawn(move || {
+            if let Err(e) = pms::rock::remove() {
+                *shared.lock().unwrap() = WadJob::Failed(e);
+            }
+            removing.store(false, std::sync::atomic::Ordering::Relaxed);
+        });
+    }
+
+    /// Whether ROCK's data is being removed just now.
+    pub fn removing_rock(&self) -> bool {
+        self.rock_removing.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Puts ROCK in the console: the daemon notices.
+    pub fn choose_rock(&self) {
+        if let Err(e) = pms::cartridges::choose(&pms::cartridges::Cartridge::Rock) {
+            *self.rock_job.lock().unwrap() = WadJob::Failed(e);
+        }
+    }
+
+    /// Has ROCK try the graphics card again at its next start, where it's been drawing in software since the card's OpenGL fell over.
+    pub fn try_rock_card(&mut self) {
+        self.message = match pms::rock::try_the_card_again() {
+            Ok(()) => (s::ROCK_CARD_NEXT.t().to_string(), false),
+            Err(e) => (s::PIMPBOX_DIDNT_WORK.with(&[("why", &e)]), true),
+        };
+        self.look_at_rock();
+    }
+
+    /// Looks at whether ROCK's drawing in software because the graphics card's OpenGL fell over, once its data's here.
+    pub fn look_at_rock(&mut self) {
+        self.rock_software = pms::rock::fallback().filter(|_| pms::rock::installed());
+    }
+
     /// Switches the console off and deletes what it's kept compiled: it compiles it again the next time it comes on.
     pub fn clear_shaders(&mut self) {
         let sets: Vec<String> = self.config.meters.iter().filter(|m| m.style == pms::config::Style::Screen && m.set.as_deref() != Some("twatch")).map(|m| m.label.clone()).collect();
@@ -685,6 +779,8 @@ impl Model {
             Helper::Streamlink => b.streamlink = on,
             Helper::Poom => b.poom = on,
             Helper::Fetch => b.fetch = on,
+            Helper::Rock => b.rock = on,
+            Helper::Novideo => b.novideo = on,
         }
     }
 
@@ -693,13 +789,45 @@ impl Model {
         self.config.efficiency.get_or_insert_with(Default::default)
     }
 
+    /// The PIMPBOX's own settings: the console's, whatever game's in it.
+    pub fn pimpbox(&mut self) -> &mut pms::config::Pimpbox {
+        self.config.pimpbox.get_or_insert_with(Default::default)
+    }
+
+    /// POOM's own.
+    pub fn poom(&mut self) -> &mut pms::config::Poom {
+        self.config.poom.get_or_insert_with(Default::default)
+    }
+
+    /// How much the speed demo archive is asked of, and when: POOM's.
     pub fn demos(&mut self) -> &mut pms::config::Demos {
-        self.config.demos.get_or_insert_with(Default::default)
+        &mut self.poom().archive
+    }
+
+    /// Takes game `id` into ATTRACT's round, or out of it. One taken in goes where the console's order has it among those there.
+    pub fn set_attracts(&mut self, id: &str, on: bool) {
+        let games = &mut self.pimpbox().attract_games;
+        games.retain(|g| g != id);
+        if on {
+            let rank = |g: &str| pms::config::PIMPBOX_GAMES.iter().position(|k| *k == g).unwrap_or(usize::MAX);
+            let at = games.iter().position(|g| rank(g) > rank(id)).unwrap_or(games.len());
+            games.insert(at, id.to_string());
+        }
     }
 
     /// Number One's settings, on the TV page.
     pub fn iss(&mut self) -> &mut pms::config::Iss {
         self.config.iss.get_or_insert_with(Default::default)
+    }
+
+    /// Smart-o-Matic's knobs, on the TV page.
+    pub fn smart_o_matic(&mut self) -> &mut pms::config::SmartOMatic {
+        self.config.smart_o_matic.get_or_insert_with(Default::default)
+    }
+
+    /// How long Smart-o-Matic stays on `channel`, in seconds, from now on.
+    pub fn set_stay(&mut self, channel: u32, seconds: u32) {
+        self.smart_o_matic().seconds.insert(channel.to_string(), seconds);
     }
 
     pub fn twatch(&mut self) -> &mut pms::config::Twatch {
@@ -849,7 +977,7 @@ impl Model {
 
     /// Whether anything is switched on to go through the proxy.
     pub fn uses_proxy(&self) -> bool {
-        self.config.network.as_ref().is_some_and(|n| n.live_checks || n.iss || n.streams || n.updates || n.downloads)
+        self.config.network.as_ref().is_some_and(|n| n.live_checks || n.iss || n.weather || n.streams || n.updates || n.downloads)
     }
 
     /// Tries the proxy that's applied, on a thread of its own: one small request to GitHub, which every update check makes too.
@@ -884,7 +1012,55 @@ impl Model {
     /// Every use through the proxy, or none.
     pub fn all_through_proxy(&mut self, on: bool) {
         let n = self.network();
-        (n.live_checks, n.iss, n.streams, n.updates, n.downloads) = (on, on, on, on, on);
+        (n.live_checks, n.iss, n.weather, n.streams, n.updates, n.downloads) = (on, on, on, on, on, on);
+    }
+
+    /// Looks for places called what's been typed, on a thread of its own, by way of pms-fetch as the settings now have it (the
+    /// proxy too, if THC's weather goes through it): Open-Meteo's geocoder. What's typed goes nowhere else, and isn't logged.
+    pub fn search_place(&self) {
+        let name = self.place_text.trim().to_string();
+        let length = name.chars().count();
+        if length < pms::weather::SEARCH_LENGTH.0 || length > pms::weather::SEARCH_LENGTH.1 {
+            return;
+        }
+        pms::net::follow(&self.config);
+        let shared = self.place_search.clone();
+        *shared.lock().unwrap() = PlaceSearch::Searching;
+        std::thread::spawn(move || {
+            let found = pms::weather::search(&name);
+            *shared.lock().unwrap() = match found {
+                Ok(found) => PlaceSearch::Found(found),
+                Err(e) => PlaceSearch::Failed(e),
+            };
+        });
+    }
+
+    /// The `at`th place found becomes THC's: kept in its own file, at once (the daemon notices), and the search is over.
+    pub fn choose_place(&mut self, at: usize) {
+        let found = match &*self.place_search.lock().unwrap() {
+            PlaceSearch::Found(found) => found.get(at).cloned(),
+            _ => None,
+        };
+        let Some(found) = found else { return };
+        let place = found.place();
+        self.message = match pms::weather::place::save(&self.path, &place) {
+            Ok(()) => {
+                *self.place_search.lock().unwrap() = PlaceSearch::Idle;
+                self.place_text.clear();
+                (s::THC_CHOSEN.with(&[("place", &place.name)]), false)
+            }
+            Err(e) => (s::THC_COULDNT_KEEP.with(&[("why", &e)]), true),
+        };
+        self.place = pms::weather::place::read(&self.path);
+    }
+
+    /// THC has no place: its file goes, and THC shows its own forecast again.
+    pub fn clear_place(&mut self) {
+        self.message = match pms::weather::place::clear(&self.path) {
+            Ok(()) => (s::THC_CLEARED.t().to_string(), false),
+            Err(e) => (s::THC_COULDNT_KEEP.with(&[("why", &e)]), true),
+        };
+        self.place = pms::weather::place::read(&self.path);
     }
 
     /// Tries the way use number `at` goes out, as the settings now have it, on a thread of its own.
@@ -911,6 +1087,27 @@ impl Model {
             Err(e) => (s::MODEL_CARD_FAILED.with(&[("why", &e)]), true),
         };
         self.daemon_running = pms::daemon::running();
+    }
+
+    /// Asks the daemon for NOVIDEO's window (the TV page's button): it opens it, and does what's asked in it.
+    pub fn open_novideo(&mut self) {
+        self.novideo_note = match pms::novideo::ask_daemon() {
+            Ok(()) => String::new(),
+            Err(_) if !pms::daemon::running() => s::TV_NOVIDEO_NOT_RUNNING.t().into(),
+            Err(e) => e,
+        };
+    }
+
+    /// What the TV page says of Jetsung Wang's jacket: what it reflects, as NOVIDEO's files say.
+    pub fn novideo_status(&self) -> String {
+        match pms::novideo::status() {
+            pms::novideo::Status::Traced(when) => {
+                let when = when.and_then(|w| w.duration_since(std::time::UNIX_EPOCH).ok()).map_or(String::new(), |d| pms::local_time(d.as_secs()));
+                s::TV_NOVIDEO_TRACED.with(&[("when", &when)])
+            }
+            pms::novideo::Status::Lena => s::TV_NOVIDEO_LENA.t().into(),
+            pms::novideo::Status::Missing => s::TV_NOVIDEO_MISSING.t().into(),
+        }
     }
 
     /// What to say under the buttons that try a card, and whether it's something wrong: why they can't be selected, or what the
@@ -1074,6 +1271,15 @@ impl Model {
 }
 
 /// Opens a page in the browser.
+/// Whether the PIMPBOX's game `id` (config::PIMPBOX_GAMES) has something here to play: a WAD for POOM, its data for ROCK.
+pub fn game_here(id: &str) -> bool {
+    match id {
+        "poom" => !pms::wads::list().is_empty(),
+        "rock" => pms::rock::installed(),
+        _ => false,
+    }
+}
+
 pub fn open_page(url: &str) {
     let _ = std::process::Command::new("explorer.exe").arg(url).spawn();
 }
@@ -1709,12 +1915,32 @@ mod tests {
         assert!(!config::to_toml(&m.current()).unwrap().contains("sandbox"), "and saved, the file wouldn't say it again");
         // One let out is a change, and the only one; put back, it's as it ships, and the file has nothing to say of it.
         m.set_sandbox(Helper::Poom, false);
-        assert_eq!(Helper::ALL.map(|helper| m.sandbox(helper)), [(true, true), (true, true), (true, true), (false, true)]);
+        assert_eq!(Helper::ALL.map(|helper| m.sandbox(helper)), [(true, true), (true, true), (true, true), (false, true), (true, true), (true, true)]);
         assert!(config::to_toml(&m.current()).unwrap().contains("[sandbox]\npoom = false\n"));
         let usual = m.sandbox(Helper::Poom).1;
         m.set_sandbox(Helper::Poom, usual);
         assert_eq!(m.sandbox(Helper::Poom), (true, true));
         assert!(!config::to_toml(&m.current()).unwrap().contains("sandbox"));
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn a_game_ticked_back_into_attract_goes_where_the_console_has_it() {
+        let path = std::env::temp_dir().join(format!("pms-gui-test-attract-{}.toml", std::process::id()));
+        std::fs::write(&path, "config_version = 2\n").unwrap();
+        let mut m = Model::open(path.clone());
+        assert!(m.config.pimpbox().attract_games == ["poom", "rock"] && !config::to_toml(&m.current()).unwrap().contains("pimpbox"));
+        m.set_attracts("poom", false);
+        assert_eq!(m.config.pimpbox().attract_games, ["rock"]);
+        assert!(config::to_toml(&m.current()).unwrap().contains("[pimpbox]\nattract_games = [\"rock\"]\n"));
+        // Back in, it's first again, as the console has it; ticked twice, it's there once.
+        m.set_attracts("poom", true);
+        m.set_attracts("poom", true);
+        assert_eq!(m.config.pimpbox().attract_games, ["poom", "rock"]);
+        assert!(!config::to_toml(&m.current()).unwrap().contains("pimpbox"), "as it ships, the file says nothing of it");
+        m.set_attracts("rock", false);
+        m.set_attracts("poom", false);
+        assert!(m.config.pimpbox().attract_games.is_empty() && config::to_toml(&m.current()).unwrap().contains("attract_games = []"));
         std::fs::remove_file(&path).unwrap();
     }
 

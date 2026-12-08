@@ -279,12 +279,10 @@ fn across(items: &[UIElement]) -> R<StackPanel> {
 /// Shows what the set says a moment after a press, when it has acted on it; and again a little later, for one that took longer
 /// (a change to the settings is written, then read again, before the set says it).
 fn soon() {
-    std::thread::spawn(|| {
-        for wait in [120, 180, 300, 400, 600] {
-            std::thread::sleep(Duration::from_millis(wait));
-            crate::meters::on_ui(refresh);
-        }
-    });
+    // 120 ms after the press, then 180 more, 300 more, 400 more and 600 more.
+    for wait in [120, 300, 600, 1000, 1600] {
+        crate::later::after(Duration::from_millis(wait), || crate::meters::on_ui(refresh));
+    }
 }
 
 /// Says `button` was pressed, to the set the remote's for. A key for less or more shows what it asked for at once.
@@ -521,13 +519,12 @@ fn nuke_pressed() {
                 let _ = r.nuke.SetText(&HSTRING::from(t::SURE.t()));
             }
         });
-        std::thread::spawn(move || {
-            std::thread::sleep(STAYS_SURE);
+        crate::later::after(STAYS_SURE, move || {
             crate::meters::on_ui(move || {
                 if ASKING.load(Ordering::Relaxed) == mine {
                     calm_down();
                 }
-            });
+            })
         });
         return;
     }
@@ -919,7 +916,9 @@ fn show_preview(r: &Remote, video: bool) -> R<()> {
     let scale = r.placed.as_ref().and_then(|(root, ..)| root.RasterizationScale().ok()).unwrap_or(1.0);
     crate::screen::want_preview(&r.source, Some(((INSIDE * scale).round() as u32, (PREVIEW_HEIGHT * scale).round() as u32)));
     let showing = if was == r.source { showing } else { 0 };
-    let Some((offer, brush)) = crate::screen::preview(&r.source, &r.preview) else {
+    // A brush only for an offer that isn't on show already: one made at every refresh of the remote was a surface, a brush, a
+    // process opened and a handle copied, a few million cycles of the taskbar's thread each time, for nothing.
+    let Some((offer, made)) = crate::screen::preview_if_new(&r.source, &r.preview, showing) else {
         PREVIEWING.with_borrow_mut(|p| *p = (r.source.clone(), 0));
         // Not offered yet (its player's only just been asked), or not to be had (a set Windows' own player plays): no
         // picture until there is one, and a look again soon, not at the next of the remote's own.
@@ -928,7 +927,7 @@ fn show_preview(r: &Remote, video: bool) -> R<()> {
         }
         return r.preview.SetVisibility(Visibility::Collapsed).map_err(w);
     };
-    if offer != showing {
+    if let Some(brush) = made {
         let sprite = match PREVIEW_SPRITE.with_borrow(Clone::clone) {
             Some(sprite) => sprite,
             None => {
@@ -1192,11 +1191,12 @@ pub(crate) fn show(root: &XamlRoot, source: &str, left: f64, top: f64, width: f6
         crate::remote::watch_pointer();
         // What's on and who's live change while it's up.
         let mine = OPENED.fetch_add(1, Ordering::Relaxed) + 1;
-        std::thread::spawn(move || {
-            while OPENED.load(Ordering::Relaxed) == mine {
-                std::thread::sleep(REFRESH);
-                crate::meters::on_ui(refresh);
+        crate::later::every(REFRESH, move || {
+            if OPENED.load(Ordering::Relaxed) != mine {
+                return false;
             }
+            crate::meters::on_ui(refresh);
+            true
         });
     }
     Ok(())

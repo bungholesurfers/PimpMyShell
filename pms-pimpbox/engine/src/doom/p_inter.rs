@@ -1043,6 +1043,16 @@ pub unsafe extern "C" fn P_TouchSpecialThing(special: *mut mobj_t, toucher: *mut
 // P_KillMobj
 // ---------------------------------------------------------------------------
 
+/// PimpMyShell: every monster killed since the program started (one that counts towards the level's kills), for POOM to say
+/// (pms-poom's events.rs, for the PIMPBOX's achievements): what it was (its `mobjtype`), and what killed it, the weapon in the
+/// hands of a player who did, or `PMS_BY_MONSTER` or `PMS_BY_NOTHING`. A ring of the last `PMS_KILLS`, `pms_kills_n` in all:
+/// POOM looks after every tic, and a tic has never killed that many.
+pub const PMS_KILLS: usize = 64;
+pub const PMS_BY_MONSTER: c_int = -1;
+pub const PMS_BY_NOTHING: c_int = -2;
+pub static mut pms_kills: [(c_int, c_int); PMS_KILLS] = [(0, 0); PMS_KILLS];
+pub static mut pms_kills_n: u32 = 0;
+
 /// Kill map object `target`, optionally crediting `source` with the kill.
 ///
 /// Clears movement flags (`MF_SHOOTABLE`, `MF_FLOAT`, `MF_SKULLFLY`),
@@ -1088,6 +1098,19 @@ pub unsafe extern "C" fn P_KillMobj(source: *mut mobj_t, target: *mut mobj_t) {
         }
     } else if netgame == 0 && (*target).flags & MF_COUNTKILL != 0 {
         players[0].killcount += 1;
+    }
+
+    // PimpMyShell: said to POOM (pms_kills).
+    if (*target).flags & MF_COUNTKILL != 0 {
+        let by = if !source.is_null() && !(*source).player.is_null() {
+            (*((*source).player as *mut PlayerT)).readyweapon
+        } else if !source.is_null() && source != target {
+            PMS_BY_MONSTER
+        } else {
+            PMS_BY_NOTHING
+        };
+        pms_kills[(pms_kills_n % PMS_KILLS as u32) as usize] = ((*target).mobjtype, by);
+        pms_kills_n = pms_kills_n.wrapping_add(1);
     }
 
     if !(*target).player.is_null() {

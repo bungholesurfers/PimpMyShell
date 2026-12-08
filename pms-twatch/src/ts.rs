@@ -1,6 +1,6 @@
 //! MPEG-TS, as far as it takes to leave a stream's sound out of it before Windows' Media Engine is given it (engine.rs): a
 //! muted set that's given the sound decodes it all the same and keeps a stream of silence open to Windows' mixer, which came
-//! to a third of what the set cost the CPU (pms-notes, media-engine-spike-2026-11-26). Asking the engine itself to leave the
+//! to a third of what the set cost the CPU. Asking the engine itself to leave the
 //! track out stops a live stream dead, so it's taken out here, where the stream's ours.
 //!
 //! A TS stream is packets of 188 bytes, each of one stream (its PID). The table of programmes (PAT, PID 0) says where the

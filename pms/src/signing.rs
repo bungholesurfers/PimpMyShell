@@ -1,5 +1,5 @@
 //! The update manifest and its signature, shared by the updater (`update.rs`) and the release tool
-//! (`src/bin/pms-release.rs`), which writes and signs the manifest for each release.
+//! (pms-release/src/main.rs, which compiles this file in), which writes and signs the manifest for each release.
 //!
 //! The manifest is a small JSON file, `pms-update.json`, published with each release: the version, the
 //! installer's file name, its size and its SHA-256. `pms-update.json.sig` beside it is an Ed25519 signature of

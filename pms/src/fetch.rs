@@ -44,6 +44,19 @@ pub enum Kind {
     Download,
     /// A zip's one demo (a .lmp), unzipped there, up to the most asked for.
     Lmp,
+    /// The bytes, up to the most asked for, handed over as they come rather than all at the end (`stream`): for a download too
+    /// big to keep in memory, written to disk as it comes. Where they start in the whole file is said first, and it can start
+    /// partway (a download carried on): what's after the address's `#` is where to start from.
+    Stream,
+}
+
+/// What's handed over of a download that's `stream`ed, as it comes.
+pub enum Streamed<'a> {
+    /// The bytes that follow start this far into the whole file: where it was asked to start, if the server would, or at the
+    /// beginning, if it sends the whole file instead. Said once, before any bytes.
+    From(u64),
+    /// The next of them.
+    Bytes(&'a [u8]),
 }
 
 /// What came back: the HTTP status, the bytes, and for a picture its width and height. For a redirect that wasn't followed, the
@@ -65,20 +78,26 @@ pub fn agent() -> String {
 }
 
 /// Every use that's fetched by way of it: any of them can be the one whose proxy a socket's connected to.
-const USES: [Use; 5] = [Use::Live, Use::Video, Use::Downloads, Use::Updates, Use::Iss];
+const USES: [Use; 7] = [Use::Live, Use::Video, Use::Downloads, Use::Updates, Use::Iss, Use::Weather, Use::Clouds];
 
-/// What's heard about a fetch: how far a download's got, and then how it went.
+/// What's heard about a fetch: how far a download's got, where a stream's bytes start and the next of them, and then how it went.
 enum Heard {
     Progress(u64),
+    From(u64),
+    Chunk(Vec<u8>),
     Done(Result<Got, String>),
 }
 
 /// A fetch asked for and not yet answered: who's waiting for it (None once they've given up: what comes is read and dropped),
-/// and the most bytes its answer may bring.
+/// the most bytes its answer may bring, and how many of them a stream's brought so far.
 struct Asked {
     back: Option<Sender<Heard>>,
     most: usize,
+    streamed: usize,
 }
+
+/// The most bytes one piece of a stream may be: pms-fetch sends a quarter of a megabyte at a time.
+const CHUNK_MOST: usize = 1 << 20;
 
 type Waiting = HashMap<u64, Asked>;
 
@@ -94,7 +113,7 @@ fn most_back(kind: Kind, most: usize) -> usize {
     match kind {
         Kind::Jpeg | Kind::Picture => PICTURE_MOST,
         // A start is cut at the most asked for there, so it's no more than that here either.
-        Kind::Head | Kind::Get | Kind::Start | Kind::Post | Kind::Download | Kind::Lmp => most,
+        Kind::Head | Kind::Get | Kind::Start | Kind::Post | Kind::Download | Kind::Lmp | Kind::Stream => most,
     }
     .max(REDIRECT_MOST)
 }
@@ -120,12 +139,12 @@ static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1)
 
 /// Fetches `url` for `what`, as `kind`: no more than `most` bytes, in no more than `patience`, after no more than `redirects`.
 pub fn fetch(what: Use, kind: Kind, url: &str, patience: Duration, redirects: u32, most: usize) -> Result<Got, String> {
-    fetch_showing(what, None, kind, url, patience, redirects, most, &|_, _| {})
+    fetch_showing(what, None, kind, url, patience, redirects, most, &|_, _| {}, &mut no_stream)
 }
 
 /// The same, as `session` goes through the proxy (net::route_as): for what one stream fetches, as that stream's somebody.
 pub fn fetch_as(what: Use, session: &crate::net::Session, kind: Kind, url: &str, patience: Duration, redirects: u32, most: usize) -> Result<Got, String> {
-    fetch_showing(what, Some(session), kind, url, patience, redirects, most, &|_, _| {})
+    fetch_showing(what, Some(session), kind, url, patience, redirects, most, &|_, _| {}, &mut no_stream)
 }
 
 /// Downloads `url` for `what`, `size` bytes at most, after no more than `redirects`, saying how far it's got (`progress(got,
@@ -133,11 +152,30 @@ pub fn fetch_as(what: Use, session: &crate::net::Session, kind: Kind, url: &str,
 /// those it may follow comes back as its status, with where it goes as the body.
 pub fn download(what: Use, url: &str, size: u64, redirects: u32, progress: &dyn Fn(u64, u64)) -> Result<Got, String> {
     let most = usize::try_from(size).map_err(|_| "too big")?;
-    fetch_showing(what, None, Kind::Download, url, Duration::from_secs(600), redirects, most, &|got, _| progress(got, size))
+    fetch_showing(what, None, Kind::Download, url, Duration::from_secs(600), redirects, most, &|got, _| progress(got, size), &mut no_stream)
+}
+
+/// Downloads `url` for `what` as it comes, handing it to `to` (`Streamed`) rather than keeping it: from `from` bytes into the file
+/// on, if the server will (it says where it does start), `most` bytes at most, after no more than `redirects`. `to` failing (a
+/// disk that's full) ends it there. The HTTP status, once it's all come; the bytes of one that isn't 200 or 206 aren't handed
+/// over. What comes is whatever was served: checking it's what it should be is the caller's. An hour at most, and it gives up
+/// only after two minutes without a byte.
+pub fn stream(what: Use, url: &str, from: u64, most: u64, redirects: u32, to: &mut dyn FnMut(Streamed) -> Result<(), String>) -> Result<u16, String> {
+    if url.contains('#') {
+        return Err("an address with a # in it".into());
+    }
+    let most = usize::try_from(most).map_err(|_| "too big")?;
+    let url = if from > 0 { format!("{url}#{from}") } else { url.to_string() };
+    fetch_showing(what, None, Kind::Stream, &url, Duration::from_secs(3600), redirects, most, &|_, _| {}, to).map(|got| got.status)
+}
+
+/// What's handed a fetch that isn't a stream, if the helper streams it anyway: it isn't listened to.
+fn no_stream(_: Streamed) -> Result<(), String> {
+    Err("bytes that weren't asked for".into())
 }
 
 #[allow(clippy::too_many_arguments)]
-fn fetch_showing(what: Use, session: Option<&crate::net::Session>, kind: Kind, url: &str, patience: Duration, redirects: u32, most: usize, progress: &dyn Fn(u64, u64)) -> Result<Got, String> {
+fn fetch_showing(what: Use, session: Option<&crate::net::Session>, kind: Kind, url: &str, patience: Duration, redirects: u32, most: usize, progress: &dyn Fn(u64, u64), streamed: &mut dyn FnMut(Streamed) -> Result<(), String>) -> Result<Got, String> {
     if url.contains([' ', '\r', '\n']) {
         return Err("an address with a space in it".into());
     }
@@ -156,10 +194,11 @@ fn fetch_showing(what: Use, session: Option<&crate::net::Session>, kind: Kind, u
             Kind::Picture => "picture",
             Kind::Download => "download",
             Kind::Lmp => "lmp",
+            Kind::Stream => "stream",
         };
         format!("{id} {kind} {} {redirects} {most} {} {url}\n", patience.as_secs().max(1), route.as_deref().unwrap_or("-"))
     };
-    waiting.lock().map_err(|_| "the fetcher")?.insert(id, Asked { back: Some(back), most: most_back(kind, most) });
+    waiting.lock().map_err(|_| "the fetcher")?.insert(id, Asked { back: Some(back), most: most_back(kind, most), streamed: 0 });
     let written = to.lock().map_err(|_| std::io::Error::other("the pipe")).and_then(|mut to| to.write_all(line.as_bytes()).and_then(|()| to.flush()));
     if let Err(e) = written {
         if let Ok(mut running) = RUNNING.lock()
@@ -171,19 +210,33 @@ fn fetch_showing(what: Use, session: Option<&crate::net::Session>, kind: Kind, u
     }
     // A download that's still coming in is still going: it's how long since anything was heard that counts.
     loop {
-        match heard.recv_timeout(patience.min(Duration::from_secs(120)) + Duration::from_secs(5)) {
-            Ok(Heard::Progress(got)) => progress(got, most as u64),
+        let handed = match heard.recv_timeout(patience.min(Duration::from_secs(120)) + Duration::from_secs(5)) {
+            Ok(Heard::Progress(got)) => {
+                progress(got, most as u64);
+                Ok(())
+            }
+            Ok(Heard::From(at)) => streamed(Streamed::From(at)),
+            Ok(Heard::Chunk(bytes)) => streamed(Streamed::Bytes(&bytes)),
             Ok(Heard::Done(done)) => return done,
             Err(_) => {
-                // Given up on: what comes for it is read and dropped, rather than kept for nobody (a download's progress with it).
-                if let Ok(mut w) = waiting.lock()
-                    && let Some(asked) = w.get_mut(&id)
-                {
-                    asked.back = None;
-                }
+                give_up(&waiting, &to, id);
                 return Err("the fetcher didn't answer".into());
             }
+        };
+        if let Err(e) = handed {
+            give_up(&waiting, &to, id);
+            return Err(e);
         }
+    }
+}
+
+/// The fetch `id` given up on: what comes for it is read and dropped, rather than kept for nobody (a download's progress with it),
+/// and the helper's told (`cancel <id>`), so that it stops fetching it, rather than go on with a stream for up to an hour, and
+/// with another beside it should it be tried again. Unless it's over already.
+fn give_up(waiting: &Mutex<Waiting>, to: &Mutex<File>, id: u64) {
+    let going = waiting.lock().is_ok_and(|mut w| w.get_mut(&id).map(|asked| asked.back = None).is_some());
+    if going && let Ok(mut to) = to.lock() {
+        let _ = to.write_all(format!("cancel {id}\n").as_bytes()).and_then(|()| to.flush());
     }
 }
 
@@ -328,6 +381,29 @@ fn read_answers(from: File, waiting: &Mutex<Waiting>, brokered: Option<(u32, Arc
                 let Ok(got) = got.parse() else { break };
                 Heard::Progress(got)
             }
+            (Some("from"), Some(at), None, _) => {
+                let Ok(at) = at.parse() else { break };
+                Heard::From(at)
+            }
+            // The next piece of a stream: no bigger than a piece may be, and no more in all than its fetch may bring (and nothing
+            // for one that was never asked for), or the helper's no longer listened to, as for an answer that says too much.
+            (Some("chunk"), Some(length), None, _) => {
+                let Ok(length) = length.parse::<usize>() else { break };
+                let allowed = waiting.lock().ok().and_then(|mut w| {
+                    let asked = w.get_mut(&id)?;
+                    asked.streamed += length;
+                    Some(asked.streamed <= asked.most)
+                });
+                if length > CHUNK_MOST || allowed != Some(true) {
+                    crate::log(format!("fetch: {FETCH} said {length} bytes of a stream follow, more than it may send: not listening to it any more"));
+                    break;
+                }
+                let mut body = vec![0; length];
+                if from.read_exact(&mut body).is_err() {
+                    break;
+                }
+                Heard::Chunk(body)
+            }
             (Some(status), Some(length), Some(width), Some(height)) => {
                 let (Ok(status), Ok(length), Ok(width), Ok(height)) = (status.parse(), length.parse::<usize>(), width.parse(), height.parse()) else { break };
                 // No more than that fetch may bring, whatever the helper says (and nothing for one that was never asked for):
@@ -373,9 +449,9 @@ mod tests {
         let (small, heard_small) = channel();
         let (picture, heard_picture) = channel();
         if let Ok(mut w) = waiting.lock() {
-            w.insert(1, Asked { back: Some(small), most: most_back(Kind::Get, 10) });
-            w.insert(2, Asked { back: Some(picture), most: most_back(Kind::Jpeg, 10) });
-            w.insert(3, Asked { back: None, most: most_back(Kind::Get, 10) });
+            w.insert(1, Asked { back: Some(small), most: most_back(Kind::Get, 10), streamed: 0 });
+            w.insert(2, Asked { back: Some(picture), most: most_back(Kind::Jpeg, 10), streamed: 0 });
+            w.insert(3, Asked { back: None, most: most_back(Kind::Get, 10), streamed: 0 });
         }
         let answers = waiting.clone();
         let reading = std::thread::spawn(move || read_answers(from, &answers, None));
@@ -393,5 +469,48 @@ mod tests {
         // A page's start brings no more than was asked of it; a picture of either kind, as many pixels as the helper decodes.
         assert_eq!(most_back(Kind::Start, 8192), 8192);
         assert_eq!(most_back(Kind::Picture, 1 << 20), PICTURE_MOST);
+    }
+
+    /// A stream's pieces go to whoever asked, where they start first; and a helper that sends more than its fetch may bring, in
+    /// pieces however small, is no longer listened to.
+    #[test]
+    fn a_stream_comes_in_pieces_and_no_more_of_them_than_asked_for() {
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        let from = File::from(std::os::windows::io::OwnedHandle::from(reader));
+        let waiting: Arc<Mutex<Waiting>> = Arc::default();
+        let (back, heard) = channel();
+        waiting.lock().unwrap().insert(7, Asked { back: Some(back), most: most_back(Kind::Stream, 10), streamed: 0 });
+        // Not REDIRECT_MOST, as a stream's `most` is: the least that may be.
+        waiting.lock().unwrap().get_mut(&7).unwrap().most = 10;
+        let answers = waiting.clone();
+        let reading = std::thread::spawn(move || read_answers(from, &answers, None));
+        writer.write_all(b"7 from 1234\n7 chunk 4\nabcd7 chunk 3\nefg7 206 0 0 0\n").unwrap();
+        assert!(matches!(heard.recv(), Ok(Heard::From(1234))));
+        assert!(matches!(heard.recv(), Ok(Heard::Chunk(b)) if b == b"abcd"));
+        assert!(matches!(heard.recv(), Ok(Heard::Chunk(b)) if b == b"efg"));
+        assert!(matches!(heard.recv(), Ok(Heard::Done(Ok(got))) if got.status == 206 && got.body.is_empty()));
+        let (back, heard) = channel();
+        waiting.lock().unwrap().insert(8, Asked { back: Some(back), most: 10, streamed: 0 });
+        writer.write_all(b"8 chunk 6\n0123458 chunk 6\n").unwrap();
+        assert!(matches!(heard.recv(), Ok(Heard::Chunk(b)) if b.len() == 6));
+        reading.join().unwrap();
+        assert!(matches!(heard.recv(), Ok(Heard::Done(Err(e))) if e.ends_with("ended")), "twelve is more than ten");
+    }
+
+    /// A fetch given up on is dropped here, and the helper's told to stop it; one that's over isn't the helper's to hear of.
+    #[test]
+    fn a_fetch_given_up_on_is_cancelled_in_the_helper() {
+        let (reader, writer) = std::io::pipe().unwrap();
+        let (mut said, to) = (File::from(std::os::windows::io::OwnedHandle::from(reader)), Mutex::new(File::from(std::os::windows::io::OwnedHandle::from(writer))));
+        let waiting: Mutex<Waiting> = Mutex::default();
+        let (back, _heard) = channel();
+        waiting.lock().unwrap().insert(9, Asked { back: Some(back), most: 10, streamed: 0 });
+        give_up(&waiting, &to, 9);
+        give_up(&waiting, &to, 10);
+        assert!(waiting.lock().unwrap()[&9].back.is_none(), "what comes for it is dropped");
+        drop(to);
+        let mut lines = String::new();
+        said.read_to_string(&mut lines).unwrap();
+        assert_eq!(lines, "cancel 9\n");
     }
 }

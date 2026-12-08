@@ -5,7 +5,7 @@ use pms_res::Target::Bin;
 fn main() {
     pms_res::embed(
         "../assets/icon/pms.ico",
-        &[(Bin("pmsd"), "PimpMyShell"), (Bin("pms"), "PimpMyShell command line"), (Bin("pms-release"), "PimpMyShell release tool")],
+        &[(Bin("pmsd"), "PimpMyShell"), (Bin("pms"), "PimpMyShell command line")],
     );
     // The daemon's dialogs (software update's question, the notices' explanations) take version 6 of the common
     // controls: task dialogs, with buttons of their own, and the current look. The linker writes the manifest into

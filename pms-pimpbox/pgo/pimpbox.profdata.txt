@@ -1,1 +1,2 @@
 rustc 1.99.1 (58cf8f9c3 2026-10-13)
+source 336dac7250eb0c011f4ad370254f5afa4c5edc02ef5d8284fe4684ec7fe0b45f

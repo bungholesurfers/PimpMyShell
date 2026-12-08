@@ -18,6 +18,9 @@ use crate::copy;
 use crate::dollars::Layer;
 use crate::model::{self, Model, Section, Update, WadJob, Widget};
 
+/// The PIMPBOX's achievements, on its pages.
+mod achievements;
+
 /// The Windows App Runtime's framework package, at the version windows-reactor is built for or later.
 const RUNTIME_FAMILY: &str = "Microsoft.WindowsAppRuntime.2_8wekyb3d8bbwe";
 const RUNTIME_MIN: u64 = (2 << 48) | (4 << 32);
@@ -70,8 +73,12 @@ enum Page {
     Counters,
     Look,
     Tv,
-    Pimpbox,
+    Thc,
     NumberOne,
+    Pimpbox,
+    Poom,
+    Rock,
+    PAndD,
     Twatch,
     Hotmic,
     Toasts,
@@ -82,25 +89,41 @@ enum Page {
 }
 
 impl Page {
-    /// The page it goes under in the list, as what it's on: the console and Number One are channels of the TV.
+    /// The page it goes under in the list, as what it's on: THC, Number One, the console and P&D are channels of the TV, and
+    /// each game is the console's.
     fn parent(self) -> Option<Page> {
         match self {
-            Page::Pimpbox | Page::NumberOne => Some(Page::Tv),
+            Page::Thc | Page::NumberOne | Page::Pimpbox | Page::PAndD => Some(Page::Tv),
+            Page::Poom | Page::Rock => Some(Page::Pimpbox),
             _ => None,
         }
     }
+
+    /// The pages it's under, the nearest first.
+    fn ancestors(self) -> impl Iterator<Item = Page> {
+        std::iter::successors(self.parent(), |p| p.parent())
+    }
 }
 
-/// Each page: its tag, its icon (Segoe Fluent Icons; none for one with a picture of its own, `PTV`), and its title.
-const PAGES: [(Page, &str, &str, (s::Id, s::Id)); 15] = [
+/// The PIMPBOX's games, each a page under its own: by the id the settings know it by (config::PIMPBOX_GAMES), its page, what it's
+/// called and what it is, and its sandbox. A game to come is one more here, a page in PAGES, and its page's rows.
+const GAMES: [(&str, Page, (s::Id, s::Id), pms::sandbox::Helper); 2] = [("poom", Page::Poom, copy::POOM, pms::sandbox::Helper::Poom), ("rock", Page::Rock, copy::ROCK, pms::sandbox::Helper::Rock)];
+
+/// Each page: its tag, its icon (Segoe Fluent Icons; none for one with a picture of its own, `PTV`), and its title. The TV's
+/// channels under it go in the order its remote goes through them.
+const PAGES: [(Page, &str, &str, (s::Id, s::Id)); 19] = [
     (Page::General, "general", "\u{E713}", copy::GENERAL),
     (Page::Widgets, "widgets", "\u{F0E2}", copy::WIDGETS),
     (Page::Meters, "meters", "\u{E9D9}", copy::METERS),
     (Page::Counters, "counters", "\u{E8EF}", copy::COUNTERS),
     (Page::Look, "look", "\u{E771}", copy::LOOK),
     (Page::Tv, "tv", "\u{E7F4}", copy::TV),
-    (Page::Pimpbox, "pimpbox", "\u{E7FC}", copy::PIMPBOX),
+    (Page::Thc, "thc", "\u{E753}", copy::THC),
     (Page::NumberOne, "iss", "", copy::NUMBER_ONE),
+    (Page::Pimpbox, "pimpbox", "\u{E7FC}", copy::PIMPBOX),
+    (Page::Poom, "poom", "\u{E909}", copy::POOM),
+    (Page::Rock, "rock", "\u{E804}", copy::ROCK),
+    (Page::PAndD, "pd", "\u{EAFC}", copy::P_AND_D),
     (Page::Twatch, "twatch", "\u{E714}", copy::TWATCH),
     (Page::Hotmic, "hotmic", "\u{E720}", copy::HOTMIC),
     (Page::Toasts, "toasts", "\u{E91C}", copy::TOASTS),
@@ -128,8 +151,8 @@ pub struct Settings {
     meter: usize,
     pane_open: bool,
     pane_mode: NavigationViewDisplayMode,
-    /// The pages under TV are listed (its little round key shows or hides them; selecting TV doesn't).
-    tv_open: bool,
+    /// The pages whose pages under them aren't listed (each one's little round key shows or hides them; selecting it doesn't).
+    closed: Vec<Page>,
     /// The section whose reset is waiting to be confirmed.
     confirm: Option<Section>,
     /// Resetting every setting is waiting to be confirmed.
@@ -200,7 +223,7 @@ impl Component for Settings {
 
     fn create(path: &PathBuf, context: &ComponentContext<Self>) -> Self {
         tick_later(context);
-        Settings { m: Model::open(path.clone()), page: FIRST_PAGE.get().copied().unwrap_or(Page::General), meter: 0, pane_open: true, pane_mode: NavigationViewDisplayMode::Expanded, tv_open: true, confirm: None, confirm_all: false, confirm_shaders: false, gpu_note_open: false, activity_note_open: false, still: true, box_ready: false, over_row: None, dollars: Layer::default(), panel: ElementRef::new() }
+        Settings { m: Model::open(path.clone()), page: FIRST_PAGE.get().copied().unwrap_or(Page::General), meter: 0, pane_open: true, pane_mode: NavigationViewDisplayMode::Expanded, closed: Vec::new(), confirm: None, confirm_all: false, confirm_shaders: false, gpu_note_open: false, activity_note_open: false, still: true, box_ready: false, over_row: None, dollars: Layer::default(), panel: ElementRef::new() }
     }
 
     fn update(&mut self, msg: Msg, context: &ComponentContext<Self>) {
@@ -276,15 +299,21 @@ impl Component for Settings {
         // nesting, which opens and closes them whenever the page above is selected. Indented only where there's room for it.
         let wide = self.pane_open && self.pane_mode == NavigationViewDisplayMode::Expanded;
         let item = |(page, tag, glyph, (name, _)): &(Page, &'static str, &'static str, (s::Id, s::Id))| -> View {
-            // A page with a setting that couldn't be used says so in red.
-            let marked = issues.iter().any(|(_, on, _)| on == tag);
+            // A page with a setting that couldn't be used says so in red; so does one whose pages under it aren't listed, for theirs.
+            let open = !self.closed.contains(page);
+            let marked = issues.iter().any(|(_, on, _)| on == tag || (!open && page_tagged(on).is_some_and(|p| p.ancestors().any(|a| a == *page))));
             let title = TextBlock::new().text(name.t());
             let title = if marked { title.foreground(Brush::Theme(ThemeBrush::SystemCritical)) } else { title };
             let title = if *page == Page::General { title.font_weight(FontWeight::SEMI_BOLD) } else { title };
-            // And with a red dot: the page a window opens on doesn't take its words' color at first.
-            let dot = Border::new().width(7.0).height(7.0).corner_radius(CornerRadius::uniform(3.5)).vertical_alignment(VerticalAlignment::Center).background(Brush::Theme(ThemeBrush::SystemCritical)).opacity(if marked { 1.0 } else { 0.0 });
+            // And with a red dot: the page a window opens on doesn't take its words' color at first. A yellow one, as a warning's
+            // sign is, on a page that warns of something (ROCK drawing in software, on the PIMPBOX's and ROCK's).
+            let warned = !marked && self.m.rock_software.is_some() && matches!(page, Page::Pimpbox | Page::Rock);
+            let ink = if warned { Brush::Solid(Color::argb(0xFF, 0xF7, 0xB5, 0x00)) } else { Brush::Theme(ThemeBrush::SystemCritical) };
+            let dot = Border::new().width(7.0).height(7.0).corner_radius(CornerRadius::uniform(3.5)).vertical_alignment(VerticalAlignment::Center).background(ink).opacity(if marked || warned { 1.0 } else { 0.0 });
             let title = StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).children((title, dot));
             let has_under = PAGES.iter().any(|c| c.0.parent() == Some(*page));
+            // Each page under another is a step further in, where there's room for it.
+            let indent = if wide { 20.0 * page.ancestors().count() as f64 } else { 0.0 };
             let content: View = if *page == Page::General {
                 // The first stop, with the one thing to know at a glance: whether PimpMyShell is running.
                 StackPanel::new().margin(Thickness::xy(0.0, 4.0)).children((title, state(self.m.daemon_running).font_size(12.0)))
@@ -294,7 +323,7 @@ impl Component for Settings {
                 // whole pixels, a staircase two thick, and as tall as leaves it on a whole pixel in the circle: drawn with
                 // slanted edges, half a pixel off, it came out smudged and lopsided.
                 let chevron = PathIcon::new()
-                    .data(if self.tv_open { "M3,0 L5,0 L5,1 L6,1 L6,2 L7,2 L7,3 L8,3 L8,4 L6,4 L6,3 L5,3 L5,2 L3,2 L3,3 L2,3 L2,4 L0,4 L0,3 L1,3 L1,2 L2,2 L2,1 L3,1 Z" } else { "M3,4 L5,4 L5,3 L6,3 L6,2 L7,2 L7,1 L8,1 L8,0 L6,0 L6,1 L5,1 L5,2 L3,2 L3,1 L2,1 L2,0 L0,0 L0,1 L1,1 L1,2 L2,2 L2,3 L3,3 Z" })
+                    .data(if open { "M3,0 L5,0 L5,1 L6,1 L6,2 L7,2 L7,3 L8,3 L8,4 L6,4 L6,3 L5,3 L5,2 L3,2 L3,3 L2,3 L2,4 L0,4 L0,3 L1,3 L1,2 L2,2 L2,1 L3,1 Z" } else { "M3,4 L5,4 L5,3 L6,3 L6,2 L7,2 L7,1 L8,1 L8,0 L6,0 L6,1 L5,1 L5,2 L3,2 L3,1 L2,1 L2,0 L0,0 L0,1 L1,1 L1,2 L2,2 L2,3 L3,3 Z" })
                     .width(8.0)
                     .height(4.0);
                 // The circle is the key's face: a button of no look of its own around it takes the click, so that it doesn't
@@ -309,17 +338,30 @@ impl Component for Settings {
                     .background(Brush::Solid(Color::argb(0x40, 0x80, 0x80, 0x80)))
                     .margin(Thickness::new(-11.0, -5.0, -11.0, -6.0))
                     .content(Border::new().horizontal_alignment(HorizontalAlignment::Center).vertical_alignment(VerticalAlignment::Center).content(chevron));
-                let key = Button::new().style(ButtonStyle::Subtle).width(KEY_CIRCLE + 2.0).height(KEY_CIRCLE + 2.0).on_click(act(cx, |s| s.tv_open = !s.tv_open)).content(circle);
-                Grid::new().columns([GridLength::STAR, GridLength::Auto]).width(152.0).horizontal_alignment(HorizontalAlignment::Left).children((title, Border::new().grid_column(1).vertical_alignment(VerticalAlignment::Center).content(key)))
+                let under = *page;
+                let key = Button::new()
+                    .style(ButtonStyle::Subtle)
+                    .width(KEY_CIRCLE + 2.0)
+                    .height(KEY_CIRCLE + 2.0)
+                    .on_click(act(cx, move |s| {
+                        if !s.closed.contains(&under) {
+                            s.closed.push(under);
+                        } else {
+                            s.closed.retain(|p| *p != under);
+                        }
+                    }))
+                    .content(circle);
+                // As wide as leaves every key at the same place along the pane, however far in its page is.
+                Grid::new().columns([GridLength::STAR, GridLength::Auto]).width(152.0 - indent).horizontal_alignment(HorizontalAlignment::Left).children((title, Border::new().grid_column(1).vertical_alignment(VerticalAlignment::Center).content(key)))
             } else {
                 title
             };
             let icon: View = if glyph.is_empty() { ImageIcon::new().source_data(EncodedImage::from_static(PTV)).into() } else { FontIcon::new().glyph(*glyph).into() };
-            let indent = if page.parent().is_some() && wide { 20.0 } else { 0.0 };
             NavigationViewItem::new().tag(*tag).is_selected(self.page == *page).margin(Thickness::new(indent, 0.0, 0.0, 0.0)).slots([SlotView::new(NavigationViewItemSlot::Icon, icon), SlotView::new(NavigationViewItemSlot::Content, content)])
         };
-        // The pages under one that's closed are left out, but for the one that's showing.
-        let items = PAGES.iter().filter(|p| p.0.parent().is_none() || self.tv_open || self.page == p.0).map(|p| KeyedView::new(p.1, item(p)));
+        // The pages under one that's closed are left out, but for the one that's showing, and those it's under.
+        let shown = |p: Page| p.ancestors().all(|a| !self.closed.contains(&a)) || p == self.page || self.page.ancestors().any(|a| a == p);
+        let items = PAGES.iter().filter(|p| shown(p.0)).map(|p| KeyedView::new(p.1, item(p)));
         let page: View = match self.page {
             Page::General => self.general(cx),
             Page::Widgets => self.widgets(cx),
@@ -330,7 +372,11 @@ impl Component for Settings {
             Page::Counters => self.counters(cx),
             Page::Look => self.look(cx),
             Page::Tv => self.tv(cx),
+            Page::Thc => self.thc(cx),
+            Page::PAndD => self.p_and_d(cx),
             Page::Pimpbox => self.pimpbox(cx),
+            Page::Poom => self.poom(cx),
+            Page::Rock => self.rock(cx),
             Page::NumberOne => self.number_one(cx),
             Page::Twatch => self.twatch(cx),
             Page::Hotmic => self.hotmic(cx),
@@ -399,7 +445,7 @@ impl Component for Settings {
             .on_closed(cx.callback(Msg::ClearShaders))
             .content(TextBlock::new().text(copy::CLEAR_SHADERS_ASK.t()).text_wrapping(TextWrapping::Wrap));
         // The dollars first: over the acrylic, under everything else.
-        Grid::new().children((SwapChainPanel::new().element_ref(&self.panel), window, confirm, confirm_all, confirm_shaders))
+        Grid::new().children((SwapChainPanel::new().element_ref(&self.panel), window, confirm, confirm_all, confirm_shaders, achievements::ask(cx)))
     }
 }
 
@@ -503,6 +549,44 @@ fn download_card(title: &str, help: &str, from: &str, controls: impl Into<View>)
         children(text_panel().grid_column(0), lines),
         Border::new().grid_column(1).vertical_alignment(VerticalAlignment::Center).content(controls),
     )))
+}
+
+/// How a download's going, or why it didn't: nothing while there's none.
+fn job_card(job: WadJob) -> Option<View> {
+    match job {
+        WadJob::Getting(done, total) => Some(card(StackPanel::new().spacing(6.0).children((
+            TextBlock::new().text(if total == 0 { s::PIMPBOX_WAITING_FOR_YOU.t().to_string() } else { s::PIMPBOX_DOWNLOADING.with(&[("done", &(done / 1024)), ("total", &(total / 1024))]) }),
+            ProgressBar::new().minimum(0.0).maximum(total.max(1) as f64).value(done as f64).is_indeterminate(total == 0),
+        )))),
+        WadJob::Failed(e) => Some(card(TextBlock::new().text(s::PIMPBOX_DIDNT_WORK.with(&[("why", &e)])).text_wrapping(TextWrapping::Wrap))),
+        WadJob::Idle => None,
+    }
+}
+
+/// ROCK drawing in software, once its data's here and the card's OpenGL fell over as it started, where it's hard to miss: a warning
+/// at the top of the PIMPBOX's page and ROCK's (and a mark on both in the list of pages), since when and till when, and under it the
+/// way to have it try the card again at its next start; where it fell over in its sandbox, the way to that switch on Sandbox's page.
+/// Why, in the console's own English, is the warning's tooltip.
+fn rock_software_warning(m: &Model, cx: &Cx) -> View {
+    let Some(f) = m.rock_software.clone() else { return Border::new().into() };
+    let bar = InfoBar::new().title(s::ROCK_SOFTWARE_TITLE.t()).message(copy::rock_software(&f)).severity(InfoBarSeverity::Warning).is_open(true).is_closable(false);
+    let bar: View = if f.why.is_empty() { bar.into() } else { bar.tooltip(f.why) };
+    let mut buttons: Vec<View> = vec![Button::new().style(ButtonStyle::Accent).on_click(act(cx, |s| s.m.try_rock_card())).content(s::ROCK_TRY_CARD.t())];
+    if f.sandboxed {
+        buttons.push(Button::new().on_click(act(cx, |s| s.page = Page::Sandbox)).content(s::ROCK_OPEN_SANDBOX.t()));
+    }
+    StackPanel::new().spacing(8.0).margin(Thickness::new(0.0, 4.0, 0.0, 12.0)).children((bar, children(StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0), buttons)))
+}
+
+/// ROCK's card, wherever it's named: what it is, its credits (in English, as they're written), and where it comes from, if it's
+/// to be fetched.
+fn rock_card(help: &str, from: Option<&str>, controls: impl Into<View>) -> View {
+    let mut lines = card_lines("ROCK", help, None);
+    lines.push(TextBlock::new().text(s::PIMPBOX_ROCK_CREDITS.t()).font_size(11.0).opacity(0.55).text_wrapping(TextWrapping::Wrap).into());
+    if let Some(from) = from {
+        lines.push(TextBlock::new().text(s::DOWNLOAD_CARD_FROM.with(&[("from", &from)])).font_size(11.0).opacity(0.55).text_wrapping(TextWrapping::Wrap).is_text_selection_enabled(true).into());
+    }
+    lined_card(None, lines, controls)
 }
 
 /// A card: an optional icon, its text, and its controls on the right.
@@ -1018,6 +1102,7 @@ impl Settings {
             StackPanel::new().grid_column(1).spacing(2.0).vertical_alignment(VerticalAlignment::Center).children((
                 TextBlock::new().text("PimpMyShell").font_size(20.0).font_weight(FontWeight::SEMI_BOLD),
                 TextBlock::new().text(s::GENERAL_VERSION.with(&[("version", &pms::version::CURRENT)])).font_size(12.0).opacity(0.7),
+                TextBlock::new().text(crate::built::line().unwrap_or_default()).font_size(12.0).opacity(0.7),
                 state(running).margin(Thickness::new(0.0, 4.0, 0.0, 0.0)),
             )),
             Border::new().grid_column(2).vertical_alignment(VerticalAlignment::Center).content(project),
@@ -2087,15 +2172,111 @@ impl Settings {
             surf.push(row("tv_intro_from", from != usual_from, Some(act(cx, move |s| s.m.config.tv_intro_from = usual_from)), choice(cx, &from.to_string(), &copy::TV_CHANNELS, |s, v| s.m.config.tv_intro_from = v.parse().unwrap_or(pms::tv::INTRO_FROM))));
             surf.push(row("tv_intro_to", to != usual_to, Some(act(cx, move |s| s.m.config.tv_intro_to = usual_to)), choice(cx, &to.to_string(), &copy::TV_CHANNELS, |s, v| s.m.config.tv_intro_to = v.parse().unwrap_or(pms::tv::INTRO_TO))));
         }
+        // The Media Pimper's signal, which its View menu changes too: the card beside a TV's remote, whatever its channel.
+        let (signal, usual_signal) = (self.m.config.pimper_signal.clone(), self.m.baseline.pimper_signal.clone());
+        let pimper = vec![row("pimper_signal", signal != usual_signal, Some(act(cx, move |s| s.m.config.pimper_signal = usual_signal.clone())), choice(cx, &signal, &copy::PIMPER_SIGNALS, |s, v| s.m.config.pimper_signal = v))];
 
-        // Smart-o-Matic: nothing to set, only what it does.
-        let smart = vec![settings_card(None, s::TV_SMART_O_MATIC_TITLE.t(), s::TV_SMART_O_MATIC_HELP.t(), None, Border::new())];
+        // What's the sets' own; the channels with settings of their own each have a page under this one.
         let note = |text: &str| TextBlock::new().text(text.to_string()).text_wrapping(TextWrapping::Wrap).font_size(12.0).opacity(0.7);
-        StackPanel::new().spacing(4.0).children((heading(copy::TV), group(s::TV_YOUR_TVS.t(), surf), group(s::TV_SMART_O_MATIC.t(), smart), group(copy::TV_NUMBER_ONE.t(), self.number_one_rows(cx)), note(copy::TV_HELP.t()), note(copy::ORDER_HINT.t())))
+        StackPanel::new().spacing(4.0).children((heading(copy::TV), group(s::TV_YOUR_TVS.t(), surf), group(s::TV_MEDIA_PIMPER.t(), pimper), group(s::TV_SMART_O_MATIC.t(), self.smart_rows(cx)), note(copy::TV_HELP.t()), note(copy::ORDER_HINT.t())))
     }
 
-    /// Channel 37: whether it goes online, its bumps, and a notification when the station flushes. On the TV page, and on a page
-    /// of its own.
+    /// Channel 5, THC: its weather.
+    fn thc(&self, cx: &Cx) -> View {
+        StackPanel::new().spacing(4.0).children((heading(copy::THC), group(copy::TV_THC.t(), self.thc_rows(cx))))
+    }
+
+    /// Channel 401, P&D: Jetsung Wang's jacket, NOVIDEO, and its tracer's sandbox (as each game's page has the game's).
+    fn p_and_d(&self, cx: &Cx) -> View {
+        StackPanel::new().spacing(4.0).children((heading(copy::P_AND_D), group(s::TV_NOVIDEO.t(), self.novideo_rows(cx)), self.game_sandbox(cx, pms::sandbox::Helper::Novideo)))
+    }
+
+    /// Smart-o-Matic: what it does, and its knobs: whether it waits on channel 304 for the end of a race or a demo, the random
+    /// while more, and each channel's stay, a line each in the order the remote's up key goes through them, each marked as a
+    /// setting is when it can't be used.
+    fn smart_rows(&self, cx: &Cx) -> Vec<View> {
+        use pms::config::{SMART_EXTRA_PERCENT, SMART_SECONDS, SmartOMatic};
+        let (smart, usual) = (self.m.config.smart_o_matic(), SmartOMatic::default());
+        let mut rows = vec![
+            settings_card(None, s::TV_SMART_O_MATIC_TITLE.t(), s::TV_SMART_O_MATIC_HELP.t(), None, Border::new()),
+            row("smart_o_matic.wait_for_the_end", smart.wait_for_the_end != usual.wait_for_the_end, Some(act(cx, |s| s.m.smart_o_matic().wait_for_the_end = SmartOMatic::default().wait_for_the_end)), toggle(cx, smart.wait_for_the_end, |s, v| s.m.smart_o_matic().wait_for_the_end = v)),
+            row(
+                "smart_o_matic.extra_percent",
+                smart.extra_percent != usual.extra_percent,
+                Some(act(cx, |s| s.m.smart_o_matic().extra_percent = SmartOMatic::default().extra_percent)),
+                number(cx, f64::from(smart.extra_percent), f64::from(SMART_EXTRA_PERCENT.0), f64::from(SMART_EXTRA_PERCENT.1), "%", |s, v| s.m.smart_o_matic().extra_percent = v as u32),
+            ),
+        ];
+        let lines: Vec<View> = pms::tv::CHANNELS
+            .iter()
+            .map(|&channel| {
+                let id = format!("smart_o_matic.seconds.{channel}");
+                let name = copy::setting(&id).0.to_string();
+                let stay = number(cx, f64::from(smart.seconds_on(channel)), f64::from(SMART_SECONDS.0), f64::from(SMART_SECONDS.1), "s", move |s, v| s.m.set_stay(channel, v as u32));
+                let line = Grid::new().columns([GridLength::STAR, GridLength::Auto]).column_spacing(16.0).children((TextBlock::new().grid_column(0).text(name).vertical_alignment(VerticalAlignment::Center), Border::new().grid_column(1).content(stay)));
+                marked(&id, line)
+            })
+            .collect();
+        let changed = pms::tv::CHANNELS.iter().any(|c| smart.seconds_on(*c) != usual.seconds_on(*c));
+        rows.push(wide_row("smart_o_matic.seconds", changed, Some(act(cx, |s| s.m.smart_o_matic().seconds = SmartOMatic::default().seconds)), children(StackPanel::new().spacing(4.0), lines)));
+        rows
+    }
+
+    /// Channel 5's weather: where it's for (the place chosen, and Clear), finding a place by its name, its units, and whose data
+    /// it is, with the link Open-Meteo's licence asks for.
+    fn thc_rows(&self, cx: &Cx) -> Vec<View> {
+        let note = |text: &str| TextBlock::new().text(text.to_string()).text_wrapping(TextWrapping::Wrap).font_size(12.0).opacity(0.8).margin(Thickness::new(4.0, 2.0, 4.0, 2.0));
+        let clear = |on: bool| Button::new().is_enabled(on).on_click(act(cx, |s| s.m.clear_place())).content(s::THC_CLEAR.t());
+        let place = match &self.m.place {
+            Ok(Some(p)) => settings_card(Some("\u{E707}"), s::THC_PLACE.t(), &copy::place_chosen(p), None, clear(true)),
+            Ok(None) => settings_card(Some("\u{E707}"), s::THC_PLACE.t(), s::THC_PLACE_NONE.t(), None, clear(false)),
+            Err(e) => settings_card(Some("\u{E707}"), s::THC_PLACE.t(), &s::THC_PLACE_TROUBLE.with(&[("why", e)]), None, clear(true)),
+        };
+        let job = self.m.place_search.lock().unwrap().clone();
+        let searching = matches!(job, model::PlaceSearch::Searching);
+        let typed = self.m.place_text.trim().chars().count();
+        let can = !searching && (pms::weather::SEARCH_LENGTH.0..=pms::weather::SEARCH_LENGTH.1).contains(&typed);
+        let search = settings_card(
+            None,
+            s::THC_SEARCH.t(),
+            s::THC_SEARCH_HELP.t(),
+            None,
+            StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).children((
+                text(cx, &self.m.place_text, s::THC_SEARCH_HINT.t(), 220.0, |s, v| s.m.place_text = v),
+                Button::new().style(ButtonStyle::Accent).is_enabled(can).on_click(act(cx, |s| s.m.search_place())).content(s::THC_SEARCH_BUTTON.t()),
+            )),
+        );
+        let mut rows = vec![place, search];
+        match job {
+            model::PlaceSearch::Idle => {}
+            model::PlaceSearch::Searching => rows.push(note(s::THC_SEARCHING.t()).into()),
+            model::PlaceSearch::Failed(e) => rows.push(note(&s::THC_SEARCH_FAILED.with(&[("why", &e)])).foreground(Brush::Theme(ThemeBrush::SystemCritical)).into()),
+            model::PlaceSearch::Found(found) if found.is_empty() => rows.push(note(s::THC_FOUND_NONE.t()).into()),
+            model::PlaceSearch::Found(found) => {
+                for (at, f) in found.iter().enumerate() {
+                    rows.push(settings_card(None, &f.name, &copy::place_found(f), None, Button::new().on_click(act(cx, move |s| s.m.choose_place(at))).content(s::THC_USE.t())));
+                }
+            }
+        }
+        let units = self.m.config.thc_units.clone();
+        let usual = self.m.baseline.thc_units.clone();
+        rows.push(row("thc_units", units != usual, Some(act(cx, move |s| s.m.config.thc_units = usual.clone())), choice(cx, &units, &copy::THC_UNITS, |s, v| s.m.config.thc_units = v)));
+        // Whose data it is, as Open-Meteo's licence asks: its credit, linked to it, and the licence's own link.
+        let (credit, site) = copy::THC_CREDIT;
+        let link = |words: &str, to: &str| -> View {
+            match HyperlinkButton::new().navigate_uri(to) {
+                Ok(link) => link.content(words.to_string()),
+                Err(_) => TextBlock::new().text(words.to_string()).into(),
+            }
+        };
+        rows.push(StackPanel::new().spacing(2.0).margin(Thickness::new(0.0, 4.0, 0.0, 0.0)).children((
+            StackPanel::new().orientation(Orientation::Horizontal).spacing(4.0).children((link(credit.t(), site), link(copy::CC_BY.0, copy::CC_BY.1))),
+            note(s::THC_ATTRIBUTION.t()).opacity(0.7),
+        )));
+        rows
+    }
+
+    /// Channel 37: whether it goes online, its bumps, and a notification when the station flushes.
     fn number_one_rows(&self, cx: &Cx) -> Vec<View> {
         let (iss, usual) = (self.m.config.iss.clone().unwrap_or_default(), pms::config::Iss::default());
         let mut rows = vec![row("iss.online", iss.online != usual.online, Some(act(cx, |s| s.m.iss().online = pms::config::Iss::default().online)), toggle(cx, iss.online, |s, v| s.m.iss().online = v))];
@@ -2108,20 +2289,138 @@ impl Settings {
         rows
     }
 
+    /// P&D's Jetsung Wang, and his jacket: what it reflects, and NOVIDEO's window, from the daemon.
+    fn novideo_rows(&self, cx: &Cx) -> Vec<View> {
+        let help = format!("{}
+
+{}", self.m.novideo_status(), s::TV_NOVIDEO_HELP.t());
+        let open = Button::new().style(ButtonStyle::Accent).is_enabled(self.m.daemon_running).on_click(act(cx, |s| s.m.open_novideo())).content(s::TV_NOVIDEO_OPEN.t());
+        let mut rows = vec![settings_card(None, s::TV_NOVIDEO.t(), &help, None, open)];
+        if !self.m.novideo_note.is_empty() {
+            rows.push(TextBlock::new().text(self.m.novideo_note.clone()).text_wrapping(TextWrapping::Wrap).font_size(12.0).foreground(Brush::Theme(ThemeBrush::SystemCritical)).margin(Thickness::new(18.0, 0.0, 18.0, 6.0)).into());
+        }
+        rows
+    }
+
     fn number_one(&self, cx: &Cx) -> View {
         StackPanel::new().spacing(4.0).children((heading(copy::NUMBER_ONE), group(copy::TV_NUMBER_ONE.t(), self.number_one_rows(cx))))
     }
 
-    /// The console on channel 304: which game is in it, more to get, and whether a TV tuning in switches it on.
+    /// The console on channel 304, whatever game's in it: which one is, its games' own pages, what the console does, and ATTRACT.
     fn pimpbox(&self, cx: &Cx) -> View {
+        use pms::cartridges::Cartridge;
+        let chosen = pms::cartridges::chosen();
+        let rock_busy = self.m.removing_rock() || matches!(*self.m.rock_job.lock().unwrap(), WadJob::Getting(..));
+
+        // What's in the console: pick one, of every game's.
+        let mut games: Vec<View> = pms::cartridges::list()
+            .into_iter()
+            .map(|cartridge| {
+                let is_on = chosen.as_ref() == Some(&cartridge);
+                let play = |chose: Callback<()>| Button::new().is_enabled(!is_on && !(cartridge == Cartridge::Rock && rock_busy)).style(ButtonStyle::Accent).on_click(chose).content(if is_on { s::PIMPBOX_PLAYING.t() } else { s::PIMPBOX_PLAY_THIS.t() });
+                match &cartridge {
+                    Cartridge::Poom(iwad) => {
+                        let file = iwad.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                        let words = if is_on { s::PIMPBOX_IN_THE_CONSOLE_NOW.t().to_string() } else { s::PIMPBOX_PLAYED_BY_POOM.with(&[("file", &file)]) };
+                        let to_play = file.clone();
+                        settings_card(None, &pms::wads::title(&file), &words, None, play(act(cx, move |s| s.m.choose_wad(&to_play))))
+                    }
+                    Cartridge::Rock => rock_card(if is_on { s::PIMPBOX_IN_THE_CONSOLE_NOW.t() } else { s::PIMPBOX_ROCK_SHORT.t() }, None, play(act(cx, |s| s.m.choose_rock()))),
+                }
+            })
+            .collect();
+        if games.is_empty() {
+            games.push(card(TextBlock::new().text(s::PIMPBOX_NO_GAMES_GET_ONE.t()).text_wrapping(TextWrapping::Wrap)));
+        }
+
+        // Each game's own page, with what it has and what it's for.
+        let pages: Vec<View> = GAMES
+            .iter()
+            .map(|(id, page, (title, _), _)| {
+                let page = *page;
+                let open = Button::new().on_click(act(cx, move |s| s.page = page)).content(s::PIMPBOX_GAME_PAGE.t());
+                settings_card(Some(PAGES.iter().find(|p| p.0 == page).map_or("", |p| p.2)), title.t(), &copy::game_has(id), None, open)
+            })
+            .collect();
+
+        let (p, usual) = (self.m.config.pimpbox(), pms::config::Pimpbox::default());
+        let (e, shipped) = (self.m.config.efficiency.clone().unwrap_or_default(), self.m.baseline.efficiency.clone().unwrap_or_default());
+        let (usual_video, shipped_efficient) = (usual.video.clone(), shipped.pimpbox.clone());
+        let console = vec![
+            row("pimpbox.autostart", p.autostart != usual.autostart, Some(act(cx, |s| s.m.pimpbox().autostart = pms::config::Pimpbox::default().autostart)), toggle(cx, p.autostart, |s, v| s.m.pimpbox().autostart = v)),
+            row("pimpbox.video", p.video != usual.video, Some(act(cx, move |s| s.m.pimpbox().video = usual_video.clone())), choice(cx, &p.video, copy::CONSOLE_VIDEO, |s, v| s.m.pimpbox().video = v)),
+            row("efficiency.pimpbox", e.pimpbox != shipped.pimpbox, Some(act(cx, move |s| s.m.efficiency().pimpbox = shipped_efficient.clone())), choice(cx, &e.pimpbox, &copy::EFFICIENCY_PIMPBOX, |s, v| s.m.efficiency().pimpbox = v)),
+            shaders_card(cx, &self.m.shaders),
+        ];
+
+        // ATTRACT: whether it's on when PimpMyShell starts, and a box for each game it goes round, in the console's order.
+        let ticks: Vec<View> = GAMES
+            .iter()
+            .map(|(id, _, (title, _), _)| {
+                let here = model::game_here(id);
+                let label = if here { title.t().to_string() } else { s::PIMPBOX_ATTRACT_NOT_HERE.with(&[("game", &title.t())]) };
+                let id = *id;
+                CheckBox::new().is_checked(p.attracts(id)).on_is_checked_changed(edit(cx, move |s, on: bool| s.m.set_attracts(id, on))).content(TextBlock::new().text(label))
+            })
+            .collect();
+        let attract = vec![
+            row("pimpbox.attract", p.attract != usual.attract, Some(act(cx, |s| s.m.pimpbox().attract = pms::config::Pimpbox::default().attract)), toggle(cx, p.attract, |s, v| s.m.pimpbox().attract = v)),
+            wide_row("pimpbox.attract_games", p.attract_games != usual.attract_games, Some(act(cx, |s| s.m.pimpbox().attract_games = pms::config::Pimpbox::default().attract_games)), children(StackPanel::new().spacing(4.0), ticks)),
+            // What a round of each is: POOM's demos, ROCK's races.
+            row(
+                "pimpbox.attract_round.poom",
+                p.attract_round.poom != usual.attract_round.poom,
+                Some(act(cx, |s| s.m.pimpbox().attract_round.poom = pms::config::AttractRound::default().poom)),
+                number(cx, f64::from(p.attract_round.poom), f64::from(pms::config::ATTRACT_ROUND.0), f64::from(pms::config::ATTRACT_ROUND.1), "", |s, v| s.m.pimpbox().attract_round.poom = v as u32),
+            ),
+            row(
+                "pimpbox.attract_round.rock",
+                p.attract_round.rock != usual.attract_round.rock,
+                Some(act(cx, |s| s.m.pimpbox().attract_round.rock = pms::config::AttractRound::default().rock)),
+                number(cx, f64::from(p.attract_round.rock), f64::from(pms::config::ATTRACT_ROUND.0), f64::from(pms::config::ATTRACT_ROUND.1), "", |s, v| s.m.pimpbox().attract_round.rock = v as u32),
+            ),
+        ];
+        let note = |text: &str| TextBlock::new().text(text.to_string()).text_wrapping(TextWrapping::Wrap).font_size(12.0).opacity(0.7);
+        let parts = vec![
+            heading(copy::PIMPBOX),
+            missing_part(pms::parts::PIMPBOX),
+            // ROCK drawing in software, where the card's OpenGL fell over: at the top, whatever's in the console.
+            rock_software_warning(&self.m, cx),
+            group(s::PIMPBOX_WHICH_GAME_PLAYS.t(), games),
+            group(s::PIMPBOX_ITS_GAMES.t(), pages),
+            group(s::PIMPBOX_THE_CONSOLE.t(), console),
+            group(s::PIMPBOX_ATTRACT_GROUP.t(), attract),
+            achievements::console(cx),
+            note(copy::PIMPBOX_HELP.t()).into(),
+            note(s::TV_NOTICE.t()).into(),
+        ];
+        children(StackPanel::new().spacing(4.0), parts)
+    }
+
+    /// A game's sandbox, on its own page as on Sandbox's: its switch, and why it can't be made, if it can't.
+    fn game_sandbox(&self, cx: &Cx, helper: pms::sandbox::Helper) -> View {
+        let (on, usual) = self.m.sandbox(helper);
+        let mut cards = vec![row(&format!("sandbox.{}", helper.key()), on != usual, Some(act(cx, move |s| s.m.set_sandbox(helper, usual))), toggle(cx, on, move |s, v| s.m.set_sandbox(helper, v)))];
+        if let Some(why) = pms::sandbox::trouble(helper).filter(|_| on) {
+            cards.push(TextBlock::new().text(s::SANDBOX_TROUBLE.with(&[("why", &why)])).text_wrapping(TextWrapping::Wrap).font_size(12.0).foreground(Brush::Theme(ThemeBrush::SystemCritical)).margin(Thickness::new(18.0, 0.0, 18.0, 6.0)).into());
+        }
+        group(s::GAME_SANDBOX.t(), cards)
+    }
+
+    /// POOM, the PIMPBOX's Doom: its games (the WADs), more to get, its speed demos, and its sandbox.
+    fn poom(&self, cx: &Cx) -> View {
+        use pms::cartridges::Cartridge;
         use pms::wads::Wad;
         let wads = pms::wads::list();
-        let playing = pms::wads::chosen().and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()));
+        let playing = match pms::cartridges::chosen() {
+            Some(Cartridge::Poom(iwad)) => iwad.file_name().map(|n| n.to_string_lossy().into_owned()),
+            _ => None,
+        };
         let job = self.m.wad_job.lock().unwrap().clone();
         let busy = matches!(job, WadJob::Getting(..));
         let have = |name: &str| wads.iter().any(|w| w.eq_ignore_ascii_case(name));
 
-        // What's in the console: pick one.
+        // Its games: each to play, or to remove.
         let mut games: Vec<View> = wads
             .iter()
             .map(|file| {
@@ -2143,7 +2442,7 @@ impl Settings {
             games.push(card(TextBlock::new().text(s::PIMPBOX_NO_GAMES_YET_GET.t()).text_wrapping(TextWrapping::Wrap)));
         }
 
-        // More games.
+        // More of them.
         let mut more: Vec<View> = Vec::new();
         if !have("freedoom1.wad") {
             more.push(download_card("Freedoom", s::PIMPBOX_FREE_WITH_ITS_OWN.t(), pms::wads::url(Wad::Freedoom), Button::new().is_enabled(!busy).on_click(act(cx, |s| s.m.get_wad(Wad::Freedoom))).content(s::PIMPBOX_DOWNLOAD.t())));
@@ -2152,44 +2451,87 @@ impl Settings {
             more.push(download_card(s::PIMPBOX_DOOM_SHAREWARE_EPISODE.t(), s::PIMPBOX_THE_FIRST_EPISODE_UNMODIFIED.t(), pms::wads::url(Wad::Shareware), Button::new().is_enabled(!busy).on_click(act(cx, |s| s.m.get_wad(Wad::Shareware))).content(s::PIMPBOX_DOWNLOAD.t())));
         }
         more.push(settings_card(None, s::PIMPBOX_A_GAME_OF_YOUR.t(), s::PIMPBOX_PUT_AN_IWAD_LIKE.t(), None, Button::new().on_click(act(cx, |s| s.m.show_wads())).content(s::PIMPBOX_OPEN_FOLDER.t())));
-        match job {
-            WadJob::Getting(done, total) => more.push(card(StackPanel::new().spacing(6.0).children((
-                TextBlock::new().text(if total == 0 { s::PIMPBOX_WAITING_FOR_YOU.t().to_string() } else { s::PIMPBOX_DOWNLOADING.with(&[("done", &(done / 1024)), ("total", &(total / 1024))]) }),
-                ProgressBar::new().minimum(0.0).maximum(total.max(1) as f64).value(done as f64).is_indeterminate(total == 0),
-            )))),
-            WadJob::Failed(e) => more.push(card(TextBlock::new().text(s::PIMPBOX_DIDNT_WORK.with(&[("why", &e)])).text_wrapping(TextWrapping::Wrap))),
-            WadJob::Idle => {}
-        }
+        more.extend(job_card(job));
 
-        let auto = self.m.config.console_autostart;
-        let shipped = self.m.baseline.console_autostart;
-        let (video, usual_video) = (self.m.config.console_video.clone(), self.m.baseline.console_video.clone());
-        let demos_on = self.m.config.console_demos;
-        let console = vec![
-            row("console_autostart", auto != shipped, Some(act(cx, move |s| s.m.config.console_autostart = shipped)), toggle(cx, auto, |s, v| s.m.config.console_autostart = v)),
-            row("console_video", video != usual_video, Some(act(cx, move |s| s.m.config.console_video = usual_video.clone())), choice(cx, &video, copy::CONSOLE_VIDEO, |s, v| s.m.config.console_video = v)),
-            row("console_demos", !demos_on, Some(act(cx, |s| s.m.config.console_demos = true)), toggle(cx, demos_on, |s, v| s.m.config.console_demos = v)),
-            shaders_card(cx, &self.m.shaders),
-        ];
+        // Its speed demos: on or off, how much the archive's asked of, and when, and then what's come of it.
+        let (poom, usual) = (self.m.config.poom(), pms::config::Poom::default());
+        let mut demos = vec![row("poom.demos", poom.demos != usual.demos, Some(act(cx, |s| s.m.poom().demos = pms::config::Poom::default().demos)), toggle(cx, poom.demos, |s, v| s.m.poom().demos = v))];
+        if poom.demos {
+            let (d, usual) = (poom.archive, usual.archive);
+            demos.extend([
+                row("poom.archive.when", d.when != usual.when, Some(act(cx, |s| s.m.demos().when = pms::config::Demos::default().when)), choice(cx, &d.when, copy::DEMOS_WHEN, |s, v| s.m.demos().when = v)),
+                row("poom.archive.every_hours", d.every_hours != usual.every_hours, Some(act(cx, move |s| s.m.demos().every_hours = usual.every_hours)), number(cx, f64::from(d.every_hours), f64::from(pms::config::DEMOS_EVERY_HOURS.0), f64::from(pms::config::DEMOS_EVERY_HOURS.1), "h", |s, v| s.m.demos().every_hours = v as u32)),
+                row("poom.archive.at_once", d.at_once != usual.at_once, Some(act(cx, move |s| s.m.demos().at_once = usual.at_once)), number(cx, f64::from(d.at_once), f64::from(pms::config::DEMOS_AT_ONCE.0), f64::from(pms::config::DEMOS_AT_ONCE.1), "", |s, v| s.m.demos().at_once = v as u32)),
+                row("poom.archive.gap_seconds", d.gap_seconds != usual.gap_seconds, Some(act(cx, move |s| s.m.demos().gap_seconds = usual.gap_seconds)), number(cx, f64::from(d.gap_seconds), f64::from(pms::config::DEMOS_GAP_SECONDS.0), f64::from(pms::config::DEMOS_GAP_SECONDS.1), "s", |s, v| s.m.demos().gap_seconds = v as u32)),
+                row("poom.archive.most", d.most != usual.most, Some(act(cx, move |s| s.m.demos().most = usual.most)), number(cx, f64::from(d.most), f64::from(pms::config::DEMOS_MOST.0), f64::from(pms::config::DEMOS_MOST.1), "", |s, v| s.m.demos().most = v as u32)),
+                row("poom.archive.list_days", d.list_days != usual.list_days, Some(act(cx, move |s| s.m.demos().list_days = usual.list_days)), number(cx, f64::from(d.list_days), f64::from(pms::config::DEMOS_LIST_DAYS.0), f64::from(pms::config::DEMOS_LIST_DAYS.1), "", |s, v| s.m.demos().list_days = v as u32)),
+                row("poom.archive.fired_at_least", d.fired_at_least != usual.fired_at_least, Some(act(cx, move |s| s.m.demos().fired_at_least = usual.fired_at_least)), number(cx, f64::from(d.fired_at_least), 0.0, 1000.0, "", |s, v| s.m.demos().fired_at_least = v as u32)),
+            ]);
+            demos.extend(demo_cards(d.fired_at_least));
+        }
         let note = |text: &str| TextBlock::new().text(text.to_string()).text_wrapping(TextWrapping::Wrap).font_size(12.0).opacity(0.7);
-        let demos = if demos_on {
-            // How much the archive's asked of, and when: the settings for that, then what's come of it.
-            let (d, usual) = (self.m.config.demos(), pms::config::Demos::default());
-            let mut cards = vec![
-                row("demos.when", d.when != usual.when, Some(act(cx, |s| s.m.demos().when = pms::config::Demos::default().when)), choice(cx, &d.when, copy::DEMOS_WHEN, |s, v| s.m.demos().when = v)),
-                row("demos.every_hours", d.every_hours != usual.every_hours, Some(act(cx, move |s| s.m.demos().every_hours = usual.every_hours)), number(cx, f64::from(d.every_hours), f64::from(pms::config::DEMOS_EVERY_HOURS.0), f64::from(pms::config::DEMOS_EVERY_HOURS.1), "h", |s, v| s.m.demos().every_hours = v as u32)),
-                row("demos.at_once", d.at_once != usual.at_once, Some(act(cx, move |s| s.m.demos().at_once = usual.at_once)), number(cx, f64::from(d.at_once), f64::from(pms::config::DEMOS_AT_ONCE.0), f64::from(pms::config::DEMOS_AT_ONCE.1), "", |s, v| s.m.demos().at_once = v as u32)),
-                row("demos.gap_seconds", d.gap_seconds != usual.gap_seconds, Some(act(cx, move |s| s.m.demos().gap_seconds = usual.gap_seconds)), number(cx, f64::from(d.gap_seconds), f64::from(pms::config::DEMOS_GAP_SECONDS.0), f64::from(pms::config::DEMOS_GAP_SECONDS.1), "s", |s, v| s.m.demos().gap_seconds = v as u32)),
-                row("demos.most", d.most != usual.most, Some(act(cx, move |s| s.m.demos().most = usual.most)), number(cx, f64::from(d.most), f64::from(pms::config::DEMOS_MOST.0), f64::from(pms::config::DEMOS_MOST.1), "", |s, v| s.m.demos().most = v as u32)),
-                row("demos.list_days", d.list_days != usual.list_days, Some(act(cx, move |s| s.m.demos().list_days = usual.list_days)), number(cx, f64::from(d.list_days), f64::from(pms::config::DEMOS_LIST_DAYS.0), f64::from(pms::config::DEMOS_LIST_DAYS.1), "", |s, v| s.m.demos().list_days = v as u32)),
-                row("demos.fired_at_least", d.fired_at_least != usual.fired_at_least, Some(act(cx, move |s| s.m.demos().fired_at_least = usual.fired_at_least)), number(cx, f64::from(d.fired_at_least), 0.0, 1000.0, "", |s, v| s.m.demos().fired_at_least = v as u32)),
-            ];
-            cards.extend(demo_cards(d.fired_at_least));
-            group(s::PIMPBOX_DEMOS.t(), cards)
+        let parts = vec![
+            heading(copy::POOM),
+            missing_part(pms::parts::POOM),
+            group(s::POOM_YOUR_GAMES.t(), games),
+            group(s::PIMPBOX_GET_MORE_GAMES.t(), more),
+            group(s::PIMPBOX_DEMOS.t(), demos),
+            achievements::game(pms::achievements::Game::Poom, copy::POOM.0.t()),
+            self.game_sandbox(cx, pms::sandbox::Helper::Poom),
+            note(s::TV_NOTICE.t()).into(),
+        ];
+        children(StackPanel::new().spacing(4.0), parts)
+    }
+
+    /// ROCK: its data, to get (its licence first) or to remove, whether it's what's in the console, and its sandbox.
+    fn rock(&self, cx: &Cx) -> View {
+        use pms::cartridges::Cartridge;
+        let rock = pms::rock::installed();
+        let rock_job = self.m.rock_job.lock().unwrap().clone();
+        let removing = self.m.removing_rock();
+        let rock_busy = removing || matches!(rock_job, WadJob::Getting(..));
+        let mut game = Vec::new();
+        if rock {
+            let is_on = pms::cartridges::chosen() == Some(Cartridge::Rock);
+            game.push(rock_card(
+                if is_on { s::PIMPBOX_IN_THE_CONSOLE_NOW.t() } else { s::PIMPBOX_ROCK_ABOUT.t() },
+                None,
+                StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).children((
+                    Button::new().is_enabled(!rock_busy).on_click(act(cx, |s| s.m.remove_rock())).content(s::PIMPBOX_REMOVE.t()),
+                    Button::new().is_enabled(!is_on && !rock_busy).style(ButtonStyle::Accent).on_click(act(cx, |s| s.m.choose_rock())).content(if is_on { s::PIMPBOX_PLAYING.t() } else { s::PIMPBOX_PLAY_THIS.t() }),
+                )),
+            ));
         } else {
-            Border::new().into()
-        };
-        StackPanel::new().spacing(4.0).children((heading(copy::PIMPBOX), missing_part(pms::parts::PIMPBOX), missing_part(pms::parts::POOM), group(s::PIMPBOX_WHICH_GAME_PLAYS.t(), games), group(s::PIMPBOX_THE_CONSOLE.t(), console), demos, group(s::PIMPBOX_GET_MORE_GAMES.t(), more), note(copy::PIMPBOX_HELP.t()), note(s::TV_NOTICE.t())))
+            // Its data, until it's here: its licence first, and a download that was cut short carries on. What's left of one can be
+            // removed.
+            let leftover = pms::rock::any_here();
+            game.push(rock_card(
+                s::PIMPBOX_ROCK_GET.t(),
+                Some(pms::rock::url()),
+                StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).children((
+                    Button::new().is_enabled(leftover && !rock_busy).on_click(act(cx, |s| s.m.remove_rock())).content(s::PIMPBOX_REMOVE.t()),
+                    Button::new().is_enabled(!rock_busy).on_click(act(cx, |s| s.m.get_rock())).content(s::PIMPBOX_DOWNLOAD.t()),
+                )),
+            ));
+        }
+        game.extend(job_card(rock_job));
+        if removing {
+            game.push(card(TextBlock::new().text(s::PIMPBOX_ROCK_REMOVING.t()).text_wrapping(TextWrapping::Wrap)));
+        }
+        let note = |text: &str| TextBlock::new().text(text.to_string()).text_wrapping(TextWrapping::Wrap).font_size(12.0).opacity(0.7);
+        // Its program's missing only once there's something for it to play.
+        let part = if rock { missing_part(pms::parts::ROCK) } else { Border::new().into() };
+        let parts = vec![
+            heading(copy::ROCK),
+            part,
+            // Drawing in software, where the card's OpenGL fell over: why, till when, and trying the card again, at the top.
+            rock_software_warning(&self.m, cx),
+            group(s::ROCK_THE_GAME.t(), game),
+            achievements::game(pms::achievements::Game::Rock, copy::ROCK.0.t()),
+            self.game_sandbox(cx, pms::sandbox::Helper::Rock),
+            note(s::PIMPBOX_ROCK_LICENSE.t()).into(),
+        ];
+        children(StackPanel::new().spacing(4.0), parts)
     }
 
     /// What's wrong with the settings file, where, and the ways out, above every page.
@@ -2441,6 +2783,8 @@ impl Settings {
             Use::Updates => n.updates,
             Use::Downloads => n.downloads,
             Use::Iss => n.iss,
+            Use::Weather => n.weather,
+            Use::Clouds => n.clouds,
         };
         let all_on = pms::net::USES.iter().all(|(what, ..)| on(*what));
         let head = Grid::new().columns([GridLength::STAR, GridLength::Auto]).margin(Thickness::new(1.0, 24.0, 0.0, 2.0)).children((
@@ -2470,6 +2814,8 @@ impl Settings {
                         Use::Updates => n.updates = v,
                         Use::Downloads => n.downloads = v,
                         Use::Iss => n.iss = v,
+                        Use::Weather => n.weather = v,
+                        Use::Clouds => n.clouds = v,
                     }
                 });
                 let controls = StackPanel::new().orientation(Orientation::Horizontal).spacing(10.0).children((
@@ -2590,6 +2936,40 @@ impl Settings {
                     choice(cx, &t.ptv_style, copy::PTV_STYLES, |s, v| {
                         if let Some(t) = s.m.config.toasts.as_mut() {
                             t.ptv_style = v;
+                        }
+                    }),
+                ),
+                row(
+                    "toasts.ptv_went_ms",
+                    t.ptv_went_ms != d.ptv_went_ms,
+                    {
+                        let to = d.ptv_went_ms;
+                        Some(act(cx, move |s| {
+                            if let Some(t) = s.m.config.toasts.as_mut() {
+                                t.ptv_went_ms = to;
+                            }
+                        }))
+                    },
+                    number(cx, f64::from(t.ptv_went_ms), f64::from(pms::config::PTV_MS.0), f64::from(pms::config::PTV_MS.1), "ms", |s, v| {
+                        if let Some(t) = s.m.config.toasts.as_mut() {
+                            t.ptv_went_ms = v as u32;
+                        }
+                    }),
+                ),
+                row(
+                    "toasts.ptv_flushed_ms",
+                    t.ptv_flushed_ms != d.ptv_flushed_ms,
+                    {
+                        let to = d.ptv_flushed_ms;
+                        Some(act(cx, move |s| {
+                            if let Some(t) = s.m.config.toasts.as_mut() {
+                                t.ptv_flushed_ms = to;
+                            }
+                        }))
+                    },
+                    number(cx, f64::from(t.ptv_flushed_ms), f64::from(pms::config::PTV_MS.0), f64::from(pms::config::PTV_MS.1), "ms", |s, v| {
+                        if let Some(t) = s.m.config.toasts.as_mut() {
+                            t.ptv_flushed_ms = v as u32;
                         }
                     }),
                 ),
@@ -2997,16 +3377,21 @@ enum Stop {
     Style,
     Confirm,
     Tv,
+    /// The PIMPBOX, with POOM's games.
     Pimpbox,
+    /// ROCK, the PIMPBOX's other game: what it is, its licence, its download or later, and its credits.
+    Rock,
     Twatch,
     Fresh,
     /// What's new, for somebody who's been here before.
     News,
 }
 
-/// A first run's pages, and what's new since the version before for everybody else.
-const FIRST_RUN: [Stop; 8] = [Stop::Language, Stop::Hello, Stop::Style, Stop::Confirm, Stop::Tv, Stop::Pimpbox, Stop::Twatch, Stop::Fresh];
-const NEWS: [Stop; 4] = [Stop::News, Stop::Tv, Stop::Pimpbox, Stop::Twatch];
+/// A first run's pages, and what's new for everybody else: since before there was news (the TVs, the PIMPBOX and Twatch TV came
+/// in 0.1.5, with the first), or since the last they saw (pms::daemon::NEWS; 2 is ROCK, in 0.1.11).
+const FIRST_RUN: [Stop; 9] = [Stop::Language, Stop::Hello, Stop::Style, Stop::Confirm, Stop::Tv, Stop::Pimpbox, Stop::Rock, Stop::Twatch, Stop::Fresh];
+const NEWS: [Stop; 5] = [Stop::News, Stop::Tv, Stop::Pimpbox, Stop::Rock, Stop::Twatch];
+const NEWS_SINCE_1: [Stop; 2] = [Stop::News, Stop::Rock];
 
 /// The first run: a few choices, with what they look like, in the settings' clothes. Nothing's kept until the end, so
 /// closing it leaves the defaults.
@@ -3040,6 +3425,7 @@ enum WelcomeMsg {
     Twatch(bool),
     Tv(bool),
     Get(pms::wads::Wad),
+    GetRock,
     ShowWads,
 }
 
@@ -3061,10 +3447,14 @@ impl Component for Welcome {
         let news = WHATS_NEW.load(std::sync::atomic::Ordering::Relaxed);
         // A first run (settings all as shipped), and what's new, offer a Twatch TV; asked again later, it says whether there is one.
         let twatch = m.twatch_on() || pms::config::untouched(&m.config) || news;
-        let (updates, startup, autostart) = (m.config.update_check.unwrap_or(true), true, m.config.console_autostart);
+        let (updates, startup, autostart) = (m.config.update_check.unwrap_or(true), true, m.config.pimpbox().autostart);
         // A first run suggests not asking; asked again later, it says what you chose.
         let confirm = if pms::config::untouched(&m.config) { "off".to_string() } else { toasts.confirm_clicks };
-        let pages: &'static [Stop] = if news { &NEWS } else { &FIRST_RUN };
+        let pages: &'static [Stop] = match (news, pms::daemon::news_seen()) {
+            (false, _) => &FIRST_RUN,
+            (true, 0) => &NEWS,
+            (true, _) => &NEWS_SINCE_1,
+        };
         let tv = !m.tvs().is_empty();
         Welcome { m, pages, step: 0, tv, style: toasts.style, confirm, updates, startup, autostart, twatch, dollars: Layer::default(), panel: ElementRef::new() }
     }
@@ -3091,6 +3481,7 @@ impl Component for Welcome {
             WelcomeMsg::Twatch(v) => self.twatch = v,
             WelcomeMsg::Tv(v) => self.tv = v,
             WelcomeMsg::Get(wad) => self.m.get_wad(wad),
+            WelcomeMsg::GetRock => self.m.get_rock(),
             WelcomeMsg::ShowWads => self.m.show_wads(),
         }
     }
@@ -3114,6 +3505,8 @@ impl Component for Welcome {
                 let languages = lang::LANGUAGES.iter().enumerate().map(|(at, l)| option(cx, lang::current() == at, l.name, l.code, None, WelcomeMsg::Language(at)));
                 children(StackPanel::new().spacing(10.0), languages.collect())
             }),
+            // What's new since the first news, or since there was any.
+            Stop::News if self.pages.len() == NEWS_SINCE_1.len() => (w::NEWS_ROCK_TITLE.t(), w::NEWS_ROCK_HELP.t(), logo()),
             Stop::News => (w::NEWS_TITLE.t(), w::NEWS_HELP.t(), logo()),
             Stop::Hello => (w::HELLO_TITLE.t(), w::HELLO_HELP.t(), logo()),
             Stop::Style => (w::STYLE_TITLE.t(), w::STYLE_HELP.t(), {
@@ -3139,6 +3532,7 @@ impl Component for Welcome {
                 (w::TV_TITLE.t(), w::TV_HELP.t(), points(&about, vec![on]))
             }
             Stop::Pimpbox => (w::PIMPBOX_TITLE.t(), w::PIMPBOX_HELP.t(), self.pimpbox(cx)),
+            Stop::Rock => (w::ROCK_TITLE.t(), w::ROCK_HELP.t(), self.rock(cx)),
             Stop::Twatch => {
                 let words = match (self.no_channels(), self.twatch) {
                     (true, true) => w::TWATCH_NEXT.t(),
@@ -3175,7 +3569,7 @@ impl Component for Welcome {
         });
         let back = Button::new().grid_column(0).is_enabled(self.step > 0).opacity(if self.step > 0 { 1.0 } else { 0.0 }).min_width(90.0).on_click(cx.callback(|()| WelcomeMsg::Back)).content(w::BACK.t());
         // Going on, or closing, would take a download with it.
-        let getting = matches!(*self.m.wad_job.lock().unwrap(), WadJob::Getting(..));
+        let getting = matches!(*self.m.wad_job.lock().unwrap(), WadJob::Getting(..)) || matches!(*self.m.rock_job.lock().unwrap(), WadJob::Getting(..));
         let forward = Button::new().grid_column(2).style(ButtonStyle::Accent).min_width(120.0).is_enabled(!getting).on_click(cx.callback(|()| WelcomeMsg::Next)).content(next);
         let page = Grid::new().rows([GridLength::Auto, GridLength::STAR, GridLength::Auto]).margin(Thickness::new(44.0, 40.0, 44.0, 28.0)).row_spacing(24.0).children((
             StackPanel::new().grid_row(0).spacing(8.0).children((
@@ -3227,9 +3621,38 @@ impl Welcome {
             WadJob::Failed(e) => cards.push(card(TextBlock::new().text(w::FAILED.with(&[("why", &e)])).text_wrapping(TextWrapping::Wrap))),
             WadJob::Idle => {}
         }
-        let (title, words) = copy::setting("console_autostart");
+        let (title, words) = copy::setting("pimpbox.autostart");
         cards.push(settings_card(None, title, words, None, switch(self.autostart, cx.callback(WelcomeMsg::Autostart))));
         cards.push(TextBlock::new().text(s::TV_NOTICE.t()).text_wrapping(TextWrapping::Wrap).font_size(12.0).opacity(0.7).margin(Thickness::new(4.0, 6.0, 4.0, 0.0)).into());
+        // This one scrolls: room for the scroll bar, so that it covers nothing.
+        children(StackPanel::new().spacing(8.0).margin(Thickness::new(0.0, 0.0, 14.0, 0.0)), cards)
+    }
+
+    /// ROCK: its card, with its credits and where its data comes from, and the ways on: its download (its licence first), or later,
+    /// in the settings. Then how to play it, how the download's going, and its licence's own words.
+    fn rock(&self, cx: &mut ViewContext<Self>) -> View {
+        let job = self.m.rock_job.lock().unwrap().clone();
+        let busy = matches!(job, WadJob::Getting(..)) || self.m.removing_rock();
+        let controls: View = if pms::rock::installed() {
+            TextBlock::new().text(w::HAVE_IT.t()).vertical_alignment(VerticalAlignment::Center).opacity(0.7).into()
+        } else {
+            StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).children((
+                Button::new().is_enabled(!busy).on_click(cx.callback(|()| WelcomeMsg::Next)).content(w::ROCK_LATER.t()),
+                Button::new().is_enabled(!busy).style(ButtonStyle::Accent).on_click(cx.callback(|()| WelcomeMsg::GetRock)).content(w::DOWNLOAD.t()),
+            ))
+        };
+        let mut cards = vec![rock_card(w::ROCK_GET_HELP.t(), Some(pms::rock::url()), controls)];
+        let about = [("\u{E765}", w::ROCK_KEYS.t(), w::ROCK_KEYS_HELP.t()), ("\u{E713}", w::ROCK_LATER_TITLE.t(), w::ROCK_LATER_HELP.t())];
+        cards.extend(about.iter().map(|(glyph, title, words)| settings_card(Some(glyph), title, words, None, TextBlock::new())));
+        match job {
+            WadJob::Getting(done, total) => cards.push(card(StackPanel::new().spacing(6.0).children((
+                TextBlock::new().text(if total == 0 { w::WAITING.t().to_string() } else { w::DOWNLOADING.with(&[("done", &(done / 1024)), ("total", &(total / 1024))]) }),
+                ProgressBar::new().minimum(0.0).maximum(total.max(1) as f64).value(done as f64).is_indeterminate(total == 0),
+            )))),
+            WadJob::Failed(e) => cards.push(card(TextBlock::new().text(w::FAILED.with(&[("why", &e)])).text_wrapping(TextWrapping::Wrap))),
+            WadJob::Idle => {}
+        }
+        cards.push(TextBlock::new().text(s::PIMPBOX_ROCK_LICENSE.t()).text_wrapping(TextWrapping::Wrap).font_size(12.0).opacity(0.7).margin(Thickness::new(4.0, 6.0, 4.0, 0.0)).into());
         // This one scrolls: room for the scroll bar, so that it covers nothing.
         children(StackPanel::new().spacing(8.0).margin(Thickness::new(0.0, 0.0, 14.0, 0.0)), cards)
     }
@@ -3242,7 +3665,9 @@ impl Welcome {
     /// Keeps the choices, and that's that. What's new keeps only what it asked about. A Twatch TV with no channels has nothing to
     /// show, so that's where Settings opens next.
     fn finish(&mut self) {
-        let next = self.twatch && self.no_channels();
+        let asked = |stop: Stop| self.pages.contains(&stop);
+        let (tv, pimpbox, twatch) = (asked(Stop::Tv), asked(Stop::Pimpbox), asked(Stop::Twatch));
+        let next = twatch && self.twatch && self.no_channels();
         if !self.pages.contains(&Stop::News) {
             let toasts = self.m.config.toasts.get_or_insert_with(Toasts::default);
             toasts.style = self.style.clone();
@@ -3252,13 +3677,15 @@ impl Welcome {
                 self.m.set_autostart(self.startup);
             }
         }
-        self.m.config.console_autostart = self.autostart;
-        if self.twatch != self.m.twatch_on() {
+        if pimpbox {
+            self.m.pimpbox().autostart = self.autostart;
+        }
+        if twatch && self.twatch != self.m.twatch_on() {
             self.m.set_twatch_on(self.twatch);
         }
-        match (self.tv, self.m.tvs().is_empty()) {
-            (true, true) => self.m.add_tv(),
-            (false, false) => self.m.remove_tvs(),
+        match (tv, self.tv, self.m.tvs().is_empty()) {
+            (true, true, true) => self.m.add_tv(),
+            (true, false, false) => self.m.remove_tvs(),
             _ => {}
         }
         self.m.save_now();

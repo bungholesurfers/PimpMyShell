@@ -1,0 +1,244 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PimpMyShell <pimpmyshell@invalid>
+Date: Mon, 30 Nov 2026 02:00:00 -0800
+Subject: [PATCH 7/7] PIMPBOX: the console hears what a player does, for its
+ achievements
+
+For the PIMPBOX's achievements (pms-pimpbox/LINK.md, section 5a): what the first player, at the keys, does in a
+race of their own or the tournament's is said on stderr, as "pms-rock: event <what> [key=value ...]". Never the self-running
+demo, a computer's car, a race somebody's pressed a cheat's keys in (gPlayerInfo's cheated, as RaceTimes.c goes by), nor one
+with the physics tampered with.
+
+- Checkpoints.c: "event lap n=<laps> of=<laps in the race>", once for each lap the race has (driving back over the finish line
+  and over it again isn't another); "event finished place=<1..> of=<cars> track=<n> mode=practice|tournament
+  difficulty=simplistic|easy|medium|hard time=<s>" as the race is finished; "event wrongway track=<n>" the first time in a race
+  the car turns the wrong way.
+- Player_Weapons.c: "event weapon kind=bone|oil|nitro|bird|candle|rocket|torpedo|freeze|mine" for each one used up.
+- Main.c: "event age n=<0..2> difficulty=<...>" as an age of the tournament is conquered, and "event champion difficulty=<...>"
+  as the tournament is won, unless a race of it was cheated in.
+
+Which race it is (for once a race) is PimpBox_RaceNumber, the platform layer's.
+
+Only with PIMPBOX. This change, like the game, is under CC BY-NC-SA 4.0.
+---
+ Source/Player/Player_Weapons.c |  30 ++++++++++++++++++++++++++++++
+ Source/System/Main.c           |  24 ++++++++++++++++++++++++
+ Source/Terrain/Checkpoints.c   |  65 ++++++++++++++++++++++++++++++++++++++++++++++++++
+ 3 files changed, 119 insertions(+), 0 deletions(-)
+
+diff --git a/Source/Player/Player_Weapons.c b/Source/Player/Player_Weapons.c
+index 62db608..6e53d1f 100644
+--- a/Source/Player/Player_Weapons.c
++++ b/Source/Player/Player_Weapons.c
+@@ -10,6 +10,28 @@
+ /****************************/
+ 
+ #include "game.h"
++
++#if PIMPBOX
++#include "pimpbox.h"
++
++// PIMPBOX: whether what player p does counts for the console's achievements: a race somebody's playing, not the self-running
++// demo; the first player, at the keys; no cheat's keys pressed in it (as RaceTimes.c goes by), nor the physics tampered with.
++static Boolean PimpBox_Counts(short p)
++{
++	return !gIsSelfRunningDemo && p == 0 && !gPlayerInfo[p].isComputer && !gPlayerInfo[p].cheated && !gUserTamperedWithPhysics;
++}
++#endif
++
++#if PIMPBOX
++// PIMPBOX: a weapon used, by its kind ("pms-rock: event weapon kind=bone"), as POW_TYPE_ has them.
++static void PimpBox_Weapon(short p, short powType)
++{
++	static const char* kinds[] = { "bone", "oil", "nitro", "bird", "candle", "rocket", "torpedo", "freeze", "mine" };
++
++	if (PimpBox_Counts(p) && powType >= 0 && powType < (short) (sizeof(kinds) / sizeof(kinds[0])))
++		PimpBox_Say("event weapon kind=%s", kinds[powType]);
++}
++#endif
+ 
+ /****************************/
+ /*    PROTOTYPES            */
+@@ -126,6 +148,9 @@
+ 			/* PROCESS POWERUP TYPE */
+ 
+ 	powType = gPlayerInfo[playerNum].powType;			// get current weapon type
++#if PIMPBOX
++	short pimpBoxHad = gPlayerInfo[playerNum].powQuantity;	// PIMPBOX: one used is one fewer
++#endif
+ 
+ 	switch(powType)
+ 	{
+@@ -162,6 +187,11 @@
+ 		default:
+ 				DoFatalAlert("VehicleActivatePOW: unknown powType");
+ 	}
++
++#if PIMPBOX
++	if (gPlayerInfo[playerNum].powQuantity < pimpBoxHad)
++		PimpBox_Weapon(playerNum, powType);
++#endif
+ }
+ 
+ 
+diff --git a/Source/System/Main.c b/Source/System/Main.c
+index e1cbfd4..9fea9b4 100644
+--- a/Source/System/Main.c
++++ b/Source/System/Main.c
+@@ -374,10 +374,23 @@
+ // return true if user aborted before game started
+ //
+ 
++#if PIMPBOX
++// PIMPBOX: the difficulty, as the console's achievements say it.
++static const char* PimpBox_Difficulty(void)
++{
++	static const char* difficulties[] = { "simplistic", "easy", "medium", "hard" };
++
++	return gGamePrefs.difficulty < 4 ? difficulties[gGamePrefs.difficulty] : "other";
++}
++#endif
++
+ static Boolean PlayGame_Tournament(void)
+ {
+ Boolean	canAbort = true;									// player can abort only at beginning
+ short	placeToWin,startStage;
++#if PIMPBOX
++Boolean	pimpBoxCheated = false;								// PIMPBOX: a race of it was cheated in: it doesn't count
++#endif
+ 
+ 	if (gGamePrefs.difficulty <= DIFFICULTY_EASY)			// in easy mode, 3rd place will do
+ 		placeToWin = 2;
+@@ -441,6 +454,9 @@
+ 
+ 			InitArea();
+ 			PlayArea();
++#if PIMPBOX
++			pimpBoxCheated |= gPlayerInfo[0].cheated || gUserTamperedWithPhysics;
++#endif
+ 
+ 			// Added variables to keep track of separate objectives
+ 			bool hasGoodPosition = (gPlayerInfo[0].place <= placeToWin);
+@@ -498,6 +514,10 @@
+ 
+ 			/* NEXT AGE */
+ 
++#if PIMPBOX
++		if (!pimpBoxCheated)								// PIMPBOX: the console hears of it, for its achievements
++			PimpBox_Say("event age n=%d difficulty=%s", gTheAge, PimpBox_Difficulty());
++#endif
+ 		DoAgeConqueredScreen();
+ 
+ 
+@@ -507,6 +527,10 @@
+ 
+ 			/* WE WON!! */
+ 
++#if PIMPBOX
++	if (!pimpBoxCheated)									// PIMPBOX: the console hears of it, for its achievements
++		PimpBox_Say("event champion difficulty=%s", PimpBox_Difficulty());
++#endif
+ 	DoTournamentWinScreen();
+ 
+ 
+diff --git a/Source/Terrain/Checkpoints.c b/Source/Terrain/Checkpoints.c
+index 108d30b..b9e37e3 100644
+--- a/Source/Terrain/Checkpoints.c
++++ b/Source/Terrain/Checkpoints.c
+@@ -9,6 +9,50 @@
+ 
+ #include "game.h"
+ 
++#if PIMPBOX
++#include "pimpbox.h"
++
++// PIMPBOX: whether what player p does counts for the console's achievements: a race somebody's playing, not the self-running
++// demo; the first player, at the keys; no cheat's keys pressed in it (as RaceTimes.c goes by), nor the physics tampered with.
++static Boolean PimpBox_Counts(short p)
++{
++	return !gIsSelfRunningDemo && p == 0 && !gPlayerInfo[p].isComputer && !gPlayerInfo[p].cheated && !gUserTamperedWithPhysics;
++}
++#endif
++
++#if PIMPBOX
++// PIMPBOX: a lap, said once for each the race has (one driven back over the finish line and over it again isn't another); and
++// a race finished, in a race of the player's own or the tournament's. "pms-rock: event lap ..." and "... finished ...".
++static void PimpBox_Lap(short p)
++{
++	static int race = -1, said = 0;
++
++	if (!PimpBox_Counts(p))
++		return;
++	if (race != PimpBox_RaceNumber())
++	{
++		race = PimpBox_RaceNumber();
++		said = 0;
++	}
++	if (gPlayerInfo[p].lapNum > said)
++	{
++		said = gPlayerInfo[p].lapNum;
++		PimpBox_Say("event lap n=%d of=%d", said, gNumLapsThisRace);
++	}
++}
++
++static void PimpBox_Finished(short p)
++{
++	static const char* difficulties[] = { "simplistic", "easy", "medium", "hard" };
++
++	if (!PimpBox_Counts(p) || (gGameMode != GAME_MODE_PRACTICE && gGameMode != GAME_MODE_TOURNAMENT))
++		return;
++	PimpBox_Say("event finished place=%d of=%d track=%d mode=%s difficulty=%s time=%d",
++		gPlayerInfo[p].place + 1, gNumTotalPlayers, gTrackNum, gGameMode == GAME_MODE_TOURNAMENT ? "tournament" : "practice",
++		gGamePrefs.difficulty < 4 ? difficulties[gGamePrefs.difficulty] : "other", (int) GetRaceTime(p));
++}
++#endif
++
+ 
+ /****************************/
+ /*    PROTOTYPES            */
+@@ -38,6 +82,9 @@
+ void NextLap(short p)
+ {
+ 	gPlayerInfo[p].lapNum++;
++#if PIMPBOX
++	PimpBox_Lap(p);													// PIMPBOX: the console hears of it, for its achievements
++#endif
+ 
+ 	if (gPlayerInfo[p].lapNum >= gNumLapsThisRace)					// see if completed race
+ 		PlayerCompletedRace(p);
+@@ -257,10 +304,25 @@
+ 	aim.x = -sin(rot);
+ 	aim.y = -cos(rot);
+ 
++#if PIMPBOX
++	Boolean wasWrongWay = gPlayerInfo[p].wrongWay;
++#endif
+ 	if ((OGLVector2D_Dot(&aim, &checkToCheck) > .6f) && (OGLVector2D_Dot(&deltaVec, &checkToCheck) > .6f))
+ 		gPlayerInfo[p].wrongWay = true;
+ 	else
+ 		gPlayerInfo[p].wrongWay = false;
++
++#if PIMPBOX
++	{
++		static int saidInRace = -1;										// PIMPBOX: going the wrong way, said once a race
++
++		if (!wasWrongWay && gPlayerInfo[p].wrongWay && PimpBox_Counts(p) && saidInRace != PimpBox_RaceNumber())
++		{
++			saidInRace = PimpBox_RaceNumber();
++			PimpBox_Say("event wrongway track=%d", gTrackNum);
++		}
++	}
++#endif
+ 
+ }
+ 
+@@ -357,6 +419,9 @@
+ void PlayerCompletedRace(short playerNum)
+ {
+ 	gPlayerInfo[playerNum].raceComplete = true;
++#if PIMPBOX
++	PimpBox_Finished(playerNum);									// PIMPBOX: the console hears of it, for its achievements
++#endif
+ 
+ 
+ 	int rankInScoreboard = SaveRaceTime(playerNum);

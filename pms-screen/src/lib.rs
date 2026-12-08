@@ -14,7 +14,7 @@ mod logo;
 
 pub use logo::{LOGO_BLUE, LOGO_NAME, logo};
 
-use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU8, AtomicU32, AtomicU64, Ordering};
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
 use windows::Win32::System::Memory::{CreateFileMappingW, FILE_MAP_ALL_ACCESS, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile, OpenFileMappingW, PAGE_READWRITE, UnmapViewOfFile};
@@ -25,13 +25,13 @@ use windows_core::{HSTRING, PCWSTR};
 pub const MAX_SIDE: u32 = 256;
 /// What the Twatch TV player (pms-twatch) says it is to the servers it fetches playlists and video from, its User-Agent: here,
 /// where both it and the settings' Network page, which says so, can read it. It's what the library it fetches with said by
-/// itself when the page first said so (ureq's name and version), kept as it was: what it should say is the owner's to decide.
+/// itself when the page first said so (ureq's name and version), kept as it was.
 pub const PLAYER_AGENT: &str = "ureq/3.5.2";
 const SLOTS: usize = 3;
 const SLOT_BYTES: usize = (MAX_SIDE * MAX_SIDE * 4) as usize;
 const PIXELS_AT: usize = 4096;
 const BYTES: usize = PIXELS_AT + SLOTS * SLOT_BYTES;
-const MAGIC: u32 = u32::from_le_bytes(*b"PMS8");
+const MAGIC: u32 = u32::from_le_bytes(*b"PMS9");
 /// As much as a screen can say about itself, in the room before the pixels.
 const INFO_BYTES: usize = 3072;
 
@@ -77,10 +77,28 @@ struct Header {
     /// How long `info` is, and what the writer has to say, for whatever shows the buttons.
     info_len: AtomicU32,
     info: [AtomicU8; INFO_BYTES],
+    /// The writer's own picture, at its own size, as a capture of what it puts out would have it (`publish_own`): only on a
+    /// screen made with room for it (`create_with_own`), which says how much (bytes a slot, 0 none). When a reader last asked
+    /// for it (ms since 1970); whether the writer's putting out anything at all; how many it's put up; and each slot's width,
+    /// height and shape (how many times as wide as it's tall it's to be seen, an f32's bits).
+    own_room: AtomicU32,
+    own_on: AtomicU32,
+    own_wanted: AtomicU64,
+    own_seq: AtomicU64,
+    own_sizes: [[AtomicU32; 3]; SLOTS],
+    /// A signal picked from the Media Pimper card's View menu (`ask_signal`), plus one, until the feed's taken it: nought, none.
+    signal_asked: AtomicU32,
+    /// How far the Media Pimper card's picture has been dragged across and down, in pixels, and its wheel turned, since the writer
+    /// last took them (`look`).
+    look: [AtomicI32; 3],
 }
 
 // The header has to fit in the room before the pixels.
 const _: () = assert!(size_of::<Header>() <= PIXELS_AT);
+
+/// The biggest of a writer's own pictures (`publish_own`), in pixels: a console's game's, or a capture of its 480 lines.
+pub const OWN_MOST: (usize, usize) = (640, 480);
+const OWN_SLOT_BYTES: usize = OWN_MOST.0 * OWN_MOST.1 * 4;
 
 /// A screen's part of a surface that several screens' video is on (`offer_surface_part`), in the surface's pixels: where it
 /// is, how big, and how big the whole surface is.
@@ -148,10 +166,14 @@ pub enum Button {
     /// those on and off.
     MoreSets,
     FewerSets,
+    /// ATTRACT, on or off: the console going round its games by itself while nobody plays (the PIMPBOX card's key).
+    Attract,
+    /// THC's box crashes now, if it's up: the crash key on THC's card beside the remote (FLIP BITS IN ...).
+    Crash,
 }
 
 /// The channels there are, and what a remote calls them.
-pub const CHANNELS: [(u32, &str); 7] = [(2, "TEST CARD"), (3, "CRAB"), (4, "STATIC"), (5, "THC"), (ISS_CHANNEL, "NUMBER ONE"), (GAME_CHANNEL, "PIMPBOX"), (1295, "MIDNIGHT")];
+pub const CHANNELS: [(u32, &str); 8] = [(2, "TEST CARD"), (3, "CRAB"), (4, "STATIC"), (5, "THC"), (ISS_CHANNEL, "NUMBER ONE"), (GAME_CHANNEL, "PIMPBOX"), (401, "P&D"), (1295, "MIDNIGHT")];
 /// The console's channel. It was 6, until Number One came.
 pub const GAME_CHANNEL: u32 = 304;
 /// Number One: the ISS's urine tank.
@@ -160,10 +182,135 @@ pub const ISS_CHANNEL: u32 = 37;
 /// `iss::bumps::Kind::ALL` has them); or `BUMP_ANY`, the next of all of them.
 pub const BUMP: u32 = 0x4000_0000;
 pub const BUMP_ANY: u32 = BUMP + 0xFFFF;
+/// Asked for as a channel (`tune`), a pick from the PIMPBOX card's drop-downs (`Pick`): from `PICK_PROGRAM` up, its PROGRAM
+/// list's; from `PICK_GAME` up, its GAME list's. Below `BUMP`, and far above any channel.
+pub const PICK_PROGRAM: u32 = 0x2000_0000;
+pub const PICK_GAME: u32 = 0x2100_0000;
+const PICK_END: u32 = 0x2200_0000;
+/// Asked for as a channel (`tune`), one of Number One's card's keys for the skate park and how it's seen (`Control`): this, plus
+/// which. Above the picks, below `BUMP`.
+pub const SKATE: u32 = PICK_END;
+const SKATE_END: u32 = 0x2300_0000;
+/// Asked for as a channel (`tune`), the tank doing something as if the station had (`Pretend`): this, plus which. Above the
+/// skate park's keys, below `BUMP`.
+pub const PRETEND: u32 = SKATE_END;
+const PRETEND_END: u32 = PRETEND + 0x100;
+/// Asked for as a channel (`tune`), one of Number One's card's keys for its sky and its light (`SkyKey`): this, plus which. Above
+/// the pretending, below `BUMP`.
+pub const SKY: u32 = PRETEND_END;
+const SKY_END: u32 = SKY + 0x100;
+
+/// Number One's card's keys for the skate park's sky and light: global illumination on or off (a setting); and, behind DEBOOG, a
+/// fake Sun of its own clock rather than the real one, that clock a lunar hour back or on (15 degrees of the Sun's way), slower
+/// or faster, or stopped.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SkyKey {
+    Gi,
+    FakeSun,
+    Earlier,
+    Later,
+    Slower,
+    Faster,
+    Freeze,
+}
+
+impl SkyKey {
+    pub const ALL: [SkyKey; 7] = [SkyKey::Gi, SkyKey::FakeSun, SkyKey::Earlier, SkyKey::Later, SkyKey::Slower, SkyKey::Faster, SkyKey::Freeze];
+
+    /// As it's asked for, as a channel.
+    pub fn tune(self) -> u32 {
+        SKY + self as u32
+    }
+
+    /// The key a channel asked for is, if it's one.
+    pub fn from_tune(channel: u32) -> Option<SkyKey> {
+        (SKY..SKY_END).contains(&channel).then(|| SkyKey::ALL.get((channel - SKY) as usize).copied()).flatten()
+    }
+}
+
+/// What Number One's card's DEBOOG keys make the tank do, as if the station had, for trying what each shows: somebody going (a
+/// pee), and the tank emptied (a flush).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Pretend {
+    Pee,
+    Flush,
+}
+
+impl Pretend {
+    pub const ALL: [Pretend; 2] = [Pretend::Pee, Pretend::Flush];
+
+    /// As it's asked for, as a channel.
+    pub fn tune(self) -> u32 {
+        PRETEND + self as u32
+    }
+
+    /// What a channel asked for makes it pretend, if it's one.
+    pub fn from_tune(channel: u32) -> Option<Pretend> {
+        (PRETEND..PRETEND_END).contains(&channel).then(|| Pretend::ALL.get((channel - PRETEND) as usize).copied()).flatten()
+    }
+}
+
+/// Number One's card's keys for the skate park: the camera it's seen by (round the park's own choice, each of its cameras held, a
+/// free one of the watcher's); a free camera, or the park's choice again; its lens in and out, and a fisheye on it; the park
+/// stopped or going again; him off on a line now, or a trick; all of it back as it was.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Control {
+    Camera,
+    Free,
+    FovIn,
+    FovOut,
+    Fish,
+    Pause,
+    Line,
+    Trick,
+    Reset,
+}
+
+impl Control {
+    pub const ALL: [Control; 9] = [Control::Camera, Control::Free, Control::FovIn, Control::FovOut, Control::Fish, Control::Pause, Control::Line, Control::Trick, Control::Reset];
+
+    /// As it's asked for, as a channel.
+    pub fn tune(self) -> u32 {
+        SKATE + self as u32
+    }
+
+    /// The key a channel asked for is, if it's one.
+    pub fn from_tune(channel: u32) -> Option<Control> {
+        (SKATE..SKATE_END).contains(&channel).then(|| Control::ALL.get((channel - SKATE) as usize).copied()).flatten()
+    }
+}
+
+/// A pick from the PIMPBOX card's drop-downs, by where it is in the lists the set's `info` gave the card (the daemon's
+/// `cartridges::lists`): the program that's so far down the PROGRAM list; or the game that's so far down the GAME list of the
+/// program that's so far down that, so that a game's never taken for another program's. It goes as a channel asked for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Pick {
+    Program(u32),
+    Game { program: u32, game: u32 },
+}
+
+impl Pick {
+    /// As it's asked for, as a channel.
+    pub fn tune(self) -> u32 {
+        match self {
+            Pick::Program(at) => PICK_PROGRAM + at.min(PICK_GAME - PICK_PROGRAM - 1),
+            Pick::Game { program, game } => PICK_GAME + (program.min(0xFF) << 16) + game.min(0xFFFF),
+        }
+    }
+
+    /// The pick a channel asked for is, if it's one.
+    pub fn from_tune(channel: u32) -> Option<Pick> {
+        match channel {
+            PICK_PROGRAM..PICK_GAME => Some(Pick::Program(channel - PICK_PROGRAM)),
+            PICK_GAME..PICK_END => Some(Pick::Game { program: (channel - PICK_GAME) >> 16, game: (channel - PICK_GAME) & 0xFFFF }),
+            _ => None,
+        }
+    }
+}
 /// The channels whose picture a click pops out into a window of its own, on the desktop.
 pub const POPS_OUT: [u32; 1] = [GAME_CHANNEL];
 
-pub const BUTTONS: [Button; 27] = [
+pub const BUTTONS: [Button; 29] = [
     Button::ChannelUp,
     Button::ChannelDown,
     Button::Shuffle,
@@ -191,6 +338,8 @@ pub const BUTTONS: [Button; 27] = [
     Button::ConsoleGame,
     Button::MoreSets,
     Button::FewerSets,
+    Button::Attract,
+    Button::Crash,
 ];
 
 /// For what draws a screen, first thing: Windows keeps the pointer busy for seconds after a program starts, until it asks for its
@@ -263,6 +412,9 @@ pub fn tick(now: u64, fps: u32, wait: u64) -> u64 {
 pub struct Screen {
     mapping: HANDLE,
     view: *mut u8,
+    /// How much of the memory is mapped: all there is, which is more than the frames' on a screen made with room for its writer's
+    /// own pictures.
+    len: usize,
     event: HANDLE,
     /// The other way: the reader's said something the writer should hear now (`poke`), a click, a press, a channel asked for or a
     /// new size, so that a writer with nothing to draw can rest until then (`rest`). Only a screen with a name has one.
@@ -298,8 +450,22 @@ thread_local! {
 impl Screen {
     /// The screen called `name`, for drawing on: made if it isn't there yet.
     pub fn create(name: &str) -> Result<Screen, String> {
+        Screen::create_sized(name, BYTES)
+    }
+
+    /// The same, with room besides for its writer's own pictures at their own size (`publish_own`): a console's, for a capture
+    /// of what it puts out. A screen of that name that's there already, made without it, has none.
+    pub fn create_with_own(name: &str) -> Result<Screen, String> {
+        let screen = Screen::create_sized(name, BYTES + SLOTS * OWN_SLOT_BYTES)?;
+        if screen.len >= BYTES + SLOTS * OWN_SLOT_BYTES {
+            screen.header().own_room.store(OWN_SLOT_BYTES as u32, Ordering::Release);
+        }
+        Ok(screen)
+    }
+
+    fn create_sized(name: &str, bytes: usize) -> Result<Screen, String> {
         let (mapping, _) = names(name);
-        let handle = unsafe { CreateFileMappingW(INVALID_HANDLE_VALUE, None, PAGE_READWRITE, 0, BYTES as u32, &mapping) }.map_err(|e| format!("{name}: {e}"))?;
+        let handle = unsafe { CreateFileMappingW(INVALID_HANDLE_VALUE, None, PAGE_READWRITE, 0, bytes as u32, &mapping) }.map_err(|e| format!("{name}: {e}"))?;
         let screen = Screen::mapped(name, handle)?;
         screen.header().writer.store(std::process::id(), Ordering::Relaxed);
         screen.header().magic.store(MAGIC, Ordering::Release);
@@ -334,7 +500,7 @@ impl Screen {
                 return Err(format!("a screen: {e}"));
             }
         };
-        let screen = Screen { mapping, view: view.Value as *mut u8, event, poke: HANDLE::default() };
+        let screen = Screen { mapping, view: view.Value as *mut u8, len: BYTES, event, poke: HANDLE::default() };
         screen.header().magic.store(MAGIC, Ordering::Release);
         Ok(screen)
     }
@@ -347,11 +513,17 @@ impl Screen {
     /// The screen whose handles were handed to this process: for drawing on.
     pub fn from_handles(mapping: usize, event: usize) -> Result<Screen, String> {
         let mapping = HANDLE(mapping as *mut _);
-        let view = unsafe { MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, BYTES) };
+        // All of it: a screen made with room for the writer's own pictures has more than the frames'.
+        let view = unsafe { MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, 0) };
         if view.Value.is_null() {
             return Err("the screen it was handed: couldn't map it".into());
         }
-        let screen = Screen { mapping, view: view.Value as *mut u8, event: HANDLE(event as *mut _), poke: HANDLE::default() };
+        let len = mapped_len(view.Value);
+        if len < BYTES {
+            let _ = unsafe { UnmapViewOfFile(view) };
+            return Err("what it was handed is too small for a screen".into());
+        }
+        let screen = Screen { mapping, view: view.Value as *mut u8, len, event: HANDLE(event as *mut _), poke: HANDLE::default() };
         if screen.header().magic.load(Ordering::Acquire) != MAGIC {
             return Err("what it was handed isn't a screen".into());
         }
@@ -360,10 +532,16 @@ impl Screen {
     }
 
     fn mapped(name: &str, mapping: HANDLE) -> Result<Screen, String> {
-        let view = unsafe { MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, BYTES) };
+        let view = unsafe { MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, 0) };
         if view.Value.is_null() {
             let _ = unsafe { CloseHandle(mapping) };
             return Err(format!("{name}: couldn't map it"));
+        }
+        let len = mapped_len(view.Value);
+        if len < BYTES {
+            let _ = unsafe { UnmapViewOfFile(view) };
+            let _ = unsafe { CloseHandle(mapping) };
+            return Err(format!("{name}: too small for a screen"));
         }
         let (_, event) = names(name);
         let event = match unsafe { CreateEventW(None, false, false, &event) } {
@@ -376,7 +554,7 @@ impl Screen {
         };
         // Without it the writer only hears of a press when it next looks, which it does every quarter of a second anyway.
         let poke = unsafe { CreateEventW(None, false, false, &poke_name(name)) }.unwrap_or_default();
-        Ok(Screen { mapping, view: view.Value as *mut u8, event, poke })
+        Ok(Screen { mapping, view: view.Value as *mut u8, len, event, poke })
     }
 
     fn header(&self) -> &Header {
@@ -574,6 +752,32 @@ impl Screen {
         Some(self.header().wanted_channel.swap(0, Ordering::Relaxed)).filter(|c| *c != 0)
     }
 
+    /// Asks for the signal `which` for the screen's feed, from the Media Pimper card's View menu (by its place in the daemon's
+    /// `config::PIMPER_SIGNALS`).
+    pub fn ask_signal(&self, which: u32) {
+        self.header().signal_asked.store(which.saturating_add(1), Ordering::Relaxed);
+        self.poke();
+    }
+
+    /// The signal asked for, if one has been since the last time this was called.
+    pub fn take_signal(&self) -> Option<u32> {
+        self.header().signal_asked.swap(0, Ordering::Relaxed).checked_sub(1)
+    }
+
+    /// Says the Media Pimper card's picture was dragged `dx` across and `dy` down (in its pixels), or its wheel turned by `wheel`
+    /// (120 a notch, away from the watcher more than nothing): what Number One's free camera looks round by.
+    pub fn look(&self, dx: i32, dy: i32, wheel: i32) {
+        for (at, by) in self.header().look.iter().zip([dx, dy, wheel]) {
+            at.fetch_add(by, Ordering::Relaxed);
+        }
+        self.poke();
+    }
+
+    /// How far the picture's been dragged, and its wheel turned, since the last time this was called.
+    pub fn take_look(&self) -> [i32; 3] {
+        std::array::from_fn(|k| self.header().look[k].swap(0, Ordering::Relaxed))
+    }
+
     /// Says `button` was pressed.
     pub fn press(&self, button: Button) {
         self.header().presses[button as usize].fetch_add(1, Ordering::Relaxed);
@@ -669,6 +873,100 @@ fn overtaken(n: u64, now: u64, slots: u64) -> bool {
     now + 1 >= n + slots
 }
 
+/// How much is mapped at `view`: the whole of the region the mapping made, which is the section's size, rounded up to a page.
+fn mapped_len(view: *mut std::ffi::c_void) -> usize {
+    use windows::Win32::System::Memory::{MEMORY_BASIC_INFORMATION, VirtualQuery};
+    let mut info = MEMORY_BASIC_INFORMATION::default();
+    let got = unsafe { VirtualQuery(Some(view), &mut info, size_of::<MEMORY_BASIC_INFORMATION>()) };
+    if got == 0 { 0 } else { info.RegionSize }
+}
+
+/// A writer's own pictures (`publish_own`): a console's, as it puts them out, at their own size, for a capture of it. Only a screen
+/// made with room for them has any (`create_with_own`); a reader asks for them (`want_own`) for as long as it wants them, and the
+/// writer puts them up only then.
+impl Screen {
+    /// Whether there's room for the writer's own pictures.
+    pub fn has_own(&self) -> bool {
+        self.own_room() > 0
+    }
+
+    fn own_room(&self) -> usize {
+        let room = self.header().own_room.load(Ordering::Acquire) as usize;
+        if room >= OWN_SLOT_BYTES && self.len >= BYTES + SLOTS * room { room } else { 0 }
+    }
+
+    fn own_slot(&self, n: u64) -> *mut u8 {
+        unsafe { self.view.add(BYTES + (n % SLOTS as u64) as usize * self.own_room()) }
+    }
+
+    /// For the reader: it wants the writer's own pictures, for the next while (ask again within it).
+    pub fn want_own(&self) {
+        self.header().own_wanted.store(now_ms(), Ordering::Relaxed);
+    }
+
+    /// For the writer: whether there's room for its own pictures and a reader's wanted them in the last `ms`.
+    pub fn own_wanted_within(&self, ms: u64) -> bool {
+        self.has_own() && now_ms().saturating_sub(self.header().own_wanted.load(Ordering::Relaxed)) < ms
+    }
+
+    /// For the writer: whether it's putting out anything at all. Switched off, it isn't: a capture of it has no signal.
+    pub fn set_own_on(&self, on: bool) {
+        self.header().own_on.store(u32::from(on), Ordering::Relaxed);
+    }
+
+    pub fn own_on(&self) -> bool {
+        self.header().own_on.load(Ordering::Relaxed) != 0
+    }
+
+    /// For the writer: puts up its own picture, `across` by `down` pixels (each `0x00RRGGBB`, the top row first), to be seen
+    /// `shape` times as wide as it's tall. False if there's no room for it, or for one that big (`OWN_MOST`), or `pixels` is the
+    /// wrong length.
+    pub fn publish_own(&self, (across, down): (usize, usize), shape: f32, pixels: &[u32]) -> bool {
+        if !self.has_own() || across == 0 || down == 0 || across * down * 4 > self.own_room() || pixels.len() != across * down {
+            return false;
+        }
+        let h = self.header();
+        let next = h.own_seq.load(Ordering::Relaxed) + 1;
+        unsafe { std::ptr::copy_nonoverlapping(pixels.as_ptr().cast::<u8>(), self.own_slot(next), pixels.len() * 4) };
+        let size = &h.own_sizes[(next % SLOTS as u64) as usize];
+        size[0].store(across as u32, Ordering::Relaxed);
+        size[1].store(down as u32, Ordering::Relaxed);
+        size[2].store(shape.to_bits(), Ordering::Relaxed);
+        h.own_seq.store(next, Ordering::Release);
+        true
+    }
+
+    /// How many of its own pictures the writer's put up.
+    pub fn own_frames(&self) -> u64 {
+        self.header().own_seq.load(Ordering::Acquire)
+    }
+
+    /// For the reader: the writer's newest own picture into `out`, if it's newer than `after`: its number, its size and its
+    /// shape. Read as `latest` reads a frame, looking again should the writer have got round to its slot meanwhile.
+    pub fn latest_own(&self, after: u64, out: &mut Vec<u32>) -> Option<(u64, (usize, usize), f32)> {
+        if !self.has_own() {
+            return None;
+        }
+        let h = self.header();
+        let mut taken = None;
+        for _ in 0..3 {
+            let n = h.own_seq.load(Ordering::Acquire);
+            let size = &h.own_sizes[(n % SLOTS as u64) as usize];
+            let (across, down, shape) = (size[0].load(Ordering::Relaxed) as usize, size[1].load(Ordering::Relaxed) as usize, f32::from_bits(size[2].load(Ordering::Relaxed)));
+            if n == after || n == 0 || across == 0 || down == 0 || across * down * 4 > self.own_room() {
+                break;
+            }
+            out.resize(across * down, 0);
+            unsafe { std::ptr::copy_nonoverlapping(self.own_slot(n), out.as_mut_ptr().cast::<u8>(), across * down * 4) };
+            taken = Some((n, (across, down), if shape.is_finite() && shape > 0.0 { shape } else { across as f32 / down as f32 }));
+            if !overtaken(n, h.own_seq.load(Ordering::Acquire), SLOTS as u64) {
+                break;
+            }
+        }
+        taken
+    }
+}
+
 impl Drop for Screen {
     fn drop(&mut self) {
         let _ = unsafe { UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS { Value: self.view as *mut _ }) };
@@ -756,6 +1054,62 @@ mod tests {
     }
 
     #[test]
+    fn a_writers_own_pictures_go_whole_only_where_theres_room_and_only_while_theyre_wanted() {
+        // A usual screen has no room for them.
+        let name = unique("own-none");
+        let plain = Screen::create(&name).unwrap();
+        assert!(!plain.has_own() && !plain.publish_own((2, 2), 1.0, &[0; 4]));
+        // One made for them: the reader asks, the writer (by its handles, as a console is given it) puts one up, and it comes over
+        // whole, its shape with it.
+        let name = unique("own");
+        let reader = Screen::create_with_own(&name).unwrap();
+        assert!(reader.has_own());
+        let (mapping, event) = reader.handles();
+        let copy = |h: usize| {
+            use windows::Win32::Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle};
+            use windows::Win32::System::Threading::GetCurrentProcess;
+            let mut out = HANDLE::default();
+            unsafe { DuplicateHandle(GetCurrentProcess(), HANDLE(h as *mut _), GetCurrentProcess(), &mut out, 0, false, DUPLICATE_SAME_ACCESS) }.unwrap();
+            out.0 as usize
+        };
+        let writer = Screen::from_handles(copy(mapping), copy(event)).unwrap();
+        assert!(writer.has_own() && !writer.own_wanted_within(1000), "not wanted yet");
+        reader.want_own();
+        assert!(writer.own_wanted_within(1000));
+        let picture: Vec<u32> = (0..640 * 400).map(|i| i as u32 & 0x00FF_FFFF).collect();
+        assert!(writer.publish_own((640, 400), 4.0 / 3.0, &picture));
+        writer.set_own_on(true);
+        let mut out = Vec::new();
+        let (n, size, shape) = reader.latest_own(0, &mut out).unwrap();
+        assert_eq!((n, size, shape), (1, (640, 400), 4.0 / 3.0));
+        assert!(out == picture && reader.own_on());
+        assert!(reader.latest_own(n, &mut out).is_none(), "nothing newer");
+        // The biggest there's room for, and no bigger.
+        assert!(writer.publish_own(OWN_MOST, 1.0, &vec![7; OWN_MOST.0 * OWN_MOST.1]));
+        assert!(!writer.publish_own((OWN_MOST.0 + 1, OWN_MOST.1), 1.0, &vec![7; (OWN_MOST.0 + 1) * OWN_MOST.1]));
+        // Opened by name, it has them too.
+        assert!(Screen::open(&name).unwrap().has_own());
+    }
+
+    #[test]
+    fn a_pick_from_the_pimpbox_card_goes_as_a_channel_and_comes_back() {
+        for pick in [Pick::Program(0), Pick::Program(3), Pick::Game { program: 0, game: 0 }, Pick::Game { program: 1, game: 0 }, Pick::Game { program: 2, game: 41 }] {
+            let channel = pick.tune();
+            assert_eq!(Pick::from_tune(channel), Some(pick), "{pick:?}");
+            assert!(channel < BUMP && !CHANNELS.iter().any(|(c, _)| *c == channel), "{pick:?} is no channel, and no bump");
+        }
+        // Channels, and bumps, are no pick.
+        for channel in [0, 2, GAME_CHANNEL, 1295, BUMP, BUMP_ANY, PICK_PROGRAM - 1, PICK_END] {
+            assert_eq!(Pick::from_tune(channel), None, "{channel:#x}");
+        }
+        let name = unique("pick");
+        let writer = Screen::create(&name).unwrap();
+        let reader = Screen::open(&name).unwrap();
+        reader.tune(Pick::Game { program: 1, game: 2 }.tune());
+        assert_eq!(writer.take_tune().and_then(Pick::from_tune), Some(Pick::Game { program: 1, game: 2 }));
+    }
+
+    #[test]
     fn a_surface_is_offered_answered_and_withdrawn_and_its_frames_counted() {
         let name = unique("surface");
         let writer = Screen::create(&name).unwrap();
@@ -828,6 +1182,19 @@ mod tests {
         assert!(!writer.rest(1));
         // A screen with no name has nobody to poke it: it only rests.
         assert!(!Screen::unnamed().unwrap().rest(1));
+    }
+
+    #[test]
+    fn every_button_is_listed_once_in_its_place_and_has_a_count_of_its_own() {
+        let header = Screen::create(&unique("buttons")).unwrap();
+        for (i, button) in BUTTONS.iter().enumerate() {
+            assert_eq!(*button as usize, i, "{button:?}");
+            assert!(i < header.header().presses.len(), "{button:?} has no count");
+        }
+        // The newest, THC's crash key, goes across like any other.
+        let reader = Screen::open(&unique("buttons")).unwrap();
+        reader.press(Button::Crash);
+        assert_eq!((header.presses(Button::Crash), header.presses(Button::Attract)), (1, 0));
     }
 
     #[test]

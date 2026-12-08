@@ -78,6 +78,11 @@ fn raw_strlen(buf: &[c_char]) -> usize {
     buf.iter().position(|&c| c == 0).unwrap_or(buf.len())
 }
 
+/// PimpMyShell: how many cheats have been entered whole since the program started, and the last of them, for POOM to say
+/// (pms-poom's events.rs, for the PIMPBOX's achievements: a game somebody's cheated in doesn't count).
+pub static mut PMS_CHEATS: u32 = 0;
+pub static mut PMS_LAST_CHEAT: *const cheatseq_t = std::ptr::null();
+
 /// `int cht_CheckCheat(cheatseq_t *cht, char key)`
 ///
 /// Returns 1 (true) if the cheat was successfully entered, 0 otherwise.
@@ -112,6 +117,10 @@ pub extern "C" fn cht_CheckCheat(cht: *mut cheatseq_t, key: c_char) -> c_int {
     if cht.chars_read >= seq_len && cht.param_chars_read >= cht.parameter_chars {
         cht.chars_read = 0;
         cht.param_chars_read = 0;
+        unsafe {
+            PMS_CHEATS = PMS_CHEATS.wrapping_add(1);
+            PMS_LAST_CHEAT = cht;
+        }
         return 1; // true
     }
 

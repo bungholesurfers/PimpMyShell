@@ -1,0 +1,14 @@
+PTV's stars over the Moon (pms/src/iss/moon.rs draws them): every star of the Yale Bright Star Catalogue no fainter than
+magnitude 5.5, 2,887 of them.
+
+bright.bin - the stars, brightest first, six bytes each, little-endian:
+  right ascension (u16, a turn in 65,536), declination (i16, a quarter turn in 32,767), both for the equinox of 2000;
+  magnitude, V (i8, in twentieths); color (u8, 0 to 4, from B-V: under 0, under 0.30, under 0.90, under 1.60, and redder;
+  0.6 where the catalogue has none).
+
+  From: The Bright Star Catalogue, 5th Revised Ed. (Hoffleit and Warren, 1991), bsc5.dat.gz as the Harvard-Smithsonian
+  Center for Astrophysics has it at http://tdc-www.harvard.edu/catalogs/bsc5.html (590,228 bytes, SHA-256
+  0471ced07fc241e625613baa689b2fa5f4b59fd733f731003e57d2d436036cdb). Entries with no position (novae, clusters the catalogue
+  once listed) are left out. The catalogue is public data, free to use.
+
+Made 2026-12-04. bright.bin's SHA-256: 16e7fe94289faf75de231b19b11df4406689024ae857213c5b3e10651773c8a3.

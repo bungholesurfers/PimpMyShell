@@ -7,15 +7,18 @@
 //!   3      the crab bouncing around, changing color, as a DVD player's logo does when left alone
 //!   4      static
 //!   5      THC, The Hustle Channel, on its PimpCast box (pimpcast.rs): IT GON RAIN!
-//!   37     Number One (iss/): the International Space Station's urine tank, from NASA's telemetry, the flag an astronaut's
-//!          planted on the moon filled to its level. It goes online for it only once the settings say so, and only while it's
+//!   37     Number One (iss/): the International Space Station's urine tank, from NASA's telemetry, its level on the HUD of an
+//!          astronaut skating in a park on the moon. It goes online for it only once the settings say so, and only while it's
 //!          watched; until then it says it's off, and Smart-o-Matic passes it by. A click goes round the station's other water.
 //!          Now and then PTV, the channel, plays a bump: a few seconds of 3D (iss/bumps.rs).
-//!   304    the console: the PIMPBOX (pms-pimpbox), which plays Doom's games with POOM, plugged in like a console of the day. It's a process
+//!   304    the console: the PIMPBOX (pms-pimpbox), which plays Doom's games with POOM, and ROCK (cartridges.rs), plugged in like a
+//!          console of the day. It's a process
 //!          of its own with a screen of its own, and any number of TVs can tune in. Changing the channel doesn't touch it: it
 //!          has a power button of its own. With nobody watching it rests, and carries on when someone tunes back in. The channel
 //!          is always there: asked for with no game to play, it opens the settings' TV page, where the games are. With a game and
-//!          the console switched off it shows no signal, unless `console_autostart` says to switch the console on.
+//!          the console switched off it shows no signal, unless `[pimpbox] autostart` says to switch the console on.
+//!   401    P&D, Pump & Dump (money/): business news of the 2000s, crazier, and its show BAD MONEY, whose host MAX BULLION is wrong
+//!          on purpose, on a made-up exchange. Offline: nothing's fetched. Its ticker scrolls stupidly fast, every frame.
 //!   1295   Captain Midnight: the message John MacDougall put over HBO's satellite feed in April 1986, from his teleport's
 //!          uplink, about the price of scrambled TV. On the same bars, as it went out, tracking errors and all.
 //!
@@ -24,10 +27,11 @@
 //! One's channel, it tours the station's water instead).
 //!
 //! Smart-o-Matic (`shuffle`, inside) is a set left to itself: it wanders from channel to channel, staying on each for as long as
-//! that channel's worth (`DWELL`), and a random while longer, up to half as long again, made up afresh each time it lands. How
-//! long is ours to say, here, and not the settings': there's nothing to tune, which is what it says on the box. When the space
-//! station's tank goes up, it cuts to Number One from wherever it is, for PTV's news flash, and carries on from there: each rise
-//! once, and no more than a flash every quarter of an hour among all the sets (iss::Flashes).
+//! that channel's worth (`DWELL`), and a random while longer, up to half as long again, made up afresh each time it lands. On the
+//! console's channel it then stays on until the race or demo on the screen is over (`Shows`), so that it never cuts away in the
+//! middle of one, and no more than `WAIT_AT_MOST` longer. All of that is what the settings' `[smart_o_matic]` says, when it says
+//! (`Smart`). When the space station's tank goes up, it cuts to Number One from wherever it is, for PTV's news flash, and carries
+//! on from there: each rise once, and no more than a flash every quarter of an hour among all the sets (iss::Flashes).
 //!
 //! On battery a TV is asleep, holding its last picture and sending nothing, until it's touched.
 //!
@@ -36,12 +40,15 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use pms_screen::{BUTTONS, Button, Screen, Status};
+
+/// Every channel's feed, as the set's own channels draw theirs, for the Media Pimper's card (crate::feed).
+pub(crate) mod feed;
 
 /// Frames a second: on mains, on mains with the machine busy, and on battery while it's awake.
 pub(crate) const FPS: u32 = 60;
@@ -62,8 +69,10 @@ pub const GAME: u32 = pms_screen::GAME_CHANNEL;
 pub const CONSOLE: &str = "pimpbox";
 /// Number One's channel.
 pub const ISS: u32 = crate::iss::CHANNEL;
-/// Every channel, in the order up goes through them.
-pub const CHANNELS: [u32; 7] = [2, 3, 4, 5, ISS, GAME, MIDNIGHT_CHANNEL];
+/// P&D's.
+pub const MONEY: u32 = crate::money::CHANNEL;
+/// Every channel, in the order up goes through them. Captain Midnight stays last: Smart-o-Matic counts on it (`wander`).
+pub const CHANNELS: [u32; 8] = [2, 3, 4, 5, ISS, GAME, MONEY, MIDNIGHT_CHANNEL];
 
 /// A channel as it's called now: the console was on 6, before Number One came, on 37, and it went to 304.
 pub fn renumbered(channel: u32) -> u32 {
@@ -80,17 +89,58 @@ const INTRO_MS: i64 = 2000;
 const SNOW: i64 = 170;
 const NUMBER: i64 = 2500;
 const COLLAPSE: i64 = 350;
-/// Smart-o-Matic: how long a set left to itself stays on each channel before it's seen enough, in seconds. It stays a random
-/// while longer too, up to half as long again.
-const DWELL: [(u32, u64); 7] = [(2, 2), (3, 22), (4, 2), (5, 69), (ISS, 37), (GAME, 67), (MIDNIGHT_CHANNEL, 13)];
+/// Smart-o-Matic: how long a set left to itself stays on each channel before it's seen enough, in seconds, unless the settings say
+/// otherwise (`[smart_o_matic] seconds`). It stays a random while longer too, up to half as long again (`extra_percent`).
+pub const DWELL: [(u32, u32); 8] = [(2, 2), (3, 22), (4, 2), (5, 69), (ISS, 37), (GAME, 67), (MONEY, 41), (MIDNIGHT_CHANNEL, 13)];
+/// The longest Smart-o-Matic waits on the console's channel, past its time there, for the race or demo on the screen to end: a few
+/// times a race or a demo of the game's own, so that a game that's stuck, or one that never says, can't hold it for ever.
+const WAIT_AT_MOST: u64 = 5 * 60 * 1000;
 /// What a set says on its picture as Smart-o-Matic's switched on, and off: in the TV's own letters, so in capitals, and short
 /// enough for the smallest set.
 const SMART_ON: &str = "SMART-O-MATIC";
 const SMART_OFF: &str = "MANUAL";
 
-/// How long `channel` is worth, before the random while more, in milliseconds.
+/// How long `channel` is worth as usual, before the random while more, in milliseconds.
+#[cfg(test)]
 fn dwell(channel: u32) -> u64 {
-    DWELL.iter().find(|(c, _)| *c == channel).map_or(30, |(_, s)| *s) * 1000
+    Smart::default().stay(channel)
+}
+
+/// Smart-o-Matic as the settings have it (`[smart_o_matic]`): how long it stays on each channel, in milliseconds, in `CHANNELS`'
+/// order; how much longer at random, in percent of that; and whether it waits on the console's channel for the end of what's on.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Smart {
+    stays: [u64; CHANNELS.len()],
+    extra_percent: u32,
+    wait_for_the_end: bool,
+}
+
+impl Default for Smart {
+    fn default() -> Smart {
+        Smart::of(&crate::config::SmartOMatic::default())
+    }
+}
+
+impl Smart {
+    pub fn of(settings: &crate::config::SmartOMatic) -> Smart {
+        let (least, most) = crate::config::SMART_EXTRA_PERCENT;
+        let extra_percent = if (least..=most).contains(&settings.extra_percent) { settings.extra_percent } else { crate::config::SmartOMatic::default().extra_percent };
+        Smart { stays: CHANNELS.map(|c| u64::from(settings.seconds_on(c)) * 1000), extra_percent, wait_for_the_end: settings.wait_for_the_end }
+    }
+
+    /// How long `channel` is worth, before the random while more, in milliseconds.
+    fn stay(&self, channel: u32) -> u64 {
+        CHANNELS.iter().position(|c| *c == channel).map_or(30_000, |at| self.stays[at])
+    }
+}
+
+/// What the console's game is showing by itself, as it's said (`Word::Showing`, `Word::Shown`): whether a race or a demo is on the
+/// screen now, and how many have ended since PimpMyShell started. Smart-o-Matic waits on the console's channel for the one that's
+/// on to end.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub struct Shows {
+    pub on: bool,
+    pub ended: u32,
 }
 /// How long a set that's off stays full size before it's put away.
 pub(crate) const STAYS_OFF: i64 = 7000;
@@ -184,7 +234,8 @@ pub(crate) fn glyph(c: char) -> [u8; 5] {
         ':' => [0, 2, 0, 2, 0],
         '/' => [1, 1, 2, 4, 4],
         '?' => [6, 1, 2, 0, 2],
-        '%' => [4, 1, 2, 4, 1],
+        // Both rings at the corners: with only one dot each, at one dot a pixel "13%" read "13:".
+        '%' => [5, 1, 2, 4, 5],
         '!' => [2, 2, 2, 0, 2],
         ';' => [0, 2, 0, 2, 4],
         '(' => [1, 2, 2, 2, 1],
@@ -202,6 +253,10 @@ pub(crate) fn glyph(c: char) -> [u8; 5] {
         '&' => [2, 5, 2, 5, 3],
         '=' => [0, 7, 0, 7, 0],
         '*' => [0, 5, 2, 5, 0],
+        '@' => [2, 5, 7, 4, 3],
+        // The ticker's arrows, up and down.
+        '▲' => [0, 0, 2, 7, 0],
+        '▼' => [0, 7, 2, 0, 0],
         _ => [0; 5],
     }
 }
@@ -277,6 +332,17 @@ fn logo_shape(height: usize) -> Option<Shape> {
         }
     }
     Some(Shape { width, height, cover })
+}
+
+/// The next of a set's numbers, below `below`, from where they stand (`seed`, which goes on): what its static and its tapes'
+/// faults are made of, and Smart-o-Matic's wandering. The feed's static goes on from where the set's stood, the same way.
+fn next_number(seed: &mut u32, below: u32) -> u32 {
+    let mut x = *seed;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    *seed = x;
+    (x >> 8) % below.max(1)
 }
 
 /// A picture, BGRA, opaque.
@@ -368,6 +434,55 @@ fn button_covers(u: f32, v: f32, modern: bool) -> bool {
 /// Why the console has to go, given why it might: a game that's been played stays until it's restarted, as closing it could lose it.
 fn console_evicted(short: Option<&'static str>, running: bool, played: bool) -> Option<&'static str> {
     short.filter(|_| !(running && played))
+}
+
+/// Whether the console said one of its games (POOM, ROCK) `word`: `POOM started`, `ROCK played`.
+fn games_word(said: &str, word: &str) -> bool {
+    said.strip_suffix(word).and_then(|s| s.strip_suffix(' ')).is_some_and(|name| matches!(name, "POOM" | "ROCK"))
+}
+
+/// What the console says of its game that ATTRACT and Smart-o-Matic go by.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Word {
+    /// A race or a demo is on the screen: `ROCK shows a race`, `POOM shows <a speed demo's file>`, `POOM shows its own demo`.
+    Showing,
+    /// None is: `POOM shows nothing` (a page of its title loop, or somebody's playing).
+    Between,
+    /// One's over: `ROCK showed race 2`, `POOM showed demo 3`, and the console's own clock's, said of a game that's said nothing
+    /// for too long (`POOM showed demo 4 (it said nothing ...)`). ATTRACT's round is so many of these (`[pimpbox] attract_round`).
+    Shown,
+    /// It's down: it fell over and waits for the console's notice, or couldn't be started (`POOM is down: ...`). Not ROCK
+    /// falling over on the graphics card's OpenGL and starting again at once in software, which the console says only as a fall.
+    Fell,
+}
+
+/// Which of its games (POOM, ROCK) the console's said one of ATTRACT's or Smart-o-Matic's words of, and which.
+fn console_word(said: &str) -> Option<(&str, Word)> {
+    let (game, rest) = said.split_once(' ')?;
+    if !matches!(game, "POOM" | "ROCK") {
+        return None;
+    }
+    if rest.starts_with("showed ") {
+        Some((game, Word::Shown))
+    } else if rest == "shows nothing" {
+        Some((game, Word::Between))
+    } else if rest.starts_with("shows ") {
+        Some((game, Word::Showing))
+    } else if rest.starts_with("is down") {
+        Some((game, Word::Fell))
+    } else {
+        None
+    }
+}
+
+/// The PIMPBOX card's warning while ROCK draws in software because the graphics card's OpenGL fell over (rock::fallback), as a line
+/// of the TV's info (`rock_software\t<what it says>`), in the language PimpMyShell speaks: since when, and until the console starts
+/// again or until when. The card puts its own heading over it.
+fn rock_software_line(f: &crate::rock::Fallback) -> String {
+    let when = |at: std::time::SystemTime| crate::local_time(at.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()));
+    let (since, until) = (when(f.since), when(f.until));
+    let text = if f.once { crate::lang::pimpbox::ROCK_SOFTWARE_ONCE } else { crate::lang::pimpbox::ROCK_SOFTWARE_WEEK };
+    format!("rock_software\t{}\n", text.with(&[("since", &since), ("until", &until)]).replace(['\t', '\r', '\n'], " "))
 }
 
 /// The little set that's shown for one sent away, as dots, one row a string: very sad, unless it's a game it's made way for
@@ -480,6 +595,36 @@ pub fn console_running() -> bool {
     Screen::open(CONSOLE).is_ok()
 }
 
+/// For trying ATTRACT by hand (`pms attract [<TV>]`): its key pressed on a TV's remote, as the PIMPBOX card presses it (on `what`,
+/// or on every TV the settings have). Or, `pms attract key [<number>]`, a key at the console's game, as if it had been pressed at
+/// the console's window: by the game's number for it, Enter (13) unless it's said. Nothing's pressed on the desktop.
+pub fn attract_by_hand(what: Option<&str>, more: Option<&str>) -> Result<String, String> {
+    if what == Some("key") {
+        let key: u8 = more.map_or(Ok(13), |k| k.parse().map_err(|_| format!("{k}: a key is a number from 0 to 255, the game's for it")))?;
+        let console = Screen::open(CONSOLE).map_err(|_| "the console isn't running".to_string())?;
+        // What it's been told already stays: only the key's added.
+        let mut info: String = console.info().lines().filter(|l| !l.starts_with("key\t")).map(|l| format!("{l}\n")).collect();
+        info.push_str(&format!("key\t{key}\n"));
+        console.set_info(&info);
+        console.press(Button::ConsoleGame);
+        return Ok(format!("key {key} pressed at the console's game"));
+    }
+    let sets: Vec<String> = match what {
+        Some(tv) => vec![tv.to_string()],
+        None => crate::config::load(&crate::config::default_path())
+            .map(|c| c.meters.into_iter().filter(|m| m.style == crate::config::Style::Screen && m.set.as_deref() != Some("twatch")).map(|m| m.label).collect())
+            .unwrap_or_else(|_| vec!["TV".to_string()]),
+    };
+    // On one: each set would switch it again.
+    match sets.iter().find_map(|set| Screen::open(set).ok().map(|s| (set, s))) {
+        Some((set, screen)) => {
+            screen.press(Button::Attract);
+            Ok(format!("ATTRACT's key pressed on {set}"))
+        }
+        None => Err(format!("no TV to press it on (looked for {}): is the daemon running?", sets.join(", "))),
+    }
+}
+
 /// Takes the TV called `name` off the taskbar.
 pub fn nuke_tv(config: &mut crate::config::Config, name: &str) {
     config.meters.retain(|m| !(m.style == crate::config::Style::Screen && m.set.as_deref() != Some("twatch") && m.label == name));
@@ -537,7 +682,6 @@ pub struct Tv {
     seed: u32,
     tape: u32,
     logo: (f32, f32),
-    heading: (f32, f32),
     color: usize,
     shape: Option<Shape>,
     drawn: Option<(u32, usize, usize)>,
@@ -548,7 +692,17 @@ pub struct Tv {
     console: bool,
     /// Whether the last frame had the channel's number over it.
     number_was_up: bool,
+    /// What the last frame drew that its channel's feed draws the same (feed.rs's `Moment`): whether it was the static between
+    /// channels, and where its numbers stood for that or for channel 4's; where they stood for Captain Midnight's tape's faults;
+    /// the room the crab had; and how big the picture was.
+    between: bool,
+    snow_from: u32,
+    tape_from: u32,
+    crab_room: (f32, f32),
+    drawn_size: (usize, usize),
     cast: crate::pimpcast::PimpCast,
+    /// P&D, on this set.
+    money: crate::money::Money,
     /// Number One, on this set; and whether Smart-o-Matic may land there: it's switched on.
     iss: crate::iss::NumberOne,
     iss_ready: bool,
@@ -563,6 +717,11 @@ pub struct Tv {
     /// its mind.
     now: u64,
     moves_at: Option<u64>,
+    /// Smart-o-Matic as the settings have it; what the console's game is showing; and, while it waits on the console's channel
+    /// for the end of a race or a demo, how many had ended when it began to.
+    smart: Smart,
+    shows: Shows,
+    waiting: Option<u32>,
     /// Why the console has been sent away, if it has.
     pub evicted: Option<&'static str>,
 }
@@ -588,7 +747,6 @@ impl Tv {
             seed: seed | 1,
             tape: 0,
             logo: (3.0, 2.0),
-            heading: (1.0, 1.0),
             color: 0,
             shape: None,
             drawn: None,
@@ -598,7 +756,13 @@ impl Tv {
             shown: 0,
             console: false,
             number_was_up: false,
+            between: false,
+            snow_from: 0,
+            tape_from: 0,
+            crab_room: (1.0, 1.0),
+            drawn_size: (0, 0),
             cast: Default::default(),
+            money: Default::default(),
             iss: Default::default(),
             iss_ready: false,
             news: None,
@@ -607,6 +771,9 @@ impl Tv {
             flush_seen: None,
             now: 0,
             moves_at: None,
+            smart: Smart::default(),
+            shows: Shows::default(),
+            waiting: None,
         };
         tv.tuned();
         tv
@@ -653,9 +820,31 @@ impl Tv {
         (self.has_game, self.console_ready) = (has_game, ready);
     }
 
+    /// Whether its pictures go straight to the taskbar on the GPU (straight.rs), where a frame costs Explorer nothing: P&D's
+    /// ticker runs at 60 a second there, and at 20 where each one's a frame of XAML for the whole taskbar.
+    pub fn set_straight(&mut self, straight: bool) {
+        self.money.set_straight(straight);
+        self.iss.set_straight(straight);
+    }
+
+    /// Whether anybody's at the PC: nobody, and P&D holds its picture.
+    pub fn set_here(&mut self, here: bool) {
+        self.money.set_here(here);
+    }
+
     /// Whether Number One is switched on, so that Smart-o-Matic may go there.
     pub fn set_iss(&mut self, ready: bool) {
         self.iss_ready = ready;
+    }
+
+    /// Smart-o-Matic as the settings have it now: for the next channel it lands on.
+    pub fn set_smart(&mut self, smart: Smart) {
+        self.smart = smart;
+    }
+
+    /// What the console's game is showing by itself, for Smart-o-Matic to wait for the end of.
+    pub fn set_shows(&mut self, shows: Shows) {
+        self.shows = shows;
     }
 
     /// The tank's rise whose news flash may break in now, if there's one (iss::breaking).
@@ -668,6 +857,12 @@ impl Tv {
         self.flush = flushed;
     }
 
+    /// What THC's card beside the remote says, while it's on THC: lines of its `info` (pimpcast.rs's `card_words`). Nothing on
+    /// any other channel, or off.
+    pub fn thc_words(&self) -> String {
+        if self.on && CHANNELS[self.channel] == 5 { self.cast.card_words() } else { String::new() }
+    }
+
     /// Whether it's showing Number One, past the run through the channels.
     pub fn on_iss(&self) -> bool {
         self.on && !self.in_intro && CHANNELS[self.channel] == ISS
@@ -678,7 +873,11 @@ impl Tv {
         if !self.on {
             self.press(Button::TvPower);
         }
-        self.pick(ISS);
+        // Tuned to it only from elsewhere (or its run through the channels): tuning starts the channel over, which would lose the
+        // picture WE'LL BE RIGHT BACK freezes, and the set already on it is interrupted rather than tuned in.
+        if !self.on_iss() {
+            self.pick(ISS);
+        }
         // Not the channel's number over it: it's what was asked for.
         self.snow = 0;
         self.number = 0;
@@ -696,35 +895,102 @@ impl Tv {
         self.on && CHANNELS[self.channel] == GAME
     }
 
+    /// Whether it's on: every channel has a feed, which its remote's card, the Media Pimper, plays (crate::feed; pimpcast.rs's and
+    /// money/'s `feed`, feed.rs's for the set's own channels, the console's own picture on its component cable).
+    pub fn on_feed(&self) -> bool {
+        self.on
+    }
+
+    /// The channel it's on.
+    pub fn channel(&self) -> u32 {
+        CHANNELS[self.channel]
+    }
+
+    /// What it's showing now, `now` on the wall clock (ms), for its channel's feed to show the same (crate::feed's `thread`): none
+    /// before its first picture there. Between channels, the static it's showing, which the tuner card shows too, tuning with it;
+    /// or, going to the console's, nothing yet on the capture card's input. `console` is the console's screen, if it's on and
+    /// there to be shown, and `game` what's in it.
+    pub(crate) fn feed_moment(&self, now: i64, console: Option<&Screen>, game: &str) -> Option<crate::feed::thread::Moment> {
+        use crate::feed::thread::{ConsoleMoment, Moment};
+        use feed::Moment as Own;
+        let channel = CHANNELS[self.channel];
+        if self.between {
+            return Some(Moment::Tuning { from: self.snow_from, component: channel == GAME });
+        }
+        let (w, h) = self.drawn_size;
+        if w == 0 || h == 0 {
+            return None;
+        }
+        match channel {
+            2 => Some(Moment::Set(Own::Bars)),
+            3 => Some(Moment::Set(Own::Crab { x: self.logo.0 / self.crab_room.0.max(1.0), y: self.logo.1 / self.crab_room.1.max(1.0), color: self.color as u8 })),
+            4 => Some(Moment::Set(Own::Snow(self.snow_from))),
+            5 => Some(Moment::Thc(self.cast.moment(now))),
+            MONEY => self.money.moment().map(Moment::Money),
+            GAME => Some(Moment::Console(match console {
+                Some(c) => ConsoleMoment { pid: c.writer(), pictures: c.own_frames(), on: c.own_on(), game: game.to_string() },
+                None => ConsoleMoment { game: game.to_string(), ..ConsoleMoment::default() },
+            })),
+            ISS => self.iss.feed_moment().map(Moment::Iss),
+            _ => Some(Moment::Set(Own::Midnight { tape: self.tape, from: self.tape_from, rows: h.min(usize::from(u16::MAX)) as u16, wide: w.min(usize::from(u16::MAX)) as u16, message: !self.number_was_up })),
+        }
+    }
+
+    /// How long until its channel's feed moves next, in ms: when it's to look again, to give the feed the moment it's at.
+    pub fn feed_due(&self, now: i64) -> Option<i64> {
+        match CHANNELS[self.channel] {
+            5 => Some(self.cast.feed_due()),
+            MONEY => self.money.due(now.max(0) as u64),
+            ISS => Some(self.iss.feed_due()),
+            _ => None,
+        }
+    }
+
+
     pub fn is_on(&self) -> bool {
         self.on
     }
 
     fn random(&mut self, below: u32) -> u32 {
-        let mut x = self.seed;
-        x ^= x << 13;
-        x ^= x >> 17;
-        x ^= x << 5;
-        self.seed = x;
-        (x >> 8) % below.max(1)
+        next_number(&mut self.seed, below)
     }
 
     /// What time it is, in milliseconds: for the next frame.
     pub fn set_clock(&mut self, now: u64) {
         self.now = now;
+        // THC's box goes on by the wall clock, the same under every set (pimpcast.rs's `Crashes`).
+        self.cast.set_clock(now as i64);
     }
 
     /// Smart-o-Matic's part of a frame: a set that's on and left to itself moves on once it's seen enough, or at once to Number One
-    /// when there's news, but not in the middle of the news. One that's off, held, or running through its channels starting up,
-    /// forgets what it had in mind.
+    /// when there's news, but not in the middle of the news, nor in the middle of a race or a demo on the console's channel. One
+    /// that's off, held, or running through its channels starting up, forgets what it had in mind.
     fn think(&mut self) {
         if !self.on || self.in_intro || !self.shuffle {
             self.moves_at = None;
+            self.waiting = None;
         } else if self.breaking_news() || self.breaking_flush() {
             // On Number One for the news, which counts as where it landed: it stays as long as it would have.
-        } else if self.seen_enough() && !(CHANNELS[self.channel] == ISS && self.iss.flashing()) {
+        } else if self.seen_enough() && !(CHANNELS[self.channel] == ISS && self.iss.flashing()) && !self.waits_for_the_end() {
             self.wander();
         }
+    }
+
+    /// Past its time on the console's channel, with the console's picture up: whether it stays on, as the settings say it does
+    /// (`wait_for_the_end`), for the race or demo on the screen to end. It waits while one's on, until one's ended (the next can
+    /// begin at once: ROCK's races, and the last two of Doom's demos), and no more than `WAIT_AT_MOST` past its time. With none
+    /// on (POOM between demos, on its title or a page), it goes at once.
+    fn waits_for_the_end(&mut self) -> bool {
+        let past = self.moves_at.map_or(0, |at| self.now.saturating_sub(at));
+        let on = self.smart.wait_for_the_end && CHANNELS[self.channel] == GAME && self.console && self.shows.on;
+        let waits = on && self.waiting.is_none_or(|ended| ended == self.shows.ended);
+        if waits && past >= WAIT_AT_MOST {
+            crate::log(format!("TV: Smart-o-Matic waited {} s past its time on channel {GAME} for the race or demo there to end, and goes on", past / 1000));
+            self.waiting = None;
+            return false;
+        }
+        self.waiting = waits.then(|| self.waiting.unwrap_or(self.shows.ended));
+        waits
     }
 
     /// The tank's just gone up: a set in Smart-o-Matic on another channel cuts to Number One, where PTV NEWS breaks in. Each rise
@@ -756,13 +1022,14 @@ impl Tv {
     }
 
     /// Whether Smart-o-Matic has seen enough of this channel. The first time it's asked on a channel, it makes up its mind: the
-    /// channel's dwell, and a random while more, up to half of that.
+    /// channel's stay, and a random while more, up to the settings' share of that (half, as usual).
     fn seen_enough(&mut self) -> bool {
         match self.moves_at {
             Some(at) => self.now >= at,
             None => {
-                let worth = dwell(CHANNELS[self.channel]);
-                self.moves_at = Some(self.now + worth + u64::from(self.random((worth / 2 + 1) as u32)));
+                let worth = self.smart.stay(CHANNELS[self.channel]);
+                let extra = (worth * u64::from(self.smart.extra_percent) / 100).min(u64::from(u32::MAX - 1));
+                self.moves_at = Some(self.now + worth + u64::from(self.random(extra as u32 + 1)));
                 false
             }
         }
@@ -776,7 +1043,9 @@ impl Tv {
         self.drawn = None;
         self.shown = 0;
         self.moves_at = None;
+        self.waiting = None;
         self.cast.restart();
+        self.money.restart();
         self.iss.restart();
     }
 
@@ -845,7 +1114,14 @@ impl Tv {
             | Button::GamePrev
             | Button::ConsoleGame
             | Button::MoreSets
-            | Button::FewerSets => {}
+            | Button::FewerSets
+            | Button::Attract => {}
+            // THC's crash key, on its card beside the remote: the box goes down now, if it's up and this set's showing it.
+            Button::Crash => {
+                if CHANNELS[self.channel] == 5 {
+                    self.cast.ask_crash();
+                }
+            }
             Button::GameChannel => {
                 self.shuffle = false;
                 self.tune(GAME);
@@ -904,6 +1180,7 @@ impl Tv {
     }
 
     fn snow(&mut self, c: &mut Canvas) {
+        self.snow_from = self.seed;
         for y in 0..c.h {
             for x in 0..c.w {
                 let v = (self.random(256)) as u8;
@@ -912,32 +1189,19 @@ impl Tv {
         }
     }
 
-    fn bounce(&mut self, c: &mut Canvas, dt: i64) {
+    /// The crab, where the wall clock has it (`crab_at`): the same on every set of a size, and gone on while nobody was watching.
+    fn bounce(&mut self, c: &mut Canvas) {
         c.fill(BLACK);
         let tall = (c.h * 2 / 5).max(4);
         if self.shape.as_ref().is_none_or(|s| s.height != tall) {
             self.shape = logo_shape(tall);
         }
         let Some(shape) = &self.shape else { return };
-        // Pixels a millisecond: across the screen in about five seconds.
-        let speed = c.h as f32 / 48.0 * 0.012 * dt as f32;
         let (room_x, room_y) = ((c.w.saturating_sub(shape.width)) as f32, (c.h.saturating_sub(shape.height)) as f32);
-        let (mut x, mut y) = (self.logo.0 + self.heading.0 * speed, self.logo.1 + self.heading.1 * speed * 0.7);
-        let mut hit = false;
-        if x <= 0.0 || x >= room_x {
-            self.heading.0 = -self.heading.0;
-            x = x.clamp(0.0, room_x);
-            hit = true;
-        }
-        if y <= 0.0 || y >= room_y {
-            self.heading.1 = -self.heading.1;
-            y = y.clamp(0.0, room_y);
-            hit = true;
-        }
+        self.crab_room = (room_x, room_y);
+        let (x, y, color) = crab_at(self.now, c.h, (room_x, room_y));
         self.logo = (x, y);
-        if hit {
-            self.color = (self.color + 1) % LOGO_COLORS.len();
-        }
+        self.color = color;
         shape.draw(c, x, y, LOGO_COLORS[self.color]);
     }
 
@@ -972,12 +1236,14 @@ impl Tv {
 
     /// On a tape: a row slips sideways now and then, and a band of noise rolls up the picture. The message comes up once
     /// the channel's number has gone.
-    fn midnight(&mut self, c: &mut Canvas, message: bool, dt: i64) {
+    fn midnight(&mut self, c: &mut Canvas, message: bool) {
         let (w, h) = (c.w, c.h);
         self.midnight_card(w, h, message);
-        self.tape = self.tape.wrapping_add(dt as u32);
+        // The tape's counter is the wall clock's: its band rolls on while nobody's watching, where it would have been.
+        self.tape = self.now as u32;
         let band = h - 1 - (self.tape as usize / 130) % h;
         c.px.copy_from_slice(&self.card);
+        self.tape_from = self.seed;
         for y in 0..h {
             // Rarely: letters here are five rows tall, and a row out of place is a letter lost.
             if self.random(300) == 0 {
@@ -1048,6 +1314,8 @@ impl Tv {
         self.number -= dt;
         let channel = CHANNELS[self.channel];
         self.console = channel == GAME && game.is_some();
+        self.drawn_size = (w, h);
+        self.between = self.snow > 0;
         if self.snow > 0 {
             self.snow -= dt;
             self.snow(&mut c);
@@ -1063,7 +1331,7 @@ impl Tv {
                     self.drawn = Some(state);
                     bars(&mut c);
                 }
-                3 => self.bounce(&mut c, dt),
+                3 => self.bounce(&mut c),
                 4 => self.snow(&mut c),
                 5 => {
                     if !self.cast.frame(dt, &mut c) && !number_up {
@@ -1072,6 +1340,11 @@ impl Tv {
                 }
                 ISS => {
                     if !self.iss.frame(dt, &mut c, number_up, !self.in_intro) {
+                        return false;
+                    }
+                }
+                MONEY => {
+                    if !self.money.frame(self.now, &mut c, number_up) && !number_up {
                         return false;
                     }
                 }
@@ -1105,7 +1378,7 @@ impl Tv {
                         }
                     }
                 },
-                _ => self.midnight(&mut c, !number_up, dt),
+                _ => self.midnight(&mut c, !number_up),
             }
         }
         if number_up {
@@ -1144,6 +1417,7 @@ impl Tv {
             2 => None,
             5 => Some(self.cast.due()),
             ISS => Some(self.iss.due()),
+            MONEY => self.money.due(self.now),
             // The console's frames come when they come: looked for every frame.
             GAME => self.console.then_some(0),
             // The crab, static and Midnight move all the time.
@@ -1151,6 +1425,27 @@ impl Tv {
         };
         soonest(due, channel)
     }
+}
+
+/// Where the crab is at `now` on the wall clock (ms since 1970), on a set `h` pixels tall with `room` to move in, and its color: across
+/// the screen in about five seconds, a third slower up and down, bouncing off the edges and changing color at each. Worked out from
+/// the clock alone, as if it had been going since 1970 from the top left (the bounces folded back in), so that it's where it would
+/// have been had the set stayed: on every set of the size, and on its card (which is given where it is in its room).
+fn crab_at(now: u64, h: usize, (room_x, room_y): (f32, f32)) -> (f32, f32, usize) {
+    // Pixels a millisecond, as it always went: across the screen in about five seconds.
+    let speed = h as f64 / 48.0 * 0.012;
+    let fold = |gone: f64, room: f32| -> (f32, u64) {
+        let room = f64::from(room.max(1.0));
+        let laps = (gone / room).floor();
+        let into = gone - laps * room;
+        let x = if (laps as u64).is_multiple_of(2) { into } else { room - into };
+        (x as f32, laps as u64)
+    };
+    // From a little way in, as a set's first frame always was (3, 2).
+    let gone = speed * now as f64;
+    let (x, bounced_x) = fold(gone + 3.0, room_x);
+    let (y, bounced_y) = fold(gone * 0.7 + 2.0, room_y);
+    (x, y, ((bounced_x + bounced_y) % LOGO_COLORS.len() as u64) as usize)
 }
 
 /// How long a set waits after a frame, in ms, before the next tick it draws on: none after one that drew (there may be more
@@ -1197,11 +1492,31 @@ struct Shared {
     nuked: Mutex<Vec<String>>,
     /// How many sets there are: the console only runs while there's one.
     sets: AtomicUsize,
-    /// What the game that's in the console is called.
+    /// What the game that's in the console is called, and the program that plays it (POOM, or ROCK).
     game_title: Mutex<String>,
+    game_program: Mutex<String>,
+    /// What the PIMPBOX card's PROGRAM and GAME drop-downs list, as the TV's info says it (cartridges::lists).
+    game_lists: Mutex<String>,
     /// The speed demo the console's showing, as the TV's info lines say it for the PIMPBOX card (demos::showing): empty when it's
     /// showing none.
     game_demo: Mutex<String>,
+    /// ROCK drawing in software because the graphics card's OpenGL fell over (rock::fallback), as it was when ROCK last started in
+    /// the console: for the PIMPBOX card's warning (`rock_software` in the TV's info). None while another game's in, or there's no
+    /// console.
+    rock_software: Mutex<Option<crate::rock::Fallback>>,
+    /// And one for the daemon to raise a notice of (`Screens::take_rock_software`): each fall, and the first ROCK started so in this
+    /// run of the daemon. The last one there was news of, by when it fell over and for how long, so that it's said once.
+    rock_news: Mutex<Option<crate::rock::Fallback>>,
+    rock_told: Mutex<Option<(std::time::SystemTime, bool)>>,
+    /// ATTRACT (cartridges::Attract): whether the console's going round its games by itself, and where it's got. What its key
+    /// on the PIMPBOX card and what the console says change at once; the console's told what's become of it with the rest.
+    attract: Mutex<crate::cartridges::Attract>,
+    /// Smart-o-Matic as the settings have it, for every set.
+    smart: Mutex<Smart>,
+    /// What the console's game is showing by itself, as the console says (`Word::Showing`, `Word::Shown`): a race or a demo on its
+    /// screen now, and how many have ended. Smart-o-Matic waits on the console's channel for the one that's on.
+    show_on: AtomicBool,
+    shows_ended: AtomicU32,
     /// The settings file, for opening the settings on.
     config: Mutex<PathBuf>,
     state: Mutex<HashMap<String, Kept>>,
@@ -1210,6 +1525,44 @@ struct Shared {
 impl Shared {
     fn console(&self) -> Option<Arc<Screen>> {
         self.console.lock().ok()?.clone()
+    }
+
+    fn attract(&self) -> std::sync::MutexGuard<'_, crate::cartridges::Attract> {
+        self.attract.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// What the console's game is showing by itself.
+    fn shows(&self) -> Shows {
+        Shows { on: self.show_on.load(Ordering::Relaxed), ended: self.shows_ended.load(Ordering::Relaxed) }
+    }
+
+    /// Nothing of the game's own is on the screen: the console's stopped, off, or has another game going in, which starts at its
+    /// title, or loading.
+    fn nothing_shown(&self) {
+        self.show_on.store(false, Ordering::Relaxed);
+    }
+
+    /// A game's started in the console (`game`, `POOM` or `ROCK`), or none's there: whether ROCK's drawing in software because the
+    /// card's OpenGL fell over, as what the console left in ROCK's home says now; and news of it, if this fall hasn't been told.
+    fn rock_started(&self, game: Option<&str>) {
+        self.rock_is(if game == Some("ROCK") { crate::rock::fallback() } else { None });
+    }
+
+    /// `rock_started`, with what's in ROCK's home read.
+    fn rock_is(&self, now: Option<crate::rock::Fallback>) {
+        if let Some(f) = &now
+            && let Ok(mut told) = self.rock_told.lock()
+            && *told != Some((f.since, f.once))
+        {
+            *told = Some((f.since, f.once));
+            crate::log(format!("console: ROCK draws in software, as the graphics card's OpenGL fell over, {}: that's said in a notice", if f.once { "until the console starts again" } else { "for a week" }));
+            if let Ok(mut news) = self.rock_news.lock() {
+                *news = Some(f.clone());
+            }
+        }
+        if let Ok(mut kept) = self.rock_software.lock() {
+            *kept = now;
+        }
     }
 
     /// What the TVs were showing, written whole (a file half written would lose it all at the next start), and said when it can't be.
@@ -1378,9 +1731,61 @@ impl Out {
     }
 }
 
+/// How long the TAP's Media Pimper card goes on counting as open with nothing heard from it (it says so twice a second, `Screen::watch`):
+/// a TAP that's gone mustn't leave the feed drawing for nobody.
+const FEED_WATCHED: u64 = 3000;
+
+/// When a set last had its Media Pimper card up (ms since 1970, `pms_screen::now_ms`): whoever has the card up is watching, mouse or
+/// no mouse, and nothing on a set waits for them to touch it.
+static CARD_UP_AT: AtomicU64 = AtomicU64::new(0);
+
+/// Whether a Media Pimper card is up on any set, or was a moment ago: somebody's watching TV. PTV's skater, its bumps and P&D's
+/// picture go on then, however long since the keyboard or the mouse were touched (iss's `When::now`, money's `here`).
+pub(crate) fn card_up() -> bool {
+    pms_screen::now_ms().saturating_sub(CARD_UP_AT.load(Ordering::Relaxed)) < FEED_WATCHED
+}
+
+/// A remote's key for the next game in the console, or the one before (`back`): of `games`, from the one that's in (which ATTRACT
+/// may have put there; else what's `chosen`), and `choose`n. Picking one stops ATTRACT; with nothing else to go to, or none chosen,
+/// nothing's been picked, and nothing changes.
+fn pick_another(shared: &Shared, games: &[crate::cartridges::Cartridge], back: bool, chosen: impl FnOnce() -> Option<crate::cartridges::Cartridge>, choose: impl FnOnce(&crate::cartridges::Cartridge) -> Result<(), String>) {
+    let showing = shared.attract().showing().cloned();
+    let Some(to) = crate::cartridges::next(games, showing.or_else(chosen).as_ref(), back) else { return };
+    match choose(&to) {
+        Ok(()) => shared.attract().picked(),
+        Err(e) => crate::log(format!("console: couldn't choose {}: {e}", to.name())),
+    }
+}
+
+/// A program or a game picked from the PIMPBOX card's drop-downs (`pick`, by where it is in what `cartridges::lists` said of
+/// `games`): `choose`n, as a remote's game keys choose, and ATTRACT stops. A program is the game it plays: what's in, if it's
+/// that program's (ATTRACT's, else what's `chosen`); else POOM's WAD (`poom_plays`), or ROCK. Picked while ATTRACT's on, even
+/// the game that's in is a pick, and stays; while it's off, that changes nothing. One that isn't there any more is nothing.
+fn pick_from_card(shared: &Shared, pick: pms_screen::Pick, games: &[crate::cartridges::Cartridge], chosen: impl FnOnce() -> Option<crate::cartridges::Cartridge>, poom_plays: impl FnOnce() -> Option<crate::cartridges::Cartridge>, choose: impl FnOnce(&crate::cartridges::Cartridge) -> Result<(), String>) {
+    let (attracting, showing) = {
+        let attract = shared.attract();
+        (attract.is_on(), attract.showing().cloned())
+    };
+    let in_console = showing.or_else(chosen);
+    let Some(to) = crate::cartridges::picked(games, in_console.as_ref(), poom_plays().as_ref(), pick) else {
+        crate::log(format!("console: {pick:?} on the PIMPBOX card is no game here (any more)"));
+        return;
+    };
+    if !attracting && in_console.as_ref() == Some(&to) {
+        return;
+    }
+    match choose(&to) {
+        Ok(()) => {
+            shared.attract().picked();
+            crate::log(format!("console: {} picked on the PIMPBOX card", to.name()));
+        }
+        Err(e) => crate::log(format!("console: couldn't choose {}: {e}", to.name())),
+    }
+}
+
 fn run(name: &str, stop: &AtomicBool, shared: &Shared) {
     let screen = match Screen::create(name) {
-        Ok(s) => s,
+        Ok(s) => Arc::new(s),
         Err(e) => {
             crate::log(format!("TV `{name}`: {e}"));
             return;
@@ -1409,15 +1814,32 @@ fn run(name: &str, stop: &AtomicBool, shared: &Shared) {
     let mut rested: Option<(u32, u32)> = None;
     // What Number One's card says, when that was, and on which tank of its tour.
     let mut iss_said: Option<(Instant, Option<crate::iss::Tank>, String)> = None;
+    // What the PIMPBOX card's warning says of ROCK in software, when that was, and of which: its times are "today" or a date.
+    let mut rock_said: Option<(Instant, crate::rock::Fallback, String)> = None;
+    // An offer of a bigger picture made before (by a daemon before this one) is no more.
+    if screen.preview().2 != 0 {
+        screen.offer_preview(0, 0);
+    }
     while !stop.load(Ordering::Relaxed) {
         // Explorer may have changed its mind about the surface while the set rested (a new TAP that won't take it).
         out.follow(name, &screen, &px);
+        // How fast P&D's ticker goes follows where the pictures go; and with nobody at the PC, it holds.
+        tv.set_straight(out.direct);
+        // Somebody may be watching: at the PC (money's `here`: the keyboard or the mouse touched in the last ten minutes, the display
+        // on, the session not locked), or with its card up, whatever the mouse says.
+        let card = tv.on_feed() && screen.preview_wanted().is_some() && screen.watched_within(FEED_WATCHED);
+        if card {
+            CARD_UP_AT.store(pms_screen::now_ms(), Ordering::Relaxed);
+        }
+        tv.set_here(card || crate::money::here());
         let (has_game, game_on, battery) = (shared.has_game.load(Ordering::Relaxed), shared.game_on.load(Ordering::Relaxed), shared.battery.load(Ordering::Relaxed));
         let autostart = shared.autostart.load(Ordering::Relaxed);
         tv.set_game(has_game, has_game && (game_on || autostart));
         tv.set_iss(crate::iss::switched_on());
         tv.set_news(crate::iss::breaking());
         tv.set_flush(crate::iss::breaking_flush());
+        tv.set_smart(*shared.smart.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        tv.set_shows(shared.shows());
         tv.evicted = shared.console_evicted.lock().ok().and_then(|e| *e);
         let mut changed = false;
         // The console's been asked for by name, as opposed to come across: with no game, that's the way to the games.
@@ -1431,19 +1853,14 @@ fn run(name: &str, stop: &AtomicBool, shared: &Shared) {
                     Button::GamePower if has_game => shared.game_on.store(!game_on, Ordering::Relaxed),
                     Button::GamePower | Button::GameChannel => asked = true,
                     Button::AddTv => shared.add_tv.store(true, Ordering::Relaxed),
-                    // Another game in the console: the next there is, or the one before, round and round. It's kept, as
-                    // the settings' choice of game is.
-                    Button::GameNext | Button::GamePrev => {
-                        let games = crate::wads::list();
-                        let now = crate::wads::chosen().and_then(|w| w.file_name().map(|n| n.to_string_lossy().into_owned()));
-                        if let Some(at) = now.and_then(|now| games.iter().position(|g| g.eq_ignore_ascii_case(&now)))
-                            && games.len() > 1
-                        {
-                            let to = (at + if *button == Button::GameNext { 1 } else { games.len() - 1 }) % games.len();
-                            if let Err(e) = crate::wads::choose(&games[to]) {
-                                crate::log(format!("console: couldn't choose {}: {e}", games[to]));
-                            }
-                        }
+                    // Another game in the console: the next there is, or the one before, round and round, Doom's and ROCK
+                    // alike. It's kept, as the settings' choice of game is.
+                    Button::GameNext | Button::GamePrev => pick_another(shared, &crate::cartridges::list(), *button == Button::GamePrev, crate::cartridges::chosen, crate::cartridges::choose),
+                    // ATTRACT's key, on the PIMPBOX card: on from the game that's in, or off.
+                    Button::Attract if has_game => {
+                        let mut attract = shared.attract();
+                        attract.press(None);
+                        crate::log(format!("console: ATTRACT's key on the PIMPBOX card: it's {} now", if attract.is_on() { "on" } else { "off" }));
                     }
                     // The console's told straight away, if it's on: its picture changes size as it is. And the settings are
                     // told, for the next time it's switched on.
@@ -1466,14 +1883,31 @@ fn run(name: &str, stop: &AtomicBool, shared: &Shared) {
             }
         }
         if let Some(channel) = screen.take_tune() {
+            // A program or a game picked from the PIMPBOX card's drop-downs: nothing to do with the set's channel.
+            if let Some(pick) = pms_screen::Pick::from_tune(channel) {
+                pick_from_card(shared, pick, &crate::cartridges::list(), crate::cartridges::chosen, || crate::wads::chosen().map(crate::cartridges::Cartridge::Poom), crate::cartridges::choose);
+            // One of Number One's card's keys for the skate park.
+            } else if let Some(key) = pms_screen::Control::from_tune(channel) {
+                crate::iss::skate_control(key);
+            // The tank doing something as if the station had: the card's DEBOOG keys.
+            } else if let Some(what) = pms_screen::Pretend::from_tune(channel) {
+                crate::iss::pretend(what);
+            // Its sky and light: global illumination, and the DEBOOG keys' fake Sun.
+            } else if let Some(key) = pms_screen::SkyKey::from_tune(channel) {
+                crate::iss::sky_key(key);
             // One of Number One's bumps, asked for: on its channel, now.
-            if channel >= pms_screen::BUMP {
+            } else if channel >= pms_screen::BUMP {
                 tv.bump(crate::iss::asked_for(channel - pms_screen::BUMP));
             } else {
                 tv.pick(channel);
                 asked |= channel == GAME;
             }
             changed = true;
+        }
+        // The Media Pimper's picture dragged or its wheel turned: Number One's free camera looking round.
+        let look = screen.take_look();
+        if look != [0; 3] {
+            crate::iss::skate_look(look);
         }
         // Its picture, while it's on. Sent away to make room, it's switched off but still there: then it's the sad set that
         // goes up, saying why, and not the dark the console's putting out.
@@ -1495,7 +1929,7 @@ fn run(name: &str, stop: &AtomicBool, shared: &Shared) {
                 Clicked::NoGame => asked = true,
                 Clicked::IssOff => {
                     if let Ok(config) = shared.config.lock() {
-                        open_settings(&config, "tv");
+                        open_settings(&config, "iss");
                     }
                 }
                 Clicked::Done => {}
@@ -1529,9 +1963,26 @@ fn run(name: &str, stop: &AtomicBool, shared: &Shared) {
         let alone = shared.sets.load(Ordering::Relaxed) == 1 && shared.game_pid.load(Ordering::Relaxed) != 0;
         // And, for the console's own tooltip, what's in it and why it's gone, if it has.
         let title = shared.game_title.lock().map(|t| t.clone()).unwrap_or_default();
+        let program = shared.game_program.lock().map(|t| t.clone()).unwrap_or_default();
         let demo = shared.game_demo.lock().map(|t| t.clone()).unwrap_or_default();
         let video = crate::config::CONSOLE_VIDEO.get(shared.video.load(Ordering::Relaxed) as usize).copied().unwrap_or_default();
-        let mut info = format!("alone\t{}\ngame\t{title}\nevicted\t{}\nvideo\t{video}\n{demo}", u8::from(alone), tv.evicted.unwrap_or_default());
+        // And whether ATTRACT's on, or why it's off: `on`, `off`, `played`, `picked`.
+        let attract = shared.attract().going().said();
+        // And what its PROGRAM and GAME drop-downs list.
+        let lists = shared.game_lists.lock().map(|t| t.clone()).unwrap_or_default();
+        // And while ROCK's in it, drawing in software because the graphics card's OpenGL fell over, its warning: said again each minute,
+        // as its times say "today" or the date.
+        let rock = shared.rock_software.lock().ok().and_then(|f| f.clone());
+        match rock {
+            Some(f) if rock_said.as_ref().is_none_or(|(at, was, _)| *was != f || at.elapsed() >= Duration::from_secs(60)) => {
+                let line = rock_software_line(&f);
+                rock_said = Some((Instant::now(), f, line));
+            }
+            Some(_) => {}
+            None => rock_said = None,
+        }
+        let rock = rock_said.as_ref().map_or("", |(.., line)| line.as_str());
+        let mut info = format!("alone\t{}\ngame\t{title}\nprogram\t{program}\nevicted\t{}\nvideo\t{video}\nattract\t{attract}\n{lists}{demo}{rock}", u8::from(alone), tv.evicted.unwrap_or_default());
         // On Number One's channel, what its card beside the remote says.
         // Said again each second, as it says how long ago, and when the tour moves on.
         if tv.on_iss() {
@@ -1544,6 +1995,22 @@ fn run(name: &str, stop: &AtomicBool, shared: &Shared) {
             info.push_str(iss_said.as_ref().map_or("", |(.., lines)| lines.as_str()));
         } else {
             iss_said = None;
+        }
+        // On THC's channel, what its card beside the remote says: the box, and its crash key.
+        let thc = tv.thc_words();
+        if !thc.is_empty() {
+            if !info.ends_with('\n') {
+                info.push('\n');
+            }
+            info.push_str(&thc);
+        }
+        // What the card round its channel's feed says: its words, the input it comes in on, and while the feed plays, what's on.
+        if tv.on_feed() {
+            if !info.ends_with('\n') {
+                info.push('\n');
+            }
+            info.push_str(&crate::feed::card_words(crate::feed::Input::of(tv.channel())));
+            info.push_str(&crate::feed::thread::about(name));
         }
         if said != info {
             screen.set_info(&info);
@@ -1575,13 +2042,18 @@ fn run(name: &str, stop: &AtomicBool, shared: &Shared) {
             tv.drawn = None;
         }
         // Nothing to draw for until something's showing it; and on battery, a set left alone sleeps on its last picture.
-        let asleep = shared.resting.load(Ordering::Relaxed) || shared.hidden.load(Ordering::Relaxed) || (battery && touched.elapsed() > AWAKE);
+        let asleep = shared.resting.load(Ordering::Relaxed) || shared.hidden.load(Ordering::Relaxed) || (battery && touched.elapsed() > AWAKE && !card);
         let Some((w, h)) = screen.wanted().filter(|_| !asleep) else {
+            crate::feed::thread::withdraw(name);
             out.idle(&screen, &px);
             last = Instant::now();
             screen.rest(REST_MS);
             continue;
         };
+        // Seen in Smart-o-Matic, for the PIMPBOX's achievements.
+        if tv.on && tv.shuffle {
+            crate::achievements::smart_o_matic_seen();
+        }
         // A rest, and a tick at the slowest rate after it, is the longest between frames that's meant.
         let dt = last.elapsed().as_millis().min(u128::from(REST_MS) + 100) as i64;
         last = Instant::now();
@@ -1602,10 +2074,26 @@ fn run(name: &str, stop: &AtomicBool, shared: &Shared) {
         // To the tick of the clock every set keeps when it next has something to draw: sets that move then move together, and cost
         // the taskbar a frame between them. One holding still rests, looking in every so often for what it's told, and a poke from
         // the taskbar (a click, a press, a channel, a new size) wakes it at once.
-        let wait = rest_after(drew, &tv);
+        // The channel's feed, while its card's open on this set and says so: the moment it's at, for the feeds' thread to draw
+        // (crate::feed's `thread`), which this never waits for; and it looks again when the feed next moves, to give it the next.
+        let mut wait = rest_after(drew, &tv);
+        let now = pms_screen::now_ms() as i64;
+        let carded = tv.on_feed() && screen.preview_wanted().is_some() && screen.watched_within(FEED_WATCHED);
+        match tv.feed_moment(now, console.as_deref(), &title).filter(|_| carded) {
+            Some(moment) => {
+                // On the console's channel, the console's asked for its own pictures, which it puts out only while they're wanted.
+                if let (crate::feed::thread::Moment::Console(_), Some(console)) = (&moment, &console) {
+                    console.want_own();
+                }
+                crate::feed::thread::publish(name, &screen, moment, now.max(0) as u64);
+                wait = wait.min(tv.feed_due(now).map_or(REST_MS, |d| d.max(0) as u64));
+            }
+            None => crate::feed::thread::withdraw(name),
+        }
         let now = pms_screen::now_ms();
         screen.rest(pms_screen::tick(now, rate, wait) - now);
     }
+    crate::feed::thread::withdraw(name);
     out.stop(&screen);
 }
 
@@ -1616,7 +2104,7 @@ pub struct Screens {
     shared: Arc<Shared>,
     game: Option<pms_spawn::Child>,
     /// What's in the console.
-    playing: Option<std::path::PathBuf>,
+    playing: Option<crate::cartridges::Cartridge>,
     loaded: bool,
     load: crate::load::Load,
     /// When the game ended by itself lately: one that keeps falling over stays off.
@@ -1629,14 +2117,27 @@ pub struct Screens {
     game_off: bool,
     /// The video mode the console that's there was last told of.
     game_video: String,
-    /// Whether the game's to be sandboxed, as the settings say; and whether the console that's there was started so.
+    /// Whether each game's to be sandboxed, POOM and ROCK, as the settings say; and whether the console that's there was started
+    /// so. And which of them it was given, POOM and ROCK: not ROCK, if ROCK's data came after it, nor one whose sandbox couldn't
+    /// be made.
     poom_sandboxed: bool,
-    game_sandboxed: bool,
+    rock_sandboxed: bool,
+    game_sandboxed: (bool, bool),
+    game_can: (bool, bool),
     /// When the console's in efficiency mode, as the settings say; and as the console that's there was told.
     poom_efficient: String,
     game_efficient: String,
     /// The last lines the game wrote to its stderr: a panic says why there, and nowhere else.
     game_said: Arc<Mutex<std::collections::VecDeque<String>>>,
+    /// The games whose sandbox couldn't be made when the console last started, or was to, POOM and ROCK: ATTRACT passes them by.
+    refused: (bool, bool),
+    /// The game the console was last to start with, and couldn't for that, when, and with which sandboxes (`try_again`).
+    unplayable: Option<(Instant, crate::cartridges::Cartridge, (bool, bool))>,
+    /// For ATTRACT: the choice as it was written when it last looked (written again since, it's a game picked), how many of its
+    /// changes the console's been told of, and what's to be said on a card about its stopping (why, and the game it stopped on).
+    choice_seen: Option<String>,
+    attract_told: u32,
+    attract_news: Option<(crate::cartridges::Going, String)>,
 }
 
 /// What the remotes have asked for that goes in the settings.
@@ -1649,7 +2150,23 @@ pub struct Asked {
     pub video: Option<&'static str>,
 }
 
+/// How long a game the console couldn't be started with, as its sandbox couldn't be made, waits to be tried again: rather than
+/// every turn of the daemon's loop, a sandbox made (or not) and a line in the log each time.
+const UNPLAYABLE_AGAIN: Duration = Duration::from_secs(60);
+
+/// Whether the console's to try starting with `cartridge` at `now`, the sandboxes being as `sandboxes` says, after the last it
+/// couldn't be started with (`unplayable`: which, when, with which sandboxes). Another game, or those switched, at once; the same,
+/// UNPLAYABLE_AGAIN on.
+fn try_again(unplayable: Option<&(Instant, crate::cartridges::Cartridge, (bool, bool))>, cartridge: &crate::cartridges::Cartridge, sandboxes: (bool, bool), now: Instant) -> bool {
+    unplayable.is_none_or(|(at, game, then)| game != cartridge || *then != sandboxes || now.duration_since(*at) >= UNPLAYABLE_AGAIN)
+}
+
 impl Screens {
+    /// Whether there's a TV on the taskbar.
+    pub fn any(&self) -> bool {
+        !self.sets.is_empty()
+    }
+
     fn stop_game(&mut self) {
         if let Ok(mut console) = self.shared.console.lock() {
             *console = None;
@@ -1657,6 +2174,8 @@ impl Screens {
         if let Ok(mut demo) = self.shared.game_demo.lock() {
             demo.clear();
         }
+        self.shared.nothing_shown();
+        self.shared.rock_started(None);
         self.shared.game_pid.store(0, Ordering::Relaxed);
         if let Some(mut game) = self.game.take() {
             // An instrumented build (PGO training) lets it go instead: it goes with the daemon, ending as a program does, which
@@ -1677,6 +2196,17 @@ impl Screens {
         self.twatch.stop();
         self.stop_game();
         self.shared.save();
+        crate::achievements::save();
+    }
+
+    /// Tells the console that's there, on its screen, the game it's to have (`game\t<IWAD path|rock>`: another one goes in, the
+    /// same one stays) and how ATTRACT is (`attract\t<on|off|played|picked>`: it says so over its picture when that changes).
+    fn tell(&mut self, console: &Screen, game: &crate::cartridges::Cartridge) {
+        let attract = self.shared.attract();
+        console.set_info(&format!("game\t{}\nattract\t{}\n{}", game.said().to_string_lossy(), attract.going().said(), crate::achievements::console_lines()));
+        self.attract_told = attract.changes;
+        drop(attract);
+        console.press(Button::ConsoleGame);
     }
 
     /// Switches the console that's there on or off: a word to it, on its screen. Off, its game ends and it's dark.
@@ -1687,17 +2217,27 @@ impl Screens {
         if let Some(console) = self.shared.console() {
             console.press(if on { Button::ConsoleOn } else { Button::ConsoleOff });
             self.game_off = !on;
-            // Off, there's no game to have been played; and the one that starts when it's on again hasn't been.
+            // Off, there's no game to have been played; and the one that starts when it's on again hasn't been. Nor is anything
+            // of its own on the screen, either way: it's dark, or booting.
             self.shared.played.store(false, Ordering::Relaxed);
+            self.shared.nothing_shown();
             crate::log(format!("console: switched {}", if on { "on" } else { "off" }));
         }
     }
 
-    /// Starts the console, with `wad` in it, putting out a picture in the `video` mode: switched on, or off (for its display).
+    /// Starts the console, with `cartridge` in it, putting out a picture in the `video` mode: switched on, or off (for its
+    /// display). It's told where every game it may be given is, POOM's WADs and ROCK's home, and each game's sandbox, so that
+    /// another can be put in while it's on.
     ///
     /// It's a helper (pms-spawn): in a job of its own that ends with the daemon, with room for one more process, the game,
     /// and no console. Its screen is made here and handed to it.
-    fn start_game(&mut self, wad: &Path, video: &str, on: bool) {
+    fn start_game(&mut self, cartridge: &crate::cartridges::Cartridge, video: &str, on: bool) {
+        use crate::cartridges::Cartridge;
+        use crate::sandbox::Helper;
+        let sandboxes = (self.poom_sandboxed, self.rock_sandboxed);
+        if !try_again(self.unplayable.as_ref(), cartridge, sandboxes, Instant::now()) {
+            return;
+        }
         let Ok(me) = std::env::current_exe() else { return };
         let exe = me.with_file_name(crate::parts::PIMPBOX);
         let saves = crate::wads::saves();
@@ -1705,13 +2245,14 @@ impl Screens {
             return crate::parts::found_missing(crate::parts::PIMPBOX);
         }
         // Without its game the console still comes on, and says it can't play: but that's said here too.
-        if !crate::parts::here(crate::parts::POOM) {
-            crate::parts::found_missing(crate::parts::POOM);
+        if !crate::parts::here(cartridge.part()) {
+            crate::parts::found_missing(cartridge.part());
         }
         if std::fs::create_dir_all(&saves).is_err() {
             return;
         }
-        let screen = match Screen::create(CONSOLE) {
+        // With room for its own pictures, at their own size, for a capture of what it puts out (the Media Pimper's, on its channel).
+        let screen = match Screen::create_with_own(CONSOLE) {
             Ok(s) => Arc::new(s),
             Err(e) => return crate::log(format!("console: {e}")),
         };
@@ -1721,7 +2262,7 @@ impl Screens {
             (Err(e), _) | (_, Err(e)) => return crate::log(format!("console: {e}")),
         };
         let command = pms_spawn::Command::new(&exe)
-            .arg(wad)
+            .arg(cartridge.said())
             .arg(format!("handles:{}:{}", mapping.number(), event.number()))
             .arg(std::process::id().to_string())
             .arg(video)
@@ -1729,6 +2270,8 @@ impl Screens {
             .arg(crate::wads::shaders())
             .args(["--language", crate::lang::language().code])
             .args(["--efficient", &self.poom_efficient])
+            // Whether ATTRACT's going round its games: for it to say over its picture when that stops.
+            .args(["--attract", if self.shared.attract().is_on() { "on" } else { "off" }])
             .current_dir(&saves)
             .inherit(&mapping)
             .inherit(&event)
@@ -1737,35 +2280,76 @@ impl Screens {
             .children(true)
             // An instrumented build (PGO training) has to end as a program does, with the daemon, to write what it recorded.
             .ends_with_parent(!cfg!(pms_pgo));
-        // The game in its sandbox: the console's told which, and starts it in it. If it can't be made, there's no game, rather
-        // than one that isn't in the sandbox the settings asked for.
-        let command = if self.poom_sandboxed {
-            let wads = crate::wads::dir();
-            match crate::sandbox::container(crate::sandbox::Helper::Poom, &[(&wads, false), (&saves, true)], false) {
-                Ok(c) => {
-                    let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
-                    let caps = c.capabilities.iter().map(|s| hex(s)).collect::<Vec<_>>().join(",");
-                    command.args(["--poom-sandbox".to_string(), hex(&c.sid), caps, u8::from(c.lpac).to_string()]).arg(&c.folder)
-                }
-                Err(e) => {
-                    crate::sandbox::said(crate::sandbox::Helper::Poom, &e);
-                    return crate::log(format!("console: the game's sandbox couldn't be made, so there's no game: {e}"));
-                }
-            }
-        } else {
-            command
+        // Each game in its sandbox: the console's told which, and starts it in it. One whose sandbox can't be made isn't given to
+        // the console at all: there's no game, rather than one that isn't in the sandbox the settings asked for.
+        let sandboxed = |helper: Helper, folders: &[(&Path, bool)]| -> Result<Vec<std::ffi::OsString>, String> {
+            let c = crate::sandbox::container(helper, folders, false).inspect_err(|e| crate::sandbox::said(helper, e))?;
+            let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+            let caps = c.capabilities.iter().map(|s| hex(s)).collect::<Vec<_>>().join(",");
+            Ok([format!("--{}-sandbox", helper.key()), hex(&c.sid), caps, u8::from(c.lpac).to_string()].into_iter().map(Into::into).chain([c.folder.into_os_string()]).collect())
         };
-        let spawned = command.spawn();
-        if spawned.is_ok() && self.poom_sandboxed {
-            crate::sandbox::said(crate::sandbox::Helper::Poom, "");
+        let wads = crate::wads::dir();
+        let mut given: Vec<std::ffi::OsString> = Vec::new();
+        let poom = match self.poom_sandboxed.then(|| sandboxed(Helper::Poom, &[(&wads, false), (&saves, true)])) {
+            Some(Err(e)) => {
+                crate::log(format!("console: POOM's sandbox couldn't be made, so there's no POOM: {e}"));
+                false
+            }
+            Some(Ok(args)) => {
+                given.extend(args);
+                true
+            }
+            None => true,
+        };
+        if poom {
+            given.extend(["--wads".into(), wads.into_os_string()]);
+        }
+        // ROCK, if its data's here: its home, which it reads, and its saves, which it writes, made first so that they can be
+        // let in.
+        let (home, rock_saves) = (crate::rock::home(), crate::rock::saves());
+        let rock = crate::rock::installed()
+            && std::fs::create_dir_all(&rock_saves).is_ok()
+            && match self.rock_sandboxed.then(|| sandboxed(Helper::Rock, &[(&home, false), (&rock_saves, true)])) {
+                Some(Err(e)) => {
+                    crate::log(format!("console: ROCK's sandbox couldn't be made, so there's no ROCK: {e}"));
+                    false
+                }
+                Some(Ok(args)) => {
+                    given.extend(args);
+                    true
+                }
+                None => true,
+            };
+        if rock {
+            given.extend(["--rock".into(), home.into_os_string()]);
+        }
+        let playable = match cartridge {
+            Cartridge::Poom(_) => poom,
+            Cartridge::Rock => rock,
+        };
+        // Known whether or not it starts: ATTRACT passes by what can't be played, on to what can.
+        self.refused = (!poom, crate::rock::installed() && !rock);
+        if !playable {
+            self.unplayable = Some((Instant::now(), cartridge.clone(), sandboxes));
+            return crate::log(format!("console: no game, as {} can't be played: it's tried again in {} s", cartridge.name(), UNPLAYABLE_AGAIN.as_secs()));
+        }
+        self.unplayable = None;
+        let spawned = command.args(given).spawn();
+        for (helper, sandboxed) in [(Helper::Poom, poom && self.poom_sandboxed), (Helper::Rock, rock && self.rock_sandboxed)] {
+            if spawned.is_ok() && sandboxed {
+                crate::sandbox::said(helper, "");
+            }
         }
         if spawned.is_ok()
             && let Ok(mut console) = self.shared.console.lock()
         {
             *console = Some(screen);
         }
-        self.game_sandboxed = self.poom_sandboxed;
+        self.game_sandboxed = sandboxes;
+        self.game_can = (poom, rock);
         self.game_efficient = self.poom_efficient.clone();
+        // It's been told how ATTRACT is, on its command line.
+        self.attract_told = self.shared.attract().changes;
         match spawned {
             Ok(mut child) => {
                 // The last lines are kept, and only said if it falls over: enough to reach back past a backtrace to the panic.
@@ -1777,25 +2361,62 @@ impl Screens {
                         s.clear();
                     }
                     std::thread::spawn(move || {
+                        // Somebody's played the game that's in since it started: what it shows from then on (ROCK's races
+                        // somebody drives) isn't what it shows by itself, and never says it's over.
+                        let mut played = false;
                         for line in std::io::BufRead::lines(std::io::BufReader::new(err)).map_while(Result::ok) {
+                            // What happens in a game somebody's playing, for the PIMPBOX's achievements (achievements.rs): not for the
+                            // record, there's so much of it.
+                            if let Some((game, event)) = line.strip_prefix("pms-pimpbox: ").and_then(|said| said.split_once(" event ")).filter(|(game, _)| matches!(*game, "POOM" | "ROCK")) {
+                                crate::achievements::heard(game, event, shared.played.load(Ordering::Relaxed));
+                                continue;
+                            }
                             // What the console says for the record goes on it now: a game falling over in it doesn't end it.
                             if let Some(said) = line.strip_prefix("pms-pimpbox: ") {
                                 crate::log(format!("console: {said}"));
                                 // A game that's just been started, by the console itself or by its being switched on, is
                                 // one nobody's played yet: it's the one before it that was.
-                                if said == "POOM started" {
+                                if games_word(said, "started") {
                                     shared.played.store(false, Ordering::Relaxed);
+                                    shared.nothing_shown();
+                                    played = false;
+                                    // Whether that's ROCK in software, because the card's OpenGL fell over: for the PIMPBOX card,
+                                    // and a notice. The console's chosen and written down how it's to draw by now.
+                                    shared.rock_started(said.strip_suffix(" started"));
                                 }
-                                // Which speed demo it's showing, if any: for the PIMPBOX card.
+                                // Which speed demo it's showing, if any, for the PIMPBOX card: its own demo, or nothing, is none.
                                 if let Some(file) = said.strip_prefix("POOM shows ")
                                     && let Ok(mut demo) = shared.game_demo.lock()
                                 {
                                     *demo = crate::demos::showing(std::path::Path::new(file));
                                 }
                                 // And one somebody's pressed a key at, in the console's window, has been: however long
-                                // ago the window was opened, and whichever game was in it then.
-                                if said == "POOM played" {
+                                // ago the window was opened, and whichever game was in it then. That ends ATTRACT, too.
+                                if games_word(said, "played") {
                                     shared.played.store(true, Ordering::Relaxed);
+                                    shared.attract().played();
+                                    shared.nothing_shown();
+                                    played = true;
+                                }
+                                // A race or a demo begun, or ended (ATTRACT's rounds are so many of them, and Smart-o-Matic
+                                // waits for the end of one); and a game that won't play, which ATTRACT passes by.
+                                match console_word(said) {
+                                    Some((_, Word::Showing)) => shared.show_on.store(!played, Ordering::Relaxed),
+                                    Some((_, Word::Between)) => shared.nothing_shown(),
+                                    Some((game, Word::Shown)) => {
+                                        shared.nothing_shown();
+                                        shared.shows_ended.fetch_add(1, Ordering::Relaxed);
+                                        shared.attract().shown(game);
+                                        // One the game showed itself, for the achievements: not one the console's clock gave it.
+                                        if !said.contains("said nothing of one") {
+                                            crate::achievements::round_shown();
+                                        }
+                                    }
+                                    Some((game, Word::Fell)) => {
+                                        shared.nothing_shown();
+                                        shared.attract().fell_over(game);
+                                    }
+                                    None => {}
                                 }
                             }
                             if let Ok(mut s) = said.lock() {
@@ -1807,13 +2428,13 @@ impl Screens {
                         }
                     });
                 }
-                crate::log(format!("console: playing {}", wad.file_name().unwrap_or_default().to_string_lossy()));
+                crate::log(format!("console: playing {}", cartridge.name()));
                 self.shared.game_pid.store(child.id(), Ordering::Relaxed);
                 self.shared.played.store(false, Ordering::Relaxed);
                 self.game = Some(child);
                 self.game_off = !on;
                 self.game_video = video.to_string();
-                self.playing = Some(wad.to_path_buf());
+                self.playing = Some(cartridge.clone());
             }
             Err(e) => crate::log(format!("console: {e}")),
         }
@@ -1838,12 +2459,77 @@ impl Screens {
         std::mem::take(&mut self.spared_news)
     }
 
+    /// Whether ROCK's started in software because the graphics card's OpenGL fell over, since this was last asked, and wasn't said
+    /// before in this run: for a notice. Each fall is said, and one from before the daemon started, once.
+    pub fn take_rock_software(&self) -> Option<crate::rock::Fallback> {
+        self.shared.rock_news.lock().ok()?.take()
+    }
+
+    /// Whether ATTRACT's been stopped by somebody since this was last asked: why (they played, or picked a game), and the game
+    /// that's in the console now, by its title.
+    pub fn take_attract_news(&mut self) -> Option<(crate::cartridges::Going, String)> {
+        self.attract_news.take()
+    }
+
+    /// What ATTRACT has the console play: while it's on, the game it's showing, with what it's heard since it last looked seen
+    /// to; otherwise the one that's `chosen`. The choice written again since it last looked (in the settings: a remote's says so
+    /// itself) is a game picked, which stops it; not what's chosen changing by itself, as WADs come and go. Stopped, the game it
+    /// leaves in the console is chosen, so that it stays.
+    fn attract_game(&mut self, pimpbox: &crate::config::Pimpbox, (mut chosen, choice): crate::cartridges::Choice) -> Option<crate::cartridges::Cartridge> {
+        use crate::cartridges::Cartridge;
+        let shared = self.shared.clone();
+        let mut attract = shared.attract();
+        // One that couldn't be read just then is as it was.
+        if let Some(choice) = choice {
+            if attract.is_on() && self.choice_seen.as_ref().is_some_and(|seen| *seen != choice) {
+                attract.picked();
+            }
+            self.choice_seen = Some(choice);
+        }
+        if let Some(left) = attract.take_left().filter(|left| chosen.as_ref() != Some(left)) {
+            match crate::cartridges::choose(&left) {
+                Ok(()) => {
+                    crate::log(format!("console: ATTRACT's stopped, and {} stays in", left.name()));
+                    chosen = Some(left);
+                    // Its own choice is nobody's pick: what it wrote is only looked at, next time.
+                    self.choice_seen = None;
+                }
+                Err(e) => crate::log(format!("console: couldn't choose {}: {e}", left.name())),
+            }
+        }
+        // The games there are for it to go round: POOM, with the WAD it plays, and ROCK once it's here; not one whose sandbox
+        // couldn't be made, nor one whose program isn't here.
+        let here: Vec<Cartridge> = if attract.is_on() {
+            let poom = match &chosen {
+                Some(Cartridge::Poom(wad)) => Some(wad.clone()),
+                _ => crate::wads::chosen(),
+            };
+            let rock = crate::rock::installed().then_some(Cartridge::Rock);
+            poom.map(Cartridge::Poom).into_iter().chain(rock).filter(|c| crate::parts::here(c.part()) && !matches!(c, Cartridge::Poom(_) if self.refused.0) && !matches!(c, Cartridge::Rock if self.refused.1)).collect()
+        } else {
+            Vec::new()
+        };
+        let was = attract.showing().cloned();
+        let game = attract.game(&here, &pimpbox.attract_games, &pimpbox.attract_round, chosen.as_ref());
+        if attract.is_on() && was.is_some() && game != was
+            && let Some(to) = &game
+        {
+            crate::log(format!("console: ATTRACT goes on to {}", to.name()));
+        }
+        if let Some(why) = attract.take_news() {
+            crate::log(format!("console: ATTRACT's stopped: somebody {}", if why == crate::cartridges::Going::Played { "played" } else { "picked a game" }));
+            self.attract_news = Some((why, game.as_ref().map(Cartridge::title).unwrap_or_default()));
+        }
+        game
+    }
+
     /// Keeps the sets and the console as they should be. Every second or so. `path` is where `config` came from. `dark` is only for
     /// the Twatch sets: the console carries on as it was, whatever the display's doing. Short of memory, it isn't so lucky.
     /// `pressure.hidden`: a window covers the taskbar, so nothing on it can be seen. Sets stop drawing, and Twatch TVs do as they do
     /// with the display off.
     pub fn update(&mut self, config: &crate::config::Config, path: &Path, active: bool, battery: bool, dark: bool, pressure: crate::pressure::Pressure) {
-        let video = config.console_video.as_str();
+        let pimpbox = config.pimpbox();
+        let video = pimpbox.video.as_str();
         let hidden = pressure.hidden;
         self.shared.hidden.store(hidden, Ordering::Relaxed);
         // A game's only made way for when the settings say so.
@@ -1864,6 +2550,8 @@ impl Screens {
                 *state = sets;
             }
             self.shared.game_on.store(game_on, Ordering::Relaxed);
+            // ATTRACT, as the settings have it at the start: from then on, only its key turns it on.
+            *self.shared.attract() = crate::cartridges::Attract::new(pimpbox.attract);
         }
         self.shared.battery.store(battery, Ordering::Relaxed);
         crate::iss::follow(config, names.len(), battery);
@@ -1872,14 +2560,22 @@ impl Screens {
             crate::log(format!("TV: {} fps, as the PC is {}", if was { FPS } else { BUSY_FPS }, if was { "quiet again" } else { "busy" }));
         }
         self.shared.resting.store(!active, Ordering::Relaxed);
-        self.shared.autostart.store(config.console_autostart, Ordering::Relaxed);
-        // The game's sandbox, switched on or off: the console starts again, so that the game's started the new way.
+        self.shared.autostart.store(pimpbox.autostart, Ordering::Relaxed);
+        *self.shared.smart.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Smart::of(&config.smart_o_matic());
+        // A game's sandbox, switched on or off: the console starts again, so that the game's started the new way.
         self.poom_sandboxed = config.sandboxed(crate::sandbox::Helper::Poom);
-        // Speed demos: kept up to date while they're wanted (now and then, on a thread of its own). The console finds what plays
-        // itself, each time it starts its game.
-        crate::demos::keep_up(config, self.game.is_some() && !self.game_off);
-        if self.game.is_some() && self.game_sandboxed != self.poom_sandboxed {
-            crate::log(format!("console: the game's sandbox is switched {}: starting it again", if self.poom_sandboxed { "on" } else { "off" }));
+        self.rock_sandboxed = config.sandboxed(crate::sandbox::Helper::Rock);
+        // Speed demos: kept up to date while they're wanted (now and then, on a thread of its own), which is while POOM's in it.
+        // The console finds what plays itself, each time it starts its game.
+        let poom_on = self.game.is_some() && !self.game_off && matches!(self.playing, Some(crate::cartridges::Cartridge::Poom(_)));
+        crate::demos::keep_up(config, poom_on);
+        // Only for a game the console that's there was given: one it wasn't is given it when it's wanted, below.
+        let sandboxes = (self.poom_sandboxed, self.rock_sandboxed);
+        let switched = [("POOM", self.game_sandboxed.0 != sandboxes.0 && self.game_can.0, sandboxes.0), ("ROCK", self.game_sandboxed.1 != sandboxes.1 && self.game_can.1, sandboxes.1)];
+        if self.game.is_some()
+            && let Some((name, _, on)) = switched.iter().find(|(_, switched, _)| *switched)
+        {
+            crate::log(format!("console: {name}'s sandbox is switched {}: starting it again", if *on { "on" } else { "off" }));
             self.stop_game();
         }
         // So too when it's in efficiency mode: the console's the one that knows when its window's open.
@@ -1893,7 +2589,7 @@ impl Screens {
         }
         // Only what the settings say, unless a remote is ahead of them.
         if self.shared.video_asked.load(Ordering::Relaxed) == 0 {
-            self.shared.video.store(crate::config::CONSOLE_VIDEO.iter().position(|v| *v == config.console_video).unwrap_or(0) as u32, Ordering::Relaxed);
+            self.shared.video.store(crate::config::CONSOLE_VIDEO.iter().position(|v| *v == pimpbox.video).unwrap_or(0) as u32, Ordering::Relaxed);
         }
         self.shared.intro.store(config.tv_intro, Ordering::Relaxed);
         self.shared.intro_from.store(config.tv_intro_from, Ordering::Relaxed);
@@ -1941,13 +2637,29 @@ impl Screens {
         }
         // Looked for only with a TV to play it on: it's a listing of the folder and a read of a file, once a second at the most
         // (this runs every turn of the daemon's loop).
-        let wad = (self.falls.len() < 3 && !names.is_empty()).then(crate::wads::chosen_lately).flatten();
+        // What goes in is what's chosen, unless ATTRACT has another in it.
+        let wad = if self.falls.len() < 3 && !names.is_empty() { self.attract_game(&pimpbox, crate::cartridges::chosen_lately()) } else { None };
         self.shared.has_game.store(wad.is_some(), Ordering::Relaxed);
-        let title = wad.as_ref().and_then(|w| w.file_name()).map(|n| crate::wads::title(&n.to_string_lossy())).unwrap_or_default();
-        if let Ok(mut known) = self.shared.game_title.lock()
-            && *known != title
+        // And what the PIMPBOX card's drop-downs list: the programs that have games here, and the games of the one that's in.
+        let lists = wad.as_ref().map(|w| crate::cartridges::lists(&crate::cartridges::list_lately(), Some(w)));
+        for (known, now) in [(&self.shared.game_title, wad.as_ref().map(|w| w.title())), (&self.shared.game_program, wad.as_ref().map(|w| w.program().to_string())), (&self.shared.game_lists, lists)] {
+            let now = now.unwrap_or_default();
+            if let Ok(mut known) = known.lock()
+                && *known != now
+            {
+                *known = now;
+            }
+        }
+        // One the console that's there wasn't given (ROCK, whose data came after it): it starts again, and is given it.
+        let given = |c: &crate::cartridges::Cartridge| match c {
+            crate::cartridges::Cartridge::Poom(_) => self.game_can.0,
+            crate::cartridges::Cartridge::Rock => self.game_can.1,
+        };
+        if self.game.is_some()
+            && let Some(w) = wad.as_ref().filter(|w| !given(w))
         {
-            *known = title;
+            crate::log(format!("console: {} wasn't there when it started: starting it again", w.name()));
+            self.stop_game();
         }
         let wanted = self.shared.game_on.load(Ordering::Relaxed) && evicted.is_none();
         match wad {
@@ -1955,10 +2667,15 @@ impl Screens {
             // comes back on with the new one by itself.
             Some(wad) if self.game.is_some() && self.playing.as_ref() != Some(&wad) => {
                 if let Some(console) = self.shared.console() {
-                    console.set_info(&format!("wad\t{}\n", wad.display()));
-                    console.press(Button::ConsoleGame);
-                    crate::log(format!("console: now playing {}", wad.file_name().unwrap_or_default().to_string_lossy()));
+                    self.tell(&console, &wad);
+                    crate::log(format!("console: now playing {}", wad.name()));
                     self.shared.played.store(false, Ordering::Relaxed);
+                    // The speed demo the last one was showing isn't this one's: ROCK shows none, and POOM says when it does. Nor is
+                    // the race or demo that was on: the new one boots first.
+                    if let Ok(mut demo) = self.shared.game_demo.lock() {
+                        demo.clear();
+                    }
+                    self.shared.nothing_shown();
                     self.playing = Some(wad);
                 }
             }
@@ -1995,6 +2712,16 @@ impl Screens {
                 console.click();
             }
         }
+        // The PIMPBOX's achievements: ATTRACT's time, while it goes round with the console seen (on a TV, or in its window), and the
+        // console told of what's been unlocked, to say over its picture.
+        let console_seen = !self.game_off && self.shared.console().is_some_and(|c| c.watched_within(2000));
+        crate::achievements::watching(console_seen && self.shared.attract().is_on());
+        // ATTRACT switched on or off since the console was told: it's told now, with the game it has, which stays.
+        if (self.shared.attract().changes != self.attract_told || crate::achievements::console_news())
+            && let (Some(console), Some(game)) = (self.shared.console(), self.playing.clone())
+        {
+            self.tell(&console, &game);
+        }
         // A set whose meter went stops; a new one starts.
         let (keep, gone): (Vec<_>, Vec<_>) = std::mem::take(&mut self.sets).into_iter().partition(|(name, ..)| names.contains(&name));
         self.sets = keep;
@@ -2019,7 +2746,68 @@ mod tests {
     use super::*;
 
     #[test]
+    fn attract_hears_the_consoles_rounds_and_a_game_thats_down() {
+        // A race or a demo over, as the game says it, or as the console's clock does.
+        assert_eq!(console_word("ROCK showed race 2"), Some(("ROCK", Word::Shown)));
+        assert_eq!(console_word("POOM showed demo 1"), Some(("POOM", Word::Shown)));
+        assert_eq!(console_word("POOM showed demo 4 (it said nothing of one in 360 s awake)"), Some(("POOM", Word::Shown)));
+        // One begun: a race, a speed demo by its file, the game's own demo; and none on.
+        assert_eq!(console_word("ROCK shows a race"), Some(("ROCK", Word::Showing)));
+        assert_eq!(console_word(r"POOM shows C:\x\demos\123.lmp"), Some(("POOM", Word::Showing)));
+        assert_eq!(console_word("POOM shows its own demo"), Some(("POOM", Word::Showing)));
+        assert_eq!(console_word("POOM shows nothing"), Some(("POOM", Word::Between)));
+        assert_eq!(console_word("POOM is down: it's tried again after the notice"), Some(("POOM", Word::Fell)));
+        assert_eq!(console_word("ROCK is down: it couldn't be started"), Some(("ROCK", Word::Fell)));
+        // ROCK falling over on the card starts again in software at once: a fall alone is nothing to ATTRACT.
+        for nothing in ["ROCK fell over (exit code 0x1)", "ROCK played", "ROCK is racing", "DOOM showed demo 1", "showed race 1", "ROCK draws with the graphics card's OpenGL, at 640x400"] {
+            assert_eq!(console_word(nothing), None, "{nothing}");
+        }
+    }
+
+    /// The PIMPBOX card's warning, while ROCK's in software because the card's OpenGL fell over: one line of the TV's info, since when,
+    /// and until when for a week's; and news of it once for each fall, none for POOM, and nothing once there's no console.
+    #[test]
+    fn rock_in_software_is_one_line_of_the_cards_and_news_once() {
+        let at = |unix: u64| std::time::UNIX_EPOCH + std::time::Duration::from_secs(unix);
+        // A fall three days ago, its week ending in four: as one really is while it's said, and neither ever today (a time today is
+        // said without its date, which the other's could have in it).
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        let since = now - 3 * 24 * 3600;
+        let until = since + 7 * 24 * 3600;
+        let once = crate::rock::Fallback { since: at(since), until: at(until), once: true, sandboxed: true, why: "an access violation".into() };
+        let week = crate::rock::Fallback { once: false, ..once.clone() };
+        for (f, says_until) in [(&once, false), (&week, true)] {
+            let line = rock_software_line(f);
+            let said = line.strip_prefix("rock_software\t").and_then(|l| l.strip_suffix('\n')).expect("one line of the info");
+            assert!(!said.contains(['\t', '\n', '{']) && said.contains(&crate::local_time(since)) && !said.contains("access violation"), "{said}");
+            assert_eq!(said.contains(&crate::local_time(until)), says_until, "{said}");
+        }
+        // News: once for each fall, whatever starts in between; and what the card says goes with ROCK, and with the console.
+        let shared = Shared::default();
+        let news = || shared.rock_news.lock().unwrap().take();
+        let kept = || shared.rock_software.lock().unwrap().clone();
+        shared.rock_is(Some(once.clone()));
+        assert_eq!((news(), kept()), (Some(once.clone()), Some(once.clone())));
+        shared.rock_is(Some(once.clone()));
+        assert_eq!((news(), kept()), (None, Some(once.clone())), "the same fall, said once");
+        shared.rock_started(Some("POOM"));
+        assert_eq!((news(), kept()), (None, None), "POOM's in");
+        shared.rock_is(Some(once.clone()));
+        assert_eq!(news(), None, "ROCK back in software from the same fall");
+        let second = crate::rock::Fallback { since: at(since + 3600), until: at(until + 3600), ..week.clone() };
+        shared.rock_is(Some(second.clone()));
+        assert_eq!((news(), kept()), (Some(second.clone()), Some(second)), "a second fall, for a week");
+        shared.rock_started(None);
+        assert_eq!((news(), kept()), (None, None), "no console");
+    }
+
+    #[test]
     fn a_game_that_has_been_played_stays_until_it_is_restarted() {
+        // What the console says of either of its games: played, or only just started.
+        for (said, played) in [("POOM played", true), ("ROCK played", true), ("POOM started", false), ("ROCK showed race 2", false), ("POOM shows nothing", false), ("ROCK shows a race", false), ("DOOM played", false), ("played", false)] {
+            assert_eq!(games_word(said, "played"), played, "{said}");
+        }
+        assert!(games_word("ROCK started", "started"));
         let short = Some("RAM PRESSURE");
         assert_eq!(console_evicted(short, true, false), short, "nobody's touched it: it goes");
         assert_eq!(console_evicted(short, true, true), None, "somebody has: it stays");
@@ -2030,6 +2818,120 @@ mod tests {
         assert_eq!((sad[7], sad[8]), ("#....####....#", "#...#....#...#"));
         assert_eq!((glad[7], glad[8]), (sad[8], sad[7]));
         assert!(sad.iter().zip(glad).enumerate().all(|(i, (a, b))| *a == b || i == 7 || i == 8), "and nothing else of it changes");
+    }
+
+    fn doom2() -> crate::cartridges::Cartridge {
+        crate::cartridges::Cartridge::Poom(PathBuf::from(r"C:\w\doom2.wad"))
+    }
+
+    fn freedoom() -> crate::cartridges::Cartridge {
+        crate::cartridges::Cartridge::Poom(PathBuf::from(r"C:\w\freedoom1.wad"))
+    }
+
+    /// A game the console couldn't be started with, for want of its sandbox, is tried again a minute on, not every turn; another
+    /// game, or the sandboxes switched, at once.
+    #[test]
+    fn a_game_that_cant_be_played_is_tried_again_only_in_a_while() {
+        use crate::cartridges::Cartridge;
+        let now = Instant::now();
+        let refused = (now, Cartridge::Rock, (true, true));
+        assert!(try_again(None, &Cartridge::Rock, (true, true), now), "never refused");
+        assert!(!try_again(Some(&refused), &Cartridge::Rock, (true, true), now + Duration::from_secs(1)), "not every turn");
+        assert!(try_again(Some(&refused), &Cartridge::Rock, (true, true), now + UNPLAYABLE_AGAIN), "a minute on");
+        assert!(try_again(Some(&refused), &doom2(), (true, true), now), "another game");
+        assert!(try_again(Some(&refused), &Cartridge::Rock, (true, false), now), "ROCK's sandbox switched off");
+    }
+
+    /// The remote's next and previous game keys stop ATTRACT only when they've put another game in: with only one game, or a
+    /// choice that couldn't be written, nothing's been picked.
+    #[test]
+    fn the_remotes_game_keys_stop_attract_only_for_a_game_put_in() {
+        use crate::cartridges::{Attract, Cartridge, Going};
+        let shared = Shared::default();
+        *shared.attract() = Attract::new(true);
+        let chose = std::cell::RefCell::new(Vec::new());
+        let choose = |c: &Cartridge| {
+            chose.borrow_mut().push(c.clone());
+            Ok(())
+        };
+        pick_another(&shared, &[doom2()], false, || Some(doom2()), choose);
+        assert!(shared.attract().is_on() && chose.borrow().is_empty(), "nothing else to go to");
+        pick_another(&shared, &[doom2(), Cartridge::Rock], false, || None, choose);
+        assert!(shared.attract().is_on() && chose.borrow().is_empty(), "nothing in, to go on from");
+        pick_another(&shared, &[doom2(), Cartridge::Rock], true, || Some(doom2()), |_| Err("the disk's full".into()));
+        assert!(shared.attract().is_on(), "not chosen");
+        pick_another(&shared, &[doom2(), Cartridge::Rock], true, || Some(doom2()), choose);
+        assert_eq!((shared.attract().going(), chose.borrow().clone()), (Going::Picked, vec![Cartridge::Rock]));
+    }
+
+    /// The PIMPBOX card's PROGRAM drop-down picks a program, and its GAME drop-down a game of the program it says; either is a pick,
+    /// which stops ATTRACT. Picking what's in already changes nothing, unless ATTRACT put it there.
+    #[test]
+    fn the_cards_drop_downs_pick_a_program_or_one_of_its_games() {
+        use crate::cartridges::{Attract, Cartridge, Going};
+        use pms_screen::Pick;
+        let all = [doom2(), freedoom(), Cartridge::Rock];
+        let chose = std::cell::RefCell::new(Vec::new());
+        let choose = |c: &Cartridge| {
+            chose.borrow_mut().push(c.clone());
+            Ok(())
+        };
+        let taken = || std::mem::take(&mut *chose.borrow_mut());
+        let shared = Shared::default();
+        // ATTRACT off: POOM's in, playing Doom II.
+        for (pick, then) in [
+            (Pick::Program(0), vec![]),
+            (Pick::Game { program: 0, game: 0 }, vec![]),
+            (Pick::Program(1), vec![Cartridge::Rock]),
+            (Pick::Game { program: 0, game: 1 }, vec![freedoom()]),
+            (Pick::Game { program: 1, game: 0 }, vec![Cartridge::Rock]),
+            (Pick::Program(2), vec![]),
+            (Pick::Game { program: 0, game: 2 }, vec![]),
+        ] {
+            pick_from_card(&shared, pick, &all, || Some(doom2()), || Some(doom2()), choose);
+            assert_eq!(taken(), then, "{pick:?}");
+        }
+        assert_eq!(shared.attract().going(), Going::Off);
+        // ATTRACT on, showing ROCK (where it started, from the one that was chosen): POOM is the WAD it plays, and stops it.
+        *shared.attract() = Attract::new(true);
+        shared.attract().game(&[doom2(), Cartridge::Rock], &["rock".into(), "poom".into()], &Default::default(), Some(&Cartridge::Rock));
+        assert_eq!(shared.attract().showing(), Some(&Cartridge::Rock));
+        pick_from_card(&shared, Pick::Program(0), &all, || Some(doom2()), || Some(freedoom()), choose);
+        assert_eq!((taken(), shared.attract().going()), (vec![freedoom()], Going::Picked));
+        // ROCK picked while ATTRACT has it in: it's picked, and stays.
+        *shared.attract() = Attract::new(true);
+        shared.attract().game(&[doom2(), Cartridge::Rock], &["rock".into(), "poom".into()], &Default::default(), Some(&Cartridge::Rock));
+        pick_from_card(&shared, Pick::Program(1), &all, || Some(doom2()), || Some(doom2()), choose);
+        assert_eq!((taken(), shared.attract().going()), (vec![Cartridge::Rock], Going::Picked));
+        // A choice that couldn't be written is no pick.
+        *shared.attract() = Attract::new(true);
+        pick_from_card(&shared, Pick::Program(1), &all, || Some(doom2()), || Some(doom2()), |_| Err("the disk's full".into()));
+        assert!(shared.attract().is_on());
+    }
+
+    /// ATTRACT stops for a game chosen (the choice written again, in the settings), and not for what's chosen changing by itself:
+    /// a WAD that's come or gone, which changes the one POOM would play, or ROCK's data, when there's no WAD. Nor for a choice
+    /// that couldn't be read just then.
+    #[test]
+    fn attract_stops_for_a_game_chosen_and_not_for_one_that_changes_by_itself() {
+        use crate::cartridges::{Attract, Cartridge, Going};
+        let mut screens = Screens::default();
+        *screens.shared.attract() = Attract::new(true);
+        let pimpbox = crate::config::Pimpbox::default();
+        let nothing = Some(String::new());
+        screens.attract_game(&pimpbox, (Some(doom2()), nothing.clone()));
+        screens.attract_game(&pimpbox, (Some(freedoom()), nothing.clone()));
+        screens.attract_game(&pimpbox, (Some(Cartridge::Rock), nothing.clone()));
+        screens.attract_game(&pimpbox, (Some(Cartridge::Rock), None));
+        assert!(screens.shared.attract().is_on() && screens.take_attract_news().is_none(), "nobody chose");
+        screens.attract_game(&pimpbox, (Some(freedoom()), Some("freedoom1.wad".into())));
+        assert_eq!(screens.shared.attract().going(), Going::Picked);
+        assert!(matches!(screens.take_attract_news(), Some((Going::Picked, title)) if title == freedoom().title()));
+        // Off, a choice is only seen: switched on again, it's nothing new.
+        screens.attract_game(&pimpbox, (Some(doom2()), Some("doom2.wad".into())));
+        screens.shared.attract().press(None);
+        screens.attract_game(&pimpbox, (Some(doom2()), Some("doom2.wad".into())));
+        assert!(screens.shared.attract().is_on());
     }
 
     const W: usize = 64;
@@ -2067,8 +2969,13 @@ mod tests {
     /// A set left to itself for `ms`, as its thread runs it at 60 a second: resting between frames (`rest_after`), or not at all.
     /// How many times it woke, and the pictures it sent, each with when.
     fn left_alone(tv: &mut Tv, ms: u64, resting: bool) -> (usize, Vec<(u64, Vec<u8>)>) {
+        left_alone_from(tv, 1_764_000_000_000, ms, resting)
+    }
+
+    /// The same, from the wall clock's `start`.
+    fn left_alone_from(tv: &mut Tv, start: u64, ms: u64, resting: bool) -> (usize, Vec<(u64, Vec<u8>)>) {
         let (mut px, mut sent, mut wakes) = (vec![0; W * H * 4], Vec::new(), 0);
-        let (start, mut now, mut last) = (1_764_000_000_000, 1_764_000_000_000, 1_764_000_000_000);
+        let (mut now, mut last) = (start, start);
         while now < start + ms {
             tv.set_clock(now);
             let drew = tv.frame((now - last).min(REST_MS + 100) as i64, W, H, &mut px, None);
@@ -2176,6 +3083,25 @@ mod tests {
     }
 
     #[test]
+    fn a_set_made_as_the_daemon_starts_joins_ptvs_show_where_the_clock_has_it() {
+        // Starting the daemon counts as tuning in (`Tv::new` tunes, and tuning starts Number One over as tuned in): a set made five
+        // seconds into the clock's ident joins it where it's got to, as a set back on the channel does, not from its start.
+        use crate::iss::{CLOCK, NumberOne, Prog, TEST_NOW, When};
+        let slot = CLOCK.iter().find(|(_, p)| *p == Prog::Ident).map(|(at, _)| *at).unwrap();
+        TEST_NOW.with(|t| t.set(Some(When { day: 20_000, hour: 9, second: slot + 5, often: 0, seen: true, back: (0, 0), now_ms: 1_795_000_005_000 })));
+        let mut started = Tv::new(3, Kept { channel: ISS, shuffle: false, on: true }, false);
+        let (mut back, mut cold) = (NumberOne::default(), NumberOne::default());
+        back.restart();
+        let (mut a, mut b, mut c) = (vec![0; W * H * 4], vec![0; W * H * 4], vec![0; W * H * 4]);
+        started.iss.frame(20, &mut Canvas { w: W, h: H, px: &mut a }, false, true);
+        back.frame(20, &mut Canvas { w: W, h: H, px: &mut b }, false, true);
+        cold.frame(20, &mut Canvas { w: W, h: H, px: &mut c }, false, true);
+        TEST_NOW.with(|t| t.set(None));
+        assert!(started.iss.bumping() && a == b, "joined, as a set tuned in is");
+        assert!(cold.bumping() && a != c, "a set that was never tuned in has it from its start");
+    }
+
+    #[test]
     fn what_moves_wakes_as_often_as_it_moves() {
         // The crab: every frame.
         let (woke, _) = left_alone(&mut on(3, false), 2_000, true);
@@ -2192,6 +3118,23 @@ mod tests {
     }
 
     #[test]
+    fn p_and_d_moves_every_frame_where_its_pictures_go_straight_and_twenty_a_second_where_they_dont() {
+        // Left alone from a moment in its charts, with the ticker up: there, its picture moves every frame.
+        let start = crate::money::in_the_charts(1_764_000_000_000, 13_500);
+        let mut straight = on(MONEY, false);
+        straight.set_straight(true);
+        let (woke, sent) = left_alone_from(&mut straight, start, 1_000, true);
+        assert!(sent.len() >= 55 && woke <= sent.len() + 3, "{} pictures, {woke} wakes", sent.len());
+        let mut through = on(MONEY, false);
+        let (woke, sent) = left_alone_from(&mut through, start, 1_000, true);
+        assert!((18..=22).contains(&sent.len()) && woke <= 2 * sent.len() + 2, "{} pictures, {woke} wakes", sent.len());
+        // With nobody at the PC, it holds.
+        through.set_here(false);
+        let (_, sent) = left_alone_from(&mut through, start, 1_000, true);
+        assert!(sent.is_empty(), "{} pictures", sent.len());
+    }
+
+    #[test]
     fn static_is_different_every_frame() {
         let (mut tv, mut a, mut b) = (on(4, false), vec![0; W * H * 4], vec![0; W * H * 4]);
         tv.frame(DT, W, H, &mut a, None);
@@ -2204,8 +3147,9 @@ mod tests {
         let (mut tv, mut px) = (on(3, false), vec![0; W * H * 4]);
         let start = tv.color;
         let (mut lit, mut changed) = (0, false);
-        for _ in 0..1200 {
+        for i in 0..1200 {
             tv.left = 10_000;
+            tv.set_clock(1_795_000_000_000 + i * DT as u64);
             tv.frame(DT, W, H, &mut px, None);
             let shape = tv.shape.as_ref().expect("the logo decodes");
             assert!(tv.logo.0 + shape.width as f32 <= W as f32 + 0.5 && tv.logo.1 + shape.height as f32 <= H as f32 + 0.5);
@@ -2214,6 +3158,62 @@ mod tests {
         }
         assert!(lit > 50, "{lit}");
         assert!(changed);
+    }
+
+    /// Two sets on `channel`: one stays, the other goes to the test card at the wall clock's `from` plus a second and comes back
+    /// five seconds later. Each frame, once the one that came back has had its static and its number (a tenth of a second over),
+    /// `check` is given both, after both have drawn the same moment.
+    fn leave_and_come_back(channel: u32, mut check: impl FnMut(&Tv, &[u8], &Tv, &[u8])) {
+        let from = 1_795_000_000_000u64;
+        let (mut stayed, mut left) = (on(channel, false), on(channel, false));
+        let (mut a, mut b) = (vec![0; W * H * 4], vec![0; W * H * 4]);
+        let (leave, back) = (from + 1_000, from + 6_000);
+        let settled = back + (SNOW + NUMBER) as u64 + 100;
+        let (mut t, mut gone, mut returned) = (from, false, false);
+        while t < settled + 5_000 {
+            if t >= leave && !gone {
+                left.pick(2);
+                gone = true;
+            }
+            if t >= back && !returned {
+                assert_eq!(left.channel(), 2, "it left");
+                left.pick(channel);
+                returned = true;
+            }
+            for (tv, px) in [(&mut stayed, &mut a), (&mut left, &mut b)] {
+                tv.set_clock(t);
+                tv.frame(DT, W, H, px, None);
+            }
+            if t >= settled {
+                check(&stayed, &a, &left, &b);
+            }
+            t += DT as u64;
+        }
+    }
+
+    #[test]
+    fn the_crab_goes_on_while_nobody_watches_it() {
+        // Until 2 December 2026 the crab moved only while a set showed it: one that left for five seconds came back to it where
+        // it had left it, five seconds behind the one that stayed. Now it's where the clock has it, the same on both.
+        let mut frames = 0;
+        leave_and_come_back(3, |stayed, a, left, b| {
+            assert_eq!((stayed.logo, stayed.color), (left.logo, left.color));
+            assert!(a == b, "the same picture");
+            frames += 1;
+        });
+        assert!(frames > 100);
+    }
+
+    #[test]
+    fn captain_midnights_tape_rolls_on_while_nobody_watches_it() {
+        // Its rolling band, where the wall clock has it: on the set that came back, where it is on the one that stayed. (The rows
+        // that slip and the band's noise are each set's own static, as channel 4's are.)
+        let mut frames = 0;
+        leave_and_come_back(MIDNIGHT_CHANNEL, |stayed, _, left, _| {
+            assert_eq!(stayed.tape, left.tape);
+            frames += 1;
+        });
+        assert!(frames > 100);
     }
 
     #[test]
@@ -2247,15 +3247,17 @@ mod tests {
     fn up_and_down_go_round_every_channel_with_or_without_a_game() {
         let mut tv = on(2, false);
         let mut seen = vec![];
-        for _ in 0..6 {
+        for _ in 0..7 {
             tv.press(Button::ChannelUp);
             seen.push(channel(&tv));
         }
-        assert_eq!(seen, [3, 4, 5, 37, 304, 1295]);
+        assert_eq!(seen, [3, 4, 5, 37, 304, 401, 1295]);
         tv.press(Button::ChannelUp);
         assert_eq!(channel(&tv), 2);
         tv.press(Button::ChannelDown);
         assert_eq!(channel(&tv), 1295);
+        tv.press(Button::ChannelDown);
+        assert_eq!(channel(&tv), MONEY);
         tv.press(Button::ChannelDown);
         assert_eq!(channel(&tv), GAME);
         tv.press(Button::ChannelDown);
@@ -2422,7 +3424,7 @@ mod tests {
 
     #[test]
     fn every_channel_is_worth_what_we_say() {
-        assert_eq!(CHANNELS.map(dwell), [2, 22, 2, 69, 37, 67, 13].map(|s| s * SECOND));
+        assert_eq!(CHANNELS.map(dwell), [2, 22, 2, 69, 37, 67, 41, 13].map(|s| s * SECOND));
         assert!(CHANNELS.iter().all(|c| DWELL.iter().any(|(d, _)| d == c)), "none is left to the fallback");
     }
 
@@ -2456,6 +3458,80 @@ mod tests {
             let landed: Vec<u32> = moves(&mut shuffling(seed), 1_000_000, 5 * 60 * SECOND).into_iter().map(|(.., to)| to).collect();
             assert!(landed.len() > 5 && !landed.contains(&ISS) && !landed.contains(&GAME), "{landed:?}");
         }
+    }
+
+    /// `[smart_o_matic]`: each channel's stay, as said, or as usual where it isn't; and the random while more, none, or as much
+    /// again as the settings say.
+    #[test]
+    fn the_settings_say_how_long_smart_o_matic_stays_and_how_much_longer() {
+        assert_eq!(Smart::default(), Smart::of(&crate::config::SmartOMatic::default()));
+        let mut settings = crate::config::SmartOMatic::default();
+        settings.seconds.insert("3".into(), 10);
+        settings.seconds.remove("5");
+        settings.extra_percent = 0;
+        let smart = Smart::of(&settings);
+        assert_eq!((smart.stay(3), smart.stay(5), smart.stay(GAME)), (10 * SECOND, 69 * SECOND, 67 * SECOND));
+        // No while more: its time exactly, each time.
+        for seed in 1..10 {
+            let mut tv = Tv::new(seed, Kept { channel: 3, shuffle: true, on: true }, false);
+            tv.set_smart(smart);
+            assert_eq!(moves(&mut tv, 1_000_000, 11 * SECOND).first().map(|m| (m.0 - 1_000_000, m.1)), Some((10 * SECOND, 3)));
+        }
+        // Up to as long again: from 10 seconds to 20, all of it used.
+        settings.extra_percent = 100;
+        let stays: Vec<u64> = (1..40)
+            .filter_map(|seed| {
+                let mut tv = Tv::new(seed, Kept { channel: 3, shuffle: true, on: true }, false);
+                tv.set_smart(Smart::of(&settings));
+                moves(&mut tv, 1_000_000, 21 * SECOND).first().map(|m| m.0 - 1_000_000)
+            })
+            .collect();
+        assert!(stays.len() == 39 && stays.iter().all(|s| (10 * SECOND..=20 * SECOND + STEP).contains(s)), "{stays:?}");
+        assert!(stays.iter().any(|s| *s > 16 * SECOND), "{stays:?}");
+    }
+
+    /// On the console's channel, past its time, Smart-o-Matic stays for the race or demo on the screen to end: and goes as one
+    /// does, even with the next begun at once; at once, with none on; and no more than WAIT_AT_MOST late for one that never ends.
+    /// Not as the settings say otherwise, nor with the console's picture not up.
+    #[test]
+    fn smart_o_matic_waits_on_the_console_for_the_race_or_demo_on_it_to_end() {
+        let (start, most) = (1_000_000, dwell(GAME) * 3 / 2 + 2 * STEP);
+        let on_console = |seed: u32, smart: Smart, shows: Shows| {
+            let mut tv = Tv::new(seed, Kept { channel: GAME, shuffle: true, on: true }, true);
+            tv.set_game(true, true);
+            (tv.console, tv.smart, tv.shows) = (true, smart, shows);
+            tv
+        };
+        let on = |ended| Shows { on: true, ended };
+        // A race on, past its time: it stays until it's over, and then goes at once.
+        let mut tv = on_console(3, Smart::default(), on(0));
+        assert_eq!(moves(&mut tv, start, most + 60 * SECOND), [], "it waits");
+        tv.set_shows(Shows { on: false, ended: 1 });
+        let later = start + most + 60 * SECOND;
+        assert_eq!(moves(&mut tv, later, SECOND).first().map(|m| (m.0, m.1)), Some((later, GAME)), "and goes as it's over");
+        // The next race begun at once, as ROCK's are: the one it waited for is over all the same.
+        let mut tv = on_console(4, Smart::default(), on(5));
+        assert_eq!(moves(&mut tv, start, most + 30 * SECOND), []);
+        tv.set_shows(on(6));
+        let later = start + most + 30 * SECOND;
+        assert_eq!(moves(&mut tv, later, SECOND).first().map(|m| (m.0, m.1)), Some((later, GAME)));
+        // None on (POOM on its title, or a page): it goes when its time's up, as anywhere.
+        for seed in 5..15 {
+            let mut tv = on_console(seed, Smart::default(), Shows { on: false, ended: 3 });
+            let stayed = moves(&mut tv, start, most + SECOND).first().map(|m| m.0 - start);
+            assert!(stayed.is_some_and(|s| (dwell(GAME)..=most).contains(&s)), "{stayed:?}");
+        }
+        // One that never ends holds it no more than WAIT_AT_MOST past its time.
+        let mut tv = on_console(6, Smart::default(), on(0));
+        let stayed = moves(&mut tv, start, most + WAIT_AT_MOST + SECOND).first().map(|m| m.0 - start);
+        assert!(stayed.is_some_and(|s| (dwell(GAME) + WAIT_AT_MOST..=most + WAIT_AT_MOST).contains(&s)), "{stayed:?}");
+        // Told not to wait, it goes when its time's up, race or no race; and so it does with the console's picture not up.
+        let settings = crate::config::SmartOMatic { wait_for_the_end: false, ..Default::default() };
+        let mut tv = on_console(7, Smart::of(&settings), on(0));
+        assert!(moves(&mut tv, start, most + SECOND).first().is_some_and(|m| m.1 == GAME));
+        let mut tv = on_console(8, Smart::default(), on(0));
+        tv.console = false;
+        assert!(moves(&mut tv, start, most + SECOND).first().is_some_and(|m| m.1 == GAME));
     }
 
     #[test]
@@ -2627,7 +3703,7 @@ mod tests {
         tv.start_intro(INTRO_FROM, INTRO_TO);
         assert!(!tv.intro.is_empty() && tv.shuffle, "no game needed");
         assert_eq!(intro(3, 5), [(3, INTRO_MS), (4, INTRO_MS)]);
-        assert_eq!(intro(4, 2), [(4, INTRO_MS), (5, INTRO_MS), (ISS, INTRO_MS), (GAME, INTRO_MS), (MIDNIGHT_CHANNEL, INTRO_MIDNIGHT_MS)], "round past the top");
+        assert_eq!(intro(4, 2), [(4, INTRO_MS), (5, INTRO_MS), (ISS, INTRO_MS), (GAME, INTRO_MS), (MONEY, INTRO_MS), (MIDNIGHT_CHANNEL, INTRO_MIDNIGHT_MS)], "round past the top");
         assert!(intro(5, 5).is_empty(), "starting where it ends: it just goes there");
         assert_eq!(intro(77, 99), intro(INTRO_FROM, INTRO_TO), "channels there aren't are the usual ones");
         let mut tv = Tv::new(3, Kept::default(), false);

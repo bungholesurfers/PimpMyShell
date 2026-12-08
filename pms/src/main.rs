@@ -14,6 +14,9 @@
 //!                                one of Number One's bumps on TV channel 37, now: ident-tumble, homage-orbit and so on (or
 //!                                just tumble, orbit), a show (news, metal, throne, crib), or the next of them all; on the
 //!                                TV called <tv>, or every TV
+//!   pms attract [<tv>]           ATTRACT's key on the PIMPBOX card, pressed: on, or off (on the TV called <tv>, or the first)
+//!   pms attract key [<number>]   a key at the PIMPBOX's game, as if pressed at its window (the game's number for it: Enter,
+//!                                13, unless it's said), for trying what playing does to ATTRACT
 //!   pms card standard|pimped|ptv-fill|ptv-drain
 //!                                a sample notification card of that kind in the taskbar, now, as the settings' Test buttons show:
 //!                                the plain one, the gold one, PTV's "somebody went" and PTV's "tank flushed"; the daemon shows it
@@ -117,6 +120,7 @@ fn run() -> Result<()> {
         Some("sandbox") if arg(1) == Some("off") => pms::sandbox::take_all_down().map(|()| println!("every sandbox is taken down")).map_err(Into::into),
         Some("demo") => demo(arg(1)),
         Some("bump") => pms::iss::bump_now(arg(1), arg(2)).map(|s| println!("{s}")).map_err(Into::into),
+        Some("attract") => pms::tv::attract_by_hand(arg(1), arg(2)).map(|s| println!("{s}")).map_err(Into::into),
         Some("card") => match arg(1).and_then(pms::notices::Sample::from_name) {
             Some(kind) => daemon::sample_card(kind).map(|s| println!("{s}")).map_err(Into::into),
             None => Err(format!("pms card {}", pms::notices::Sample::ALL.map(|kind| kind.name()).join("|")).into()),

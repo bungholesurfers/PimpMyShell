@@ -9,6 +9,7 @@
 
 #![windows_subsystem = "windows"]
 
+mod events;
 mod unix;
 /// What we changed in the engine, tested here, where it links with the C functions it needs (`unix`).
 #[cfg(test)]
@@ -138,18 +139,35 @@ fn tap(key: u8) {
     });
 }
 
-/// Which of the `given` demos the engine's playing just now, if it's playing one of them: they're its DEMO1 and on (`-demos`),
-/// in the order they were given. Its own (beyond those given) aren't any of them.
-fn showing_demo(given: usize) -> Option<usize> {
+/// Which demo the engine's playing just now, if it's playing one: its DEMO lump's number, from 1. The demos it was given
+/// (`-demos`) are its DEMO1 and on, in the order they were given; any after those are the game's own.
+fn playing_demo() -> Option<usize> {
     unsafe {
         let name = room::doom::g_game::defdemoname;
         if room::doom::g_game::demoplayback == 0 || name.is_null() {
             return None;
         }
         let name = std::ffi::CStr::from_ptr(name).to_string_lossy().to_ascii_lowercase();
-        let n: usize = name.strip_prefix("demo")?.parse().ok()?;
-        (1..=given).contains(&n).then(|| n - 1)
+        name.strip_prefix("demo")?.parse().ok()
     }
+}
+
+/// What it says of the demo it's playing (`playing_demo`), having been given `given`: `showing demo <n>` for the `n`th of those
+/// (from 0), `showing its own demo <n>` for the game's own DEMO<n>, and `showing no demo` with none (its title, a page, or a
+/// game somebody's playing).
+fn showing_words(playing: Option<usize>, given: usize) -> String {
+    match playing {
+        Some(n) if (1..=given).contains(&n) => format!("pms-poom: showing demo {}", n - 1),
+        Some(n) => format!("pms-poom: showing its own demo {n}"),
+        None => "pms-poom: showing no demo".to_string(),
+    }
+}
+
+/// Whether a demo's been shown to its end, from what was playing (`was`) to what is (`now`): one was, and now there's another
+/// (Ultimate Doom's last two come one after the other), or none. Whether it was somebody playing that ended it is the caller's
+/// to say.
+fn demo_over(was: Option<usize>, now: Option<usize>) -> bool {
+    was.is_some() && was != now
 }
 
 /// Ends this process, as it ends when the console does.
@@ -266,19 +284,27 @@ fn main() {
     // The game moves 35 times a second, and drawing more often than that shows nothing new.
     let mut next = Instant::now();
     let mut resting = true;
-    // Which of the demos it was given it's showing, said to the console as that changes (for the PIMPBOX card to say whose run
-    // it is): `pms-poom: showing demo <n>`, counting from 0, or `showing no demo`.
+    // Which demo it's showing, by its DEMO lump's number, said to the console as that changes (`showing_words`: for the PIMPBOX
+    // card to say whose run it is, and for Smart-o-Matic to wait for the end of).
     let mut showing: Option<Option<usize>> = None;
     // What the console said while it rested, which woke it: taken first, before what's said since.
     let mut woken: Option<Said> = None;
+    // How many demos of its title loop it's shown to their end, whichever they were, the speed demos it was given or the game's
+    // own: said each time, for ATTRACT, whose round is so many (`pms-poom: attract: shown <n>`, from 1). Until 2026-11-30 this was
+    // said each time the title loop had gone all the way round.
+    let mut rounds = 0u32;
+    // What happens in a game somebody's playing, for the PIMPBOX's achievements: `pms-poom: event ...` (events.rs).
+    let mut events = events::Events::new(&unsafe { events::look() });
     loop {
-        let now_showing = showing_demo(demos.len());
+        let now_showing = playing_demo();
         if showing != Some(now_showing) {
-            showing = Some(now_showing);
-            match now_showing {
-                Some(n) => eprintln!("pms-poom: showing demo {n}"),
-                None => eprintln!("pms-poom: showing no demo"),
+            // One over, as the title loop goes on: not one somebody ended by starting a game.
+            if demo_over(showing.flatten(), now_showing) && !in_game() {
+                rounds += 1;
+                eprintln!("pms-poom: attract: shown {rounds}");
             }
+            showing = Some(now_showing);
+            eprintln!("{}", showing_words(now_showing, demos.len()));
         }
         for said in woken.take().into_iter().chain(said.try_iter()) {
             match said {
@@ -316,6 +342,10 @@ fn main() {
             continue;
         }
         room::doom::d_main::doomgeneric_Tick();
+        let (now, kills) = unsafe { (events::look(), events::kills_since(events.killed())) };
+        for event in events.after(now, &kills) {
+            eprintln!("pms-poom: event {event}");
+        }
         next += FRAME;
         let now = Instant::now();
         if next > now {
@@ -323,5 +353,24 @@ fn main() {
         } else {
             next = now;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{demo_over, showing_words};
+
+    /// The title loop: the title, a demo, a page, a demo, a page, a demo, and for The Ultimate Doom and Final Doom a fourth demo
+    /// straight after the third. Each demo's over as the next part comes, a page or the fourth demo; and what's said of each, the
+    /// speed demos it was given by their place, the game's own by their number.
+    #[test]
+    fn each_demo_of_the_title_loop_is_said_and_so_is_its_end() {
+        let loop_of = [None, Some(1), None, Some(2), None, Some(3), Some(4), None];
+        let over: Vec<bool> = loop_of.windows(2).map(|w| demo_over(w[0], w[1])).collect();
+        assert_eq!(over, [false, true, false, true, false, true, true]);
+        assert!(!demo_over(None, None) && !demo_over(Some(2), Some(2)));
+        let said: Vec<String> = [Some(1), Some(2), Some(3), None].iter().map(|d| showing_words(*d, 2)).collect();
+        assert_eq!(said, ["pms-poom: showing demo 0", "pms-poom: showing demo 1", "pms-poom: showing its own demo 3", "pms-poom: showing no demo"]);
+        assert_eq!(showing_words(Some(1), 0), "pms-poom: showing its own demo 1", "given none, every demo's its own");
     }
 }

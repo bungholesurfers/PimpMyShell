@@ -1,7 +1,9 @@
 //! Client side of PimpMyShell: talking to the TAP inside explorer, injecting it, and the pieces the
 //! daemon is built from (config, perf-counter sampler, microphone watcher).
 
+pub mod achievements;
 pub mod activity;
+pub mod cartridges;
 pub mod config;
 pub mod cores;
 mod layers;
@@ -14,6 +16,7 @@ pub mod explorer;
 pub mod fetch;
 pub mod games;
 mod expr;
+mod feed;
 mod hotmic;
 pub mod iss;
 mod lastrun;
@@ -25,12 +28,16 @@ pub mod signing;
 pub mod system;
 mod load;
 pub mod parts;
+mod gpu;
+mod gpu3d;
+mod money;
 mod pimpcast;
 mod straight;
 pub mod pressure;
 pub mod problem;
 pub mod procs;
 pub mod relay;
+pub mod rock;
 pub mod sandbox;
 pub mod streamlink;
 pub mod tops;
@@ -39,11 +46,13 @@ pub mod tv;
 pub mod twatch;
 pub mod wads;
 pub mod notices;
+pub mod novideo;
 mod toasts;
 mod tray;
 pub mod update;
 pub mod version;
 pub mod watchdog;
+pub mod weather;
 
 use std::fs::File;
 use std::path::Path;
@@ -53,6 +62,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 /// What PimpMyShell says, in every language it speaks: the texts, compiled in (pms-lang, from `lang/`).
 pub use pms_lang as lang;
 pub use pms_tap::ipc::quote;
+/// A time (seconds since 1970) as Windows says it where you are, with its date if that isn't today: for the settings too.
+pub use lastrun::local_time;
 /// The question software update asks once (examples/dialogs.rs shows it).
 pub use tray::{ask_click, update_question};
 use pms_tap::ipc::{OLD_PIPE_NAME, pipe_name, read_frame, write_frame};

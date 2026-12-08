@@ -223,8 +223,7 @@ fn unwatch(glow: &mut Glow) {
 
 /// Take an app's color again in `ms`: its icon may have changed (a new picture, or a click that starts the app).
 fn later(key: Key, ms: u64) {
-    std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(ms));
+    crate::later::after(std::time::Duration::from_millis(ms), move || {
         let Some(ctx) = crate::CTX.get() else { return };
         let handler = windows::UI::Core::DispatchedHandler::new(move || crate::guard(|| {
             let _ = std::panic::catch_unwind(|| recolor(key));

@@ -9,6 +9,9 @@
 //!   pgo_poke keys <key[:ms]>..         keys for the PIMPBOX's window, each held `ms` (120 if not said): esc enter up down left right
 //!                                      fire use tab, or wait:ms
 //!   pgo_poke close                     closes the PIMPBOX's window, as its close button does
+//!   pgo_poke pimper <screen> <seconds> the Media Pimper's picture asked of a set for that long, as its card does while it's up
+//!   pgo_poke novideo                   NOVIDEO's window, as the settings' P&D page asks the daemon for it
+//!   pgo_poke close-novideo             closes NOVIDEO's window, as its close button does
 
 use std::time::Duration;
 
@@ -38,7 +41,15 @@ fn main() {
         },
         Some("keys") => keys(&args[1..]),
         Some("close") => pimpbox().map(|h| drop(unsafe { PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0)) })),
-        _ => Err("pgo_poke wad | press <screen> <button> | tune <screen> <channel> | click <screen> | keys <key[:ms]>.. | close".into()),
+        Some("pimper") => match (arg(1), arg(2).and_then(|s| s.parse::<u64>().ok())) {
+            (Some(name), Some(seconds)) => Screen::open(name).map(|s| pimper(&s, seconds)),
+            _ => Err("pimper <screen> <seconds>".into()),
+        },
+        Some("novideo") => pms::novideo::ask_daemon(),
+        Some("close-novideo") => unsafe { FindWindowW(w!("PimpMyShellNovideo"), None) }
+            .map_err(|_| "NOVIDEO's window isn't open".to_string())
+            .map(|h| drop(unsafe { PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0)) })),
+        _ => Err("pgo_poke wad | press <screen> <button> | tune <screen> <channel> | click <screen> | keys <key[:ms]>.. | close | pimper <screen> <seconds> | novideo | close-novideo".into()),
     };
     if let Err(e) = result {
         eprintln!("pgo_poke: {e}");
@@ -63,6 +74,17 @@ fn wad() -> Result<(), String> {
     pms::wads::choose("freedoom1.wad")?;
     println!("Freedoom: {}", path.display());
     Ok(())
+}
+
+/// The Media Pimper's picture (720 by 480, a capture's: pms-tap's pimper.rs) asked of `screen` for `seconds`, kept asked for
+/// every half second as its card does, and let go of after.
+fn pimper(screen: &Screen, seconds: u64) {
+    screen.want_preview(720, 480);
+    for _ in 0..seconds * 2 {
+        screen.watch();
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    screen.want_preview(0, 0);
 }
 
 fn button(name: &str) -> Option<Button> {

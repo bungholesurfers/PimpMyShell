@@ -868,6 +868,19 @@ mod tests {
         assert_eq!((f.across.clone(), f.down.clone()), { let g = flight(Kind::Fill, total); (g.across, g.down) });
     }
 
+    /// However long the settings keep PTV's cards up (`ptv_went_ms`, `ptv_flushed_ms`: 7 and 50 s unless they say), the ball's
+    /// flight lasts the card's time, to within one of its samples (the sea's `Level` runs over the whole of it by itself).
+    #[test]
+    fn the_flight_lasts_as_long_as_the_card_does() {
+        for kind in [Kind::Fill, Kind::Drain] {
+            for total in [1.0, 4.0, 7.0, 25.0, 50.0, 120.0, 300.0] {
+                let f = flight(kind, total);
+                let flown = (f.across.len() - 1) as f32 / f.hz;
+                assert!((flown - total).abs() <= 1.0 / f.hz + 1e-3, "{kind:?} over {total} s flies {flown} s");
+            }
+        }
+    }
+
     #[test]
     fn over_a_draining_sea_the_ball_has_weight_until_it_is_aground_and_then_bounces_off_the_floor_and_floats_on() {
         let total = 8.0;

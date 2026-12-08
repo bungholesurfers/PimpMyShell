@@ -11,33 +11,46 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+mod earth;
 mod ktime;
 mod ktime_etw;
+mod rock;
+mod room;
 mod sweep;
 
 use sweep::JSON;
 
 const USAGE: &str = "\
 cargo xtask <task>:
-  build                release build of every exe and the TAP: target/release
-  check                clippy (warnings are errors) and the tests, the PIMPBOX's own too; and that every handler in
-                       the TAP runs through its guard
+  build [--no-rock]    release build of every exe and the TAP: target/release. ROCK (pms-rock.exe, the PIMPBOX's Cro-Mag
+                       Rally) is C and C++, and wants Visual Studio's compiler and CMake: --no-rock builds the rest
+  check [--no-rock]    clippy (warnings are errors) and the tests, the PIMPBOX's own too; that every handler in the TAP
+                       runs through its guard; and ROCK built, importing only what it may
+  rock [--reindex]     ROCK alone: its pinned source fetched into target/rock-src, patched, built into target/poom/release,
+                       and its imports and defences checked. --reindex first writes each patch's index lines and hunk
+                       headers as it applies (after a patch is changed by hand)
   installer [--no-build] [--pgo] [--install]
                        build the release exes (unless --no-build; with --pgo, the optimised build from the kept
                        profile), package them with Inno Setup 6 into target/installer/pms-setup-VERSION.exe,
                        and with --install install it silently over the installed copy
   pgo [SECONDS]        the whole PGO pass: pgo-instrument, pgo-train, pgo-merge, pgo-build (about 20 minutes)
-  pgo-instrument       the instrumented build (the daemon, the TAP, pms-fetch and the settings, and the PIMPBOX's) into
-                       target/pgo-instrumented
-  pgo-train [SECONDS]  runs it on this taskbar for SECONDS (default 240, and about 215 at least) with pgo/train.toml:
+  pgo-instrument       the instrumented build (the daemon, the TAP, pms-fetch, the settings, Twatch TV's player,
+                       NOVIDEO's tracers, and the PIMPBOX's) into target/pgo-instrumented
+  pgo-train [SECONDS]  runs it on this taskbar for SECONDS (default 240, and about 265 at least) with pgo/train.toml:
                        every kind of meter, three TVs (THC's box crashing, PTV's shows, a news flash and a flush from a
-                       staged tank), the hot-mic alert, notifications and every kind of card, the settings window,
-                       Freedoom fetched (through your proxy, as your settings say) and played in the PIMPBOX. A running
+                       staged tank, Number One's park, the Media Pimper's picture), Twatch TV on a stand-in stream from
+                       this PC, the hot-mic alert, notifications and every kind of card, every page of the settings,
+                       NOVIDEO tracing a stand-in for Lena, Freedoom fetched (through your proxy, as your settings say)
+                       and played in the PIMPBOX; then a minute and a half more drawing on the processor. A running
                        daemon is stopped first and started again after. Leave the PC alone meanwhile.
   pgo-merge            merge what it recorded into pgo/pms.profdata and pms-pimpbox/pgo/pimpbox.profdata (needs: rustup
                        component add llvm-tools)
   pgo-build            the optimised release build from those: target/release
   art                  render the icons and the installer's pictures (pms-art): assets/icon, installer/art
+  earth                PTV's Earth: NASA's maps (the day's, the water's, the night's lights) fetched pinned into
+                       target/earth-src and made into the cube maps the daemon draws it from: assets/earth
+  room                 the room Jetsung Wang's jacket reflects (pms-livinginabox), traced here as a user's PC traces it, to look
+                       at: Lena fetched pinned into target/room-src, and the map and a picture of its faces written there
   lang [--stamp CODE]  how much of what PimpMyShell says each language in lang/ has, which texts it hasn't, and which it
                        made from English that has changed since. --stamp marks every translation in lang/CODE.toml as
                        made from the English there is now: for once they've been looked over
@@ -118,9 +131,12 @@ fn stamp(code: &str) -> Result {
 }
 
 /// What the installer ships, from target/release.
-const SHIPPED: &[&str] = &["pmsd.exe", "pms.exe", "pms-gui.exe", "pms_tap.dll", "pms-pimpbox.exe", "pms-poom.exe", "pms-twatch.exe", "pms-fetch.exe"];
+const SHIPPED: &[&str] = &["pmsd.exe", "pms.exe", "pms-gui.exe", "pms_tap.dll", "pms-pimpbox.exe", "pms-poom.exe", "pms-rock.exe", "pms-twatch.exe", "pms-fetch.exe", "pms-novideo.exe", "pms-novideo-gpu.exe"];
 /// What the PIMPBOX's workspace makes: the console, and its game.
 const PIMPBOX_EXES: [&str; 2] = ["pms-pimpbox.exe", "pms-poom.exe"];
+/// The packages that make the rest of what ships (`SHIPPED`), for every build of them, everyday or optimised: one list, so that
+/// an exe added to one build isn't left out of the other.
+const SHIPPED_PACKAGES: [&str; 14] = ["-p", "pms", "-p", "pms-gui", "-p", "pms-tap", "-p", "pms-twatch", "-p", "pms-fetch", "-p", "pms-novideo", "-p", "pms-novideo-gpu"];
 
 type Result<T = ()> = std::result::Result<T, String>;
 
@@ -128,11 +144,17 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let rest: Vec<&str> = args.iter().skip(1).map(String::as_str).collect();
     let task = args.first().map(String::as_str);
+    if rest.contains(&"--no-rock") {
+        rock::skip();
+    }
     let result = match task {
         Some("build") => build(),
         Some("check") => check(),
+        Some("rock") => rock::task(&rest),
         Some("lang") => lang(&rest),
         Some("art") => art(),
+        Some("earth") => earth::task(),
+        Some("room") => room::task(),
         Some("ktime") => ktime::ktime(&rest),
         Some("installer") => installer(rest.contains(&"--no-build"), rest.contains(&"--pgo"), rest.contains(&"--install")),
         Some("pgo") => seconds(&rest).and_then(pgo),
@@ -223,7 +245,7 @@ fn art() -> Result {
 fn build() -> Result {
     step("release build");
     free();
-    run(cargo().args(["build", "--release", JSON, "-p", "pms", "-p", "pms-gui", "-p", "pms-tap", "-p", "pms-twatch", "-p", "pms-fetch"]))?;
+    run(cargo().args(["build", "--release", JSON]).args(SHIPPED_PACKAGES))?;
     doom(false)
 }
 
@@ -238,7 +260,7 @@ fn doom(release: bool) -> Result {
         release_profile(&mut cmd);
         let kept = kept_pimpbox_profile();
         if kept.exists() {
-            check_compiler(&kept)?;
+            check_profile(&kept)?;
             cmd.env("RUSTFLAGS", format!("-Cprofile-use={}", kept.display()));
         } else {
             println!("warning: no {}: the PIMPBOX is built with fat LTO but no profile", kept.display());
@@ -249,13 +271,20 @@ fn doom(release: bool) -> Result {
         let to = root().join("target").join("release").join(exe);
         std::fs::copy(target.join("release").join(exe), &to).map_err(|e| format!("{}: {e}", to.display()))?;
     }
+    // ROCK, the PIMPBOX's other game: C and C++, under its own licence, built by CMake into target/poom/release beside the
+    // console, and put with the rest from there.
+    if let Some(rock) = rock::build()? {
+        let to = root().join("target").join("release").join("pms-rock.exe");
+        std::fs::copy(&rock, &to).map_err(|e| format!("{}: {e}", to.display()))?;
+    }
     shipped_built()
 }
 
-/// Every build ends with all that ships: one left out of a build fails here, not in a release's packaging.
+/// Every build ends with all that ships: one left out of a build fails here, not in a release's packaging. (Not ROCK, with
+/// --no-rock.)
 fn shipped_built() -> Result {
     let dir = root().join("target").join("release");
-    match SHIPPED.iter().find(|n| !dir.join(n).exists()) {
+    match SHIPPED.iter().filter(|n| !(rock::skipped() && **n == "pms-rock.exe")).find(|n| !dir.join(n).exists()) {
         Some(missing) => Err(format!("{missing} wasn't built: add its package to the build")),
         None => Ok(()),
     }
@@ -268,6 +297,7 @@ fn check() -> Result {
     network_in_its_place()?;
     step("panels");
     panels_parsed()?;
+    threads_kept()?;
     step("helpers");
     helpers_through_the_door()?;
     step("clippy");
@@ -285,7 +315,10 @@ fn check() -> Result {
     run(pimpbox().args(["clippy", "--release", JSON]).args(PIMPBOX_OURS).args(["--no-deps", "--all-targets", "--target-dir"]).arg(pimpbox_target()).args(["--", "-D", "warnings"]))?;
     step("pms-pimpbox: tests");
     run(pimpbox().args(["test", "--release", JSON, "--no-run"]).args(PIMPBOX_OURS).arg("--target-dir").arg(pimpbox_target()))?;
-    run(pimpbox().args(["test", "--release"]).args(PIMPBOX_OURS).arg("--target-dir").arg(pimpbox_target()))
+    run(pimpbox().args(["test", "--release"]).args(PIMPBOX_OURS).arg("--target-dir").arg(pimpbox_target()))?;
+    // ROCK: built, and its imports checked (kernel32, user32, gdi32 and opengl32 only), which is the network scan's stand-in
+    // for C: the scan above reads Rust.
+    rock::build().map(|_| ())
 }
 
 /// The packages in the PIMPBOX's workspace that are PimpMyShell's own.
@@ -309,19 +342,30 @@ fn pimpbox_target() -> PathBuf {
 /// Network page with the programs that do it (net::USES, and pms-gui's copy::programs): a file not here that starts to
 /// reach the network fails the check, as the reminder to put it on that page (and to say whether the proxy can carry it).
 const NETWORK_FILES: &[&str] = &["pms/src/net.rs", "pms/src/relay.rs", "pms-twatch/src/net.rs", "pms-twatch/src/winrt.rs", "pms-fetch/src/main.rs", "pms-fetch/src/broker.rs", "pms-fetch/src/relay.rs"];
+/// Tools for trying things, never shipped, that serve this PC alone: they listen on 127.0.0.1 and reach nothing, so nothing of
+/// theirs goes online and they aren't on the Network page. The check holds them to it: every address one listens on is
+/// 127.0.0.1's, and it connects to nothing.
+const LOOPBACK_TOOLS: &[&str] = &["pms-twatch/examples/stand_in_stream.rs"];
 const NETWORK_CALLS: &[&str] = &["ureq::", "TcpStream", "UdpSocket", "TcpListener", "socket2", "AdaptiveMediaSource", "WinHttp", "InternetOpen", "URLDownloadToFile", "HttpClient", "reqwest", "WSASocket"];
 
 fn network_in_its_place() -> Result {
-    let mut found = Vec::new();
+    let (mut found, mut wide) = (Vec::new(), Vec::new());
     let mut files = Vec::new();
-    for top in ["pms", "pms-gui", "pms-tap", "pms-twatch", "pms-fetch", "pms-screen", "pms-ui", "pms-art", "pms-recon", "pms-lang", "pms-pimpbox/src", "pms-pimpbox/boot/src", "pms-pimpbox/poom/src"] {
+    for top in ["pms", "pms-gui", "pms-tap", "pms-twatch", "pms-fetch", "pms-novideo", "pms-novideo-gpu", "pms-livinginabox", "pms-screen", "pms-ui", "pms-art", "pms-recon", "pms-lang", "pms-pimpbox/src", "pms-pimpbox/boot/src", "pms-pimpbox/poom/src"] {
         rust_files(&root().join(top), &mut files);
     }
     for file in &files {
         let shown = file.strip_prefix(root()).unwrap_or(file).to_string_lossy().replace('\\', "/");
         let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
+        let alone = LOOPBACK_TOOLS.contains(&shown.as_str());
         for (n, line) in text.lines().enumerate() {
             let code = line.split("//").next().unwrap_or_default();
+            if alone {
+                if (code.contains("bind(") && !code.contains("bind(\"127.0.0.1:")) || code.contains("connect(") {
+                    wide.push(format!("{shown}:{}: {}", n + 1, code.trim()));
+                }
+                continue;
+            }
             if let Some(call) = NETWORK_CALLS.iter().find(|c| code.contains(*c))
                 && !NETWORK_FILES.contains(&shown.as_str())
             {
@@ -329,13 +373,18 @@ fn network_in_its_place() -> Result {
             }
         }
     }
+    if !wide.is_empty() {
+        return Err(format!("these are to serve this PC alone (LOOPBACK_TOOLS in xtask): listening only on 127.0.0.1, connecting to nothing:
+  {}", wide.join("
+  ")));
+    }
     if !found.is_empty() {
         return Err(format!(
             "these reach the network from a file that isn't known to: put what they do on the Network page (pms::net::USES and copy::programs, and whether the proxy carries it), then add the file to NETWORK_FILES in xtask:\n  {}",
             found.join("\n  ")
         ));
     }
-    println!("{} files looked at; only {} reach the network", files.len(), NETWORK_FILES.join(", "));
+    println!("{} files looked at; only {} reach the network, and {} serve this PC alone", files.len(), NETWORK_FILES.join(", "), LOOPBACK_TOOLS.join(", "));
     Ok(())
 }
 
@@ -368,6 +417,40 @@ fn panels_parsed() -> Result {
     Ok(())
 }
 
+/// Every thread started in Explorer costs it for good: NVIDIA's user-mode graphics driver keeps 184 bytes of Explorer's heap for
+/// each one, never freed when the thread ends. So the TAP waits and works on
+/// later.rs's two threads, and starts no other but these, which last as long as the TAP or a TV's feed: how many each file may
+/// start. This fails on any more, anywhere in the TAP.
+const THREADS_KEPT: &[(&str, usize)] = &[("pms-tap/src/later.rs", 1), ("pms-tap/src/lib.rs", 2), ("pms-tap/src/server.rs", 1), ("pms-tap/src/screen.rs", 1)];
+
+fn threads_kept() -> Result {
+    let mut files = Vec::new();
+    rust_files(&root().join("pms-tap"), &mut files);
+    let mut found = Vec::new();
+    for file in &files {
+        let shown = file.strip_prefix(root()).unwrap_or(file).to_string_lossy().replace('\\', "/");
+        let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
+        let started: Vec<usize> = text
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| {
+                let code = line.split("//").next().unwrap_or_default();
+                code.contains("thread::spawn") || code.contains("thread::Builder")
+            })
+            .map(|(n, _)| n + 1)
+            .collect();
+        let may = THREADS_KEPT.iter().find(|(f, _)| *f == shown).map_or(0, |(_, n)| *n);
+        if started.len() > may {
+            found.push(format!("{shown}: {} thread(s) started (lines {}), {may} allowed", started.len(), started.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(", ")));
+        }
+    }
+    if !found.is_empty() {
+        return Err(format!("each thread started in Explorer costs it for good: wait or work with crate::later::after(), every() or picture() instead:\n  {}", found.join("\n  ")));
+    }
+    println!("{} files looked at; the TAP starts no thread but the ones it keeps", files.len());
+    Ok(())
+}
+
 /// A helper is started through pms-spawn (`pms_spawn::Command`), which makes its environment from a short list (its
 /// environment.rs) and can't hand on this process's. Anything else that starts a program hands it this process's whole
 /// environment, which is yours, with whatever key, token or proxy is in it. That's as it should be for a program of yours
@@ -382,6 +465,7 @@ const LAUNCHES: &[(&str, usize, &str)] = &[
     ("pms/src/explorer.rs", 1, "Explorer, restarted"),
     ("pms/src/main.rs", 2, "the daemon and the settings, from the command line"),
     ("pms/src/notices.rs", 3, "Explorer (a file), Notepad"),
+    ("pms/src/novideo.rs", 1, "NOVIDEO's window, which is the settings' program (pms-gui --novideo)"),
     ("pms/src/supervisor.rs", 1, "the daemon itself, supervised"),
     ("pms/src/toasts.rs", 3, "whatever opens a notification's link: yours to choose"),
     ("pms/src/tray.rs", 3, "the settings, their questions, Notepad"),
@@ -395,7 +479,7 @@ const LAUNCH_CALLS: &[&str] = &["Command::new(", "CreateProcess", "ShellExecute"
 
 fn helpers_through_the_door() -> Result {
     let mut files = Vec::new();
-    for top in ["pms", "pms-gui", "pms-tap", "pms-twatch", "pms-fetch", "pms-screen", "pms-ui", "pms-lang", "pms-pimpbox/src", "pms-pimpbox/boot/src", "pms-pimpbox/poom/src", "pms-pimpbox/engine/src"] {
+    for top in ["pms", "pms-gui", "pms-tap", "pms-twatch", "pms-fetch", "pms-novideo", "pms-novideo-gpu", "pms-livinginabox", "pms-screen", "pms-ui", "pms-lang", "pms-pimpbox/src", "pms-pimpbox/boot/src", "pms-pimpbox/poom/src", "pms-pimpbox/engine/src"] {
         rust_files(&root().join(top), &mut files);
     }
     let (mut found, mut total): (Vec<String>, usize) = (Vec::new(), 0);
@@ -534,6 +618,9 @@ fn iscc() -> Result<PathBuf> {
 }
 
 fn installer(no_build: bool, pgo: bool, install: bool) -> Result {
+    if rock::skipped() {
+        return Err("the installer ships ROCK (pms-rock.exe): it's built without --no-rock".into());
+    }
     if pgo {
         pgo_build()?;
     } else if !no_build {
@@ -610,12 +697,73 @@ fn compiler() -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-/// Says so when `kept` was recorded with another compiler than this one, which it may not fit.
-fn check_compiler(kept: &Path) -> Result {
-    let recorded = std::fs::read_to_string(kept.with_extension("profdata.txt")).map(|s| s.trim().to_string()).unwrap_or_else(|_| "unknown".into());
+/// Says so when `kept` was recorded with another compiler than this one, which it may not fit, or from other code than what's
+/// built now, which it fits less the more that's changed. Its note beside it says what it was recorded with and from (`merge`).
+fn check_profile(kept: &Path) -> Result {
+    let note = std::fs::read_to_string(kept.with_extension("profdata.txt")).unwrap_or_default();
+    let recorded = note.lines().next().map(str::trim).filter(|l| !l.is_empty()).unwrap_or("unknown");
     let compiler = compiler()?;
     if recorded != compiler {
-        println!("warning: {} was recorded with '{recorded}', this build is '{compiler}': it may not apply", kept.display());
+        warn(&format!("{} was recorded with '{recorded}', this build is '{compiler}': it may not apply", kept.display()));
+    }
+    match note.lines().find_map(|l| l.strip_prefix("source ")) {
+        Some(from) if from.trim() == profiled_source(kept)? => {}
+        Some(_) => warn(&format!("{} was recorded from other code than this: the more that's changed since, the less it fits (cargo xtask pgo records it again)", kept.display())),
+        None => warn(&format!("{} doesn't say what code it was recorded from: it may be older than this (cargo xtask pgo records it again)", kept.display())),
+    }
+    Ok(())
+}
+
+/// A warning, said so that GitHub Actions shows it on the run when it's there.
+fn warn(what: &str) {
+    if std::env::var_os("GITHUB_ACTIONS").is_some() {
+        println!("::warning::{what}");
+    } else {
+        println!("warning: {what}");
+    }
+}
+
+/// The crates whose code the main profile measures: what ships and what that's made of, not xtask or the dev tools.
+const PROFILED: [&str; 14] = ["pms", "pms-gui", "pms-tap", "pms-twatch", "pms-fetch", "pms-novideo", "pms-novideo-gpu", "pms-livinginabox", "pms-xaml", "pms-screen", "pms-res", "pms-ui", "pms-lang", "pms-spawn"];
+
+/// A SHA-256 of the Rust that `kept` measures, as it is now, for its note: the main profile's crates' src folders, or the
+/// PIMPBOX's workspace (but not ROCK's folder, C that has no profile). Every file by its path from the repository and its
+/// contents, with LF line ends whatever the checkout has.
+fn profiled_source(kept: &Path) -> Result<String> {
+    let mut files = Vec::new();
+    if kept == kept_pimpbox_profile() {
+        source_files(&root().join("pms-pimpbox"), &["target", "rock", "pgo"], &mut files)?;
+    } else {
+        for krate in PROFILED {
+            source_files(&root().join(krate).join("src"), &[], &mut files)?;
+        }
+    }
+    let mut named: Vec<(String, PathBuf)> = files.into_iter().map(|f| (f.strip_prefix(root()).unwrap_or(&f).to_string_lossy().replace('\\', "/"), f)).collect();
+    named.sort();
+    use sha2::Digest;
+    let mut hash = sha2::Sha256::new();
+    for (name, path) in named {
+        let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let text: Vec<u8> = bytes.iter().enumerate().filter(|&(i, &b)| !(b == b'\r' && bytes.get(i + 1) == Some(&b'\n'))).map(|(_, &b)| b).collect();
+        hash.update(name.as_bytes());
+        hash.update([0]);
+        hash.update((text.len() as u64).to_le_bytes());
+        hash.update(&text);
+    }
+    Ok(hash.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Every .rs file under `dir`, but not in folders named in `skip`.
+fn source_files(dir: &Path, skip: &[&str], into: &mut Vec<PathBuf>) -> Result {
+    for entry in std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if !skip.iter().any(|s| entry.file_name() == **s) {
+                source_files(&path, skip, into)?;
+            }
+        } else if path.extension().is_some_and(|x| x == "rs") {
+            into.push(path);
+        }
     }
     Ok(())
 }
@@ -633,7 +781,7 @@ fn pgo_instrument() -> Result {
     let flags = format!("-Cprofile-generate={} --cfg pms_pgo {NO_LTO}", profiles_dir().display());
     // The exes and the TAP, then what the training does things with (naming an example builds only that): those record into the
     // same profile, which is how fetching a game, in the library, gets measured.
-    for targets in [&["-p", "pms", "-p", "pms-tap", "-p", "pms-fetch", "-p", "pms-gui"][..], &["-p", "pms", "--example", "hold_mic", "--example", "pgo_poke"]] {
+    for targets in [&["-p", "pms", "-p", "pms-tap", "-p", "pms-fetch", "-p", "pms-gui", "-p", "pms-twatch", "-p", "pms-novideo", "-p", "pms-novideo-gpu"][..], &["-p", "pms", "--example", "hold_mic", "--example", "pgo_poke"]] {
         let mut cmd = cargo();
         release_profile(&mut cmd).env("RUSTFLAGS", &flags).args(["build", "--release", JSON, "--target-dir", "target/pgo-instrumented"]).args(targets);
         run(&mut cmd)?;
@@ -656,8 +804,10 @@ fn pgo_instrument() -> Result {
         let to = instrumented().join(exe);
         std::fs::copy(poom.join("release").join(exe), &to).map_err(|e| format!("{}: {e}", to.display()))?;
     }
-    // The notifications come from toast_lab, which isn't what's measured: an ordinary build.
+    // The notifications come from toast_lab, and Twatch TV's stream from stand_in_stream, which aren't what's measured: ordinary
+    // builds.
     run(cargo().args(["build", "--release", JSON, "-p", "pms", "--example", "toast_lab"]))?;
+    run(cargo().args(["build", "--release", JSON, "-p", "pms-twatch", "--example", "stand_in_stream"]))?;
     // Build scripts and proc macros were instrumented too, and ran: what they recorded is no use.
     fresh(&profiles_dir())?;
     fresh(&pimpbox_profiles_dir())
@@ -688,14 +838,16 @@ fn gone(image: &str, patience: std::time::Duration) -> bool {
     }
 }
 
-/// What the training does, and when (seconds from the daemon starting). It takes about two minutes whatever's asked for; the time
-/// asked for beyond that is everyday running, which is most of what people do.
+/// What the training does, and when (seconds from the daemon starting). It takes about four and a half minutes whatever's asked
+/// for, the time asked for beyond that being everyday running, which is most of what people do; then a minute and a half more of
+/// the daemon drawing on the processor.
 fn pgo_train(seconds: u64) -> Result {
     use std::time::{Duration, Instant};
     let dir = instrumented();
     let (daemon, cli) = (dir.join("pmsd.exe"), dir.join("pms.exe"));
     let (hold, poke) = (dir.join("examples").join("hold_mic.exe"), dir.join("examples").join("pgo_poke.exe"));
     let lab = root().join("target").join("release").join("examples").join("toast_lab.exe");
+    let stand_in = root().join("target").join("release").join("examples").join("stand_in_stream.exe");
     if !daemon.exists() || !poke.exists() {
         return Err(format!("no instrumented build at {}; cargo xtask pgo-instrument first", dir.display()));
     }
@@ -732,6 +884,33 @@ fn pgo_train(seconds: u64) -> Result {
         }
     }
     let game = fetched || has_wad(&wads);
+    // NOVIDEO's folder, the training's own, as new each run: a stand-in for Lena's TIFF (the training stays offline, and she only
+    // ever comes with a yes), and the answer, yes, so that the window never comes by itself. With no room traced in it, the
+    // daemon traces one as it starts, quietly, on the graphics card; then the window, watched.
+    let novideo = home.join("novideo");
+    std::fs::create_dir_all(&novideo).map_err(|e| format!("{}: {e}", novideo.display()))?;
+    for name in ["room-1.dds", "photo-1.rgb", "lena-1.rgb", "room-2.dds", "photo-2.rgb", "lena-2.rgb", "room.png", "photo.png", "lena.png", "lena_std.tif.part"] {
+        let _ = std::fs::remove_file(novideo.join(name));
+    }
+    std::fs::write(novideo.join(pms_livinginabox::LENA_NAME), stand_in_tiff()).and_then(|()| std::fs::write(novideo.join("asked.txt"), "yes")).map_err(|e| format!("{}: {e}", novideo.display()))?;
+    // Twatch TV's favorite, the training's own, live the whole time on a stand-in stream from this PC (stand_in_stream: a minute
+    // of test pattern made by Windows' own encoders, its segments kept here once made, served round and round from 127.0.0.1).
+    // It ends as its stdin does, with this.
+    std::fs::write(home.join("pms-twatch-watchlist.txt"), format!("{TWATCH_FAVORITE}\n")).map_err(|e| format!("{}: {e}", home.display()))?;
+    let mut stream = None;
+    if let Ok(mut served) = Command::new(&stand_in).arg(home.join("stream")).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn() {
+        let mut first = String::new();
+        let said = served.stdout.take().map(std::io::BufReader::new).map(|mut out| std::io::BufRead::read_line(&mut out, &mut first));
+        match said {
+            Some(Ok(n)) if n > 0 => stream = Some((served, first.trim().to_string())),
+            _ => {
+                let _ = served.kill();
+            }
+        }
+    }
+    if stream.is_none() {
+        println!("warning: no stand-in stream ({} didn't start), so Twatch TV's player isn't trained", stand_in.display());
+    }
     // Number One's telemetry, from a file the training writes: the tank filling, then a rise (the news flash), then a flush.
     let iss = home.join("iss.txt");
     let stage = |urine: f64| {
@@ -760,13 +939,18 @@ fn pgo_train(seconds: u64) -> Result {
         println!("warning: toast_lab isn't there to send notifications, so toasts aren't trained");
     }
     // PMS_ISS_HERE: somebody's taken to be at the PC, which a news flash and PTV's shows wait for.
-    let mut d = Command::new(&daemon)
-        .arg(&config)
-        .env("PMS_POOM_HOME", &poom_home)
-        .env("PMS_ISS_SOURCE", &iss)
-        .env("PMS_ISS_HERE", "1")
-        .spawn()
-        .map_err(|e| format!("{}: {e}", daemon.display()))?;
+    let started = |cpu: bool| {
+        let mut command = Command::new(&daemon);
+        command.arg(&config).env("PMS_POOM_HOME", &poom_home).env("PMS_ISS_SOURCE", &iss).env("PMS_ISS_HERE", "1").env("PMS_NOVIDEO_DIR", &novideo);
+        if let Some((_, master)) = &stream {
+            command.env("PMS_TWATCH_SOURCE", master).env("PMS_TWATCH_LIVE", TWATCH_FAVORITE);
+        }
+        if cpu {
+            command.env("PMS_SOLID", "cpu");
+        }
+        command.spawn().map_err(|e| format!("{}: {e}", daemon.display()))
+    };
+    let mut d = started(false)?;
     let start = Instant::now();
     let until = |t: u64| std::thread::sleep((start + Duration::from_secs(t)).saturating_duration_since(Instant::now()));
     let pause = |ms: u64| std::thread::sleep(Duration::from_millis(ms));
@@ -828,8 +1012,9 @@ fn pgo_train(seconds: u64) -> Result {
     poke(&["tune", "TV", "5"]);
     // 112 s: PTV's shows on the third set, one after another, cut short.
     until(112);
-    println!("PTV's shows");
+    println!("PTV's shows, in the Media Pimper too");
     pms(&["bump", "news", "TV 3"]);
+    poke(&["pimper", "TV 3", "8"]);
     // 122 s: the tank rises by two: the alarm, the news flash (the second set cut to Number One for it), and the card that fills.
     until(122);
     println!("somebody went");
@@ -837,8 +1022,10 @@ fn pgo_train(seconds: u64) -> Result {
     until(140);
     // "throne" alone is the homage on a toilet: the show is "show-throne".
     pms(&["bump", "show-throne", "TV 3"]);
-    // 150 s: every kind of card, as the settings' Try buttons send them.
+    // 150 s: every kind of card, as the settings' Try buttons send them. And the second set to P&D, for the rest of the run: its
+    // show goes by the wall clock, so ninety seconds of it see over half its loop, whatever the time.
     until(150);
+    poke(&["tune", "TV 2", "401"]);
     println!("every kind of card");
     for kind in ["standard", "pimped", "ptv-fill", "ptv-drain"] {
         pms(&["card", kind]);
@@ -847,14 +1034,21 @@ fn pgo_train(seconds: u64) -> Result {
     pms(&["bump", "crib", "TV 3"]);
     // 175 s: the flush: its alarm, the homage, and the card that drains.
     until(175);
-    println!("the flush");
+    println!("the flush, and P&D in the Media Pimper");
     stage(3.0);
-    // 185 s: the settings window, on its General page, for ten seconds, and closed as its close button does.
+    poke(&["pimper", "TV 2", "8"]);
+    // 185 s: the third set to Number One, whose park is lit as it comes on (its light baked on the graphics card); and the
+    // settings window, on its General page for a while, then on each of the others in turn, and closed as its close button does.
     until(185);
+    poke(&["tune", "TV 3", "37"]);
     let gui = dir.join("pms-gui.exe");
     if let Ok(mut window) = Command::new(&gui).arg(&config).arg("--page=general").spawn() {
-        println!("the settings window");
-        pause(10_000);
+        println!("the settings window, every page");
+        pause(6_000);
+        for page in SETTINGS_PAGES {
+            quietly(&gui, &[&config.display().to_string(), &format!("--page={page}")]);
+            pause(1_500);
+        }
         quietly(Path::new("taskkill"), &["/PID", &window.id().to_string()]);
         let until = Instant::now() + Duration::from_secs(10);
         while window.try_wait().ok().flatten().is_none() && Instant::now() < until {
@@ -866,10 +1060,43 @@ fn pgo_train(seconds: u64) -> Result {
         }
     }
     pms(&["bump", "metal", "TV 3"]);
-    // 210 s: the first set back to the console. Then everyday running, for the rest of the time asked for.
-    until(210);
+    // 225 s: the first set back to the console, and an ad break on the third.
+    until(225);
     poke(&["press", "TV", "game"]);
-    until(seconds);
+    pms(&["bump", "break", "TV 3"]);
+    // 230 s: NOVIDEO's window, as the settings' P&D page opens it, with Lena here: the room traced on the graphics card, watched
+    // (on an NVIDIA card, racing the processor). Then everyday running, for the rest of the time asked for.
+    until(230);
+    println!("NOVIDEO, on the graphics card");
+    poke(&["novideo"]);
+    until(262);
+    poke(&["close-novideo"]);
+    until(seconds.max(265));
+
+    // Then the daemon again, drawing everything on the processor (PMS_SOLID=cpu), as it does on a PC with no graphics card it can
+    // use: what only runs there (the park's light baked on the processor, the sets and the Media Pimper's picture drawn by
+    // solid, the signal on the processor, NOVIDEO's processor tracer) is trained too, rather than taken for cold.
+    println!("again, drawing on the processor");
+    quietly(&cli, &["daemon", "stop"]);
+    let _ = d.wait();
+    pause(3_000);
+    d = started(true)?;
+    let again = Instant::now();
+    let until = |t: u64| std::thread::sleep((again + Duration::from_secs(t)).saturating_duration_since(Instant::now()));
+    // 12 s: Number One on the second set, its park lit by the processor's bake, and in the Media Pimper.
+    until(12);
+    poke(&["tune", "TV 2", "37"]);
+    poke(&["pimper", "TV 2", "12"]);
+    // 26 s: P&D on the third, in the Media Pimper.
+    poke(&["tune", "TV 3", "401"]);
+    poke(&["pimper", "TV 3", "10"]);
+    // 38 s: NOVIDEO's window, the room traced on the processor, watched: half a minute at least.
+    until(38);
+    println!("NOVIDEO, on the processor");
+    poke(&["novideo"]);
+    until(78);
+    poke(&["close-novideo"]);
+    until(82);
 
     println!("writing the profiles");
     if !quietly(&cli, &["pgo-dump"]) {
@@ -883,6 +1110,10 @@ fn pgo_train(seconds: u64) -> Result {
     }
     if lab_ok && !registered {
         quietly(&lab, &["unregister"]);
+    }
+    if let Some((mut served, _)) = stream {
+        drop(served.stdin.take());
+        let _ = served.wait();
     }
     if was_running {
         // Its own TAP goes back into explorer before it starts again, in place of the instrumented one (it would swap its own in by
@@ -902,6 +1133,41 @@ fn pgo_train(seconds: u64) -> Result {
         quietly(&cli, &["detach"]);
     }
     Ok(())
+}
+
+/// Twatch TV's favorite in the training: nobody's, and live on the stand-in stream alone.
+const TWATCH_FAVORITE: &str = "pimpmyshell_pgo";
+
+/// The settings window's pages after General, as the training goes through them (pms-gui's winui.rs `PAGES`).
+const SETTINGS_PAGES: [&str; 18] = ["widgets", "meters", "counters", "look", "tv", "thc", "iss", "pimpbox", "poom", "rock", "pd", "twatch", "hotmic", "toasts", "network", "power", "sandbox", "logs"];
+
+/// A stand-in for Lena's TIFF, for NOVIDEO's training: laid out as `lena_std.tif` is (512 by 512, one strip of 8-bit red, green
+/// and blue, not compressed, big-endian) and as long, with a picture of our own in it: a gradient, and rings.
+fn stand_in_tiff() -> Vec<u8> {
+    let (w, h) = (512usize, 512usize);
+    let ifd = 8 + w * h * 3;
+    let bits_at = ifd + 2 + 12 * 9 + 4;
+    let mut t = b"MM\0*".to_vec();
+    t.extend((ifd as u32).to_be_bytes());
+    for y in 0..h {
+        for x in 0..w {
+            let (dx, dy) = (x as f64 - 256.0, y as f64 - 256.0);
+            let ring = (((dx * dx + dy * dy).sqrt() / 9.0).sin() * 0.5 + 0.5) * 255.0;
+            t.extend([(x / 2) as u8, (y / 2) as u8, ring as u8]);
+        }
+    }
+    let entries: [(u16, u16, u32, u32); 9] = [(256, 3, 1, (w as u32) << 16), (257, 3, 1, (h as u32) << 16), (258, 3, 3, bits_at as u32), (259, 3, 1, 1 << 16), (262, 3, 1, 2 << 16), (273, 4, 1, 8), (277, 3, 1, 3 << 16), (279, 4, 1, (w * h * 3) as u32), (284, 3, 1, 1 << 16)];
+    t.extend(9u16.to_be_bytes());
+    for (tag, kind, count, value) in entries {
+        t.extend(tag.to_be_bytes());
+        t.extend(kind.to_be_bytes());
+        t.extend(count.to_be_bytes());
+        t.extend(value.to_be_bytes());
+    }
+    t.extend(0u32.to_be_bytes());
+    t.extend([0, 8, 0, 8, 0, 8]);
+    t.resize(pms_livinginabox::LENA_BYTES as usize, 0);
+    t
 }
 
 /// What Number One's server would answer, with the urine tank at `urine` percent: the rest of what a look asks for (tlcp.rs's
@@ -940,12 +1206,15 @@ fn staged_iss_at(urine: f64, now: i64) -> String {
         "81.42".into(),
         "66.69".into(),
         "27789650398".into(),
-        "-4500.0".into(),
-        "3500.0".into(),
-        "3000.0".into(),
-        "5478.0".into(),
-        "3913.0".into(),
-        "3652.0".into(),
+        // Where the station was and how it was moving at one real look (2 December 2026, 09:35 UTC), in km and m/s: 6,802 km from
+        // the Earth's middle at 7.65 km/s, so that the daemon takes it for a fix and the training draws PTV's Earth from it. (What
+        // was here before was 6,442 km out, under the ground, and never taken.)
+        "5260.35".into(),
+        "3076.19".into(),
+        "-3022.73".into(),
+        "-4787.56".into(),
+        "3344.17".into(),
+        "-4945.84".into(),
     ];
     let mut out = String::from("CONOK,Spgotraining,50000,0,*\r\nSERVNAME,Lightstreamer HTTP Server\r\nCLIENTIP,203.0.113.7\r\nCONS,unlimited\r\nSUBOK,1,11,3\r\nCONF,1,unlimited,filtered\r\n");
     for (i, value) in items.iter().enumerate() {
@@ -987,7 +1256,8 @@ fn merge(profdata: &Path, profiles: &Path, kept: &Path) -> Result {
     std::fs::create_dir_all(kept.parent().unwrap()).map_err(|e| e.to_string())?;
     run(Command::new(profdata).arg("merge").arg("-o").arg(kept).arg(profiles))?;
     let compiler = compiler()?;
-    std::fs::write(kept.with_extension("profdata.txt"), format!("{compiler}\n")).map_err(|e| e.to_string())?;
+    // What it was recorded with and from, for check_profile: the code as it is now, which the training should have run.
+    std::fs::write(kept.with_extension("profdata.txt"), format!("{compiler}\nsource {}\n", profiled_source(kept)?)).map_err(|e| e.to_string())?;
     println!("kept the profile: {} (recorded with {compiler})", kept.display());
     Ok(())
 }
@@ -1013,12 +1283,13 @@ fn pgo_build() -> Result {
     if !kept.exists() {
         return Err(format!("no profile at {}; cargo xtask pgo first", kept.display()));
     }
-    check_compiler(&kept)?;
+    check_profile(&kept)?;
     free();
     let mut cmd = cargo();
     release_profile(&mut cmd)
         .env("RUSTFLAGS", format!("-Cprofile-use={}", kept.display()))
-        .args(["build", "--release", JSON, "-p", "pms", "-p", "pms-gui", "-p", "pms-tap", "-p", "pms-twatch", "-p", "pms-fetch"]);
+        .args(["build", "--release", JSON])
+        .args(SHIPPED_PACKAGES);
     run(&mut cmd)?;
     doom(true)
 }
@@ -1035,12 +1306,44 @@ mod tests {
     use super::{handlers, iss_stamp, launches, staged_iss_at};
 
     #[test]
+    fn the_stand_in_for_lena_is_laid_out_as_hers_and_as_long() {
+        let t = super::stand_in_tiff();
+        assert_eq!(t.len() as u64, pms_livinginabox::LENA_BYTES);
+        assert!(pms_livinginabox::lena(&t).is_ok());
+    }
+
+    #[test]
+    fn the_training_goes_through_every_settings_page() {
+        let pages = std::fs::read_to_string(super::root().join("pms-gui").join("src").join("winui.rs")).unwrap();
+        let from = pages.find("const PAGES").unwrap();
+        let tags: Vec<&str> = pages[from..].lines().skip(1).take_while(|l| l.trim_start().starts_with("(Page::")).filter_map(|l| l.split('"').nth(1)).collect();
+        assert_eq!(tags.first(), Some(&"general"));
+        assert_eq!(&tags[1..], &super::SETTINGS_PAGES[..]);
+    }
+
+    #[test]
+    fn the_profile_says_the_code_of_every_crate_that_ships() {
+        // Every crate of the workspace but the build tasks and the dev tools is in what the main profile's note hashes.
+        let manifest = std::fs::read_to_string(super::root().join("Cargo.toml")).unwrap();
+        let members = manifest.lines().find_map(|l| l.strip_prefix("members = [")).unwrap();
+        let mut shipped: Vec<&str> = members.split('"').skip(1).step_by(2).filter(|m| !["xtask", "pms-art", "pms-recon", "pms-release"].contains(m)).collect();
+        let mut profiled = super::PROFILED.to_vec();
+        shipped.sort();
+        profiled.sort();
+        assert_eq!(shipped, profiled);
+        // A SHA-256 each, and the two profiles say different code.
+        let main = super::profiled_source(&super::kept_profile()).unwrap();
+        assert_eq!(main.len(), 64);
+        assert_ne!(main, super::profiled_source(&super::kept_pimpbox_profile()).unwrap());
+    }
+
+    #[test]
     fn the_staged_telemetry_is_stamped_as_the_station_stamps() {
         // A real look's, 2026-11-17 at 15:20 GMT: its clock said 7719.347 (tlcp.rs's FIXTURE).
         assert!((iss_stamp(1_794_928_800) - 7719.333).abs() < 0.01, "{}", iss_stamp(1_794_928_800));
         assert_eq!(iss_stamp(1_767_225_600), 24.0, "the first of January 2026, at midnight");
         let staged = staged_iss_at(46.0, 1_794_928_800);
-        assert!(staged.contains("\r\nU,1,1,46|7719.33") && staged.contains("\r\nU,1,11,3652.0|") && staged.ends_with("LOOP,15000\r\n"), "{staged}");
+        assert!(staged.contains("\r\nU,1,1,46|7719.33") && staged.contains("\r\nU,1,11,-4945.84|") && staged.ends_with("LOOP,15000\r\n"), "{staged}");
     }
 
     #[test]

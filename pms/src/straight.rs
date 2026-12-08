@@ -13,16 +13,20 @@
 //!
 //! Anything that goes wrong (no GPU, a driver that's gone, a TAP that won't take it) and the set's picture goes the usual way,
 //! through the screen's memory, as it always did.
+//!
+//! THC's and P&D's feeds, in the Media Pimper's card beside a remote (crate::feed), go the same way on a surface of their own (tv.rs's
+//! `Preview`), at a tuner card's size: big enough that they send the GPU only the parts that changed (`present_parts`), and tell
+//! the compositor which they were.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HMODULE};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HMODULE, RECT};
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
-use windows::Win32::Graphics::Direct3D11::{D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D};
+use windows::Win32::Graphics::Direct3D11::{D3D11_BOX, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D};
 use windows::Win32::Graphics::DirectComposition::DCompositionCreateSurfaceHandle;
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC};
-use windows::Win32::Graphics::Dxgi::{DXGI_PRESENT, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIDevice, IDXGIFactoryMedia, IDXGISwapChain1};
+use windows::Win32::Graphics::Dxgi::{DXGI_PRESENT, DXGI_PRESENT_PARAMETERS, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIDevice, IDXGIFactoryMedia, IDXGISwapChain1};
 use windows_core::Interface;
 
 type R<T> = Result<T, String>;
@@ -32,12 +36,54 @@ fn w(e: windows_core::Error) -> String {
 }
 
 /// The device every set presents with, and its context, which only one thread at a time may use: a frame's copy and its
-/// `Present` (which goes through it too) are done with the lock held.
-struct Gpu {
+/// `Present` (which goes through it too) are done with the lock held. The feeds' 3D and composite signal are drawn on it as well
+/// (gpu.rs).
+pub(crate) struct Gpu {
     device: ID3D11Device,
     context: Mutex<ID3D11DeviceContext>,
     /// It's failed: whoever asks next gets a new one.
     lost: AtomicBool,
+}
+
+impl Gpu {
+    /// The device, to make things on: any thread may, without the lock.
+    pub(crate) fn device(&self) -> &ID3D11Device {
+        &self.device
+    }
+
+    /// Its context, for one thread at a time: held only to hand the GPU work and to map what it made, never while waiting for
+    /// it, or every set's present waits too.
+    pub(crate) fn context(&self) -> R<std::sync::MutexGuard<'_, ID3D11DeviceContext>> {
+        self.context.lock().map_err(|_| "the device's lock".to_string())
+    }
+
+    /// It's gone (removed, reset): whoever asks next gets a new one.
+    pub(crate) fn lose(&self) {
+        self.lost.store(true, Ordering::Relaxed);
+    }
+}
+
+/// The device the sets and the feeds present with, if there is one and it holds: for drawing on as well (gpu.rs). Never made
+/// for that: whoever draws on it has it only while something's presented with it.
+pub(crate) fn held() -> Option<Arc<Gpu>> {
+    GPU.lock().ok()?.upgrade().filter(|g| !g.lost.load(Ordering::Relaxed))
+}
+
+/// Windows' software device (WARP), of its own and never the sets', for the tests that draw on a GPU where there may be none.
+#[cfg(test)]
+pub(crate) fn warp() -> R<Arc<Gpu>> {
+    use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_WARP;
+    let (mut device, mut context) = (None, None);
+    unsafe { D3D11CreateDevice(None, D3D_DRIVER_TYPE_WARP, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut device), None, Some(&mut context)) }.map_err(|e| format!("no WARP device: {e}"))?;
+    Ok(Arc::new(Gpu { device: device.ok_or("no device")?, context: Mutex::new(context.ok_or("no context")?), lost: AtomicBool::new(false) }))
+}
+
+/// The graphics card's own device, of its own and never the sets', for a test that wants to see what the card does (`PMS_GI_CARD`).
+#[cfg(test)]
+pub(crate) fn hardware() -> R<Arc<Gpu>> {
+    let (mut device, mut context) = (None, None);
+    unsafe { D3D11CreateDevice(None, D3D_DRIVER_TYPE_HARDWARE, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut device), None, Some(&mut context)) }.map_err(|e| format!("no Direct3D device: {e}"))?;
+    Ok(Arc::new(Gpu { device: device.ok_or("no device")?, context: Mutex::new(context.ok_or("no context")?), lost: AtomicBool::new(false) }))
 }
 
 // The device is free-threaded, and its context is only used under the lock.
@@ -66,6 +112,18 @@ fn gpu() -> R<Arc<Gpu>> {
     Ok(gpu)
 }
 
+/// A picture to put up: pixels (BGRA, premultiplied, rows end to end), or a texture of the same on the device's own graphics card,
+/// made there (a feed's composite signal, feed/composite/gpu.rs), which is copied from there and never read back.
+#[derive(Clone, Copy)]
+pub(crate) enum Frame<'a> {
+    Pixels(&'a [u8]),
+    Texture(&'a Arc<Gpu>, &'a ID3D11Texture2D),
+}
+
+/// What a swap chain's statistics say reached the screen (`Straight::shown`): the last present that went up, the display's refresh it
+/// went up at, the refresh it is now, and when that began.
+pub(crate) type Shown = (u32, u32, u32, i64);
+
 /// What a DirectComposition surface's handle may do: be read and written (dcomp.h).
 const COMPOSITIONOBJECT_ALL_ACCESS: u32 = 0x0003;
 
@@ -77,6 +135,10 @@ pub struct Straight {
     chain: IDXGISwapChain1,
     back: Option<ID3D11Texture2D>,
     size: (u32, u32),
+    /// For `present_parts`: how many frames have gone up whole since it was made or resized (its two buffers each need one), and
+    /// what the last frame changed, which the buffer that's next hasn't had yet.
+    whole: u8,
+    last: Vec<RECT>,
 }
 
 // DXGI's swap chains and the surface's handle may be used from any thread; one set's thread uses its own after it's made.
@@ -124,7 +186,7 @@ impl Straight {
             Ok((chain, back))
         })();
         match made {
-            Ok((chain, back)) => Ok(Straight { gpu, handle, chain, back: Some(back), size: (width.max(1), height.max(1)) }),
+            Ok((chain, back)) => Ok(Straight { gpu, handle, chain, back: Some(back), size: (width.max(1), height.max(1)), whole: 0, last: Vec::new() }),
             Err(e) => {
                 let _ = unsafe { CloseHandle(handle) };
                 Err(e)
@@ -137,10 +199,53 @@ impl Straight {
         self.handle.0 as u64
     }
 
+    /// What the swap chain says of what reached the screen, for measuring how evenly a feed's frames are shown (feed/thread.rs's
+    /// `Frames`): how many presents it's had, the last of them that went up and the display's refresh it went up at, the refresh it
+    /// is now, and when that began (the performance counter's). None for what it can't say (yet).
+    pub(crate) fn shown(&self) -> (Option<u32>, Option<Shown>) {
+        use windows::Win32::Graphics::Dxgi::DXGI_FRAME_STATISTICS;
+        let mut s = DXGI_FRAME_STATISTICS::default();
+        let presents = unsafe { self.chain.GetLastPresentCount() }.ok();
+        let stats = unsafe { self.chain.GetFrameStatistics(&mut s) }.ok().map(|()| (s.PresentCount, s.PresentRefreshCount, s.SyncRefreshCount, s.SyncQPCTime));
+        (presents, stats)
+    }
+
     /// Puts up `pixels`, `width` by `height`, BGRA and premultiplied as a screen's are: made the size first, if it's another.
     pub fn present(&mut self, width: u32, height: u32, pixels: &[u8]) -> R<()> {
-        if width == 0 || height == 0 || pixels.len() != (width * height * 4) as usize {
-            return Err(format!("a picture of {width}x{height} that's {} bytes", pixels.len()));
+        self.present_parts(width, height, pixels, &[])
+    }
+
+    /// Puts up `pixels`, of which only `parts` changed since the last frame: those go to the GPU, with what the last frame changed
+    /// (the swap chain's buffers take turns, so the one that's next is a frame behind), and the compositor's told only those
+    /// changed. No parts at all: the whole of it, as `present` does. Its first two frames, and any at a new size, go whole.
+    pub fn present_parts(&mut self, width: u32, height: u32, pixels: &[u8], parts: &[crate::feed::Rect]) -> R<()> {
+        self.present_frame(width, height, Frame::Pixels(pixels), parts)
+    }
+
+    /// `present_parts`, for a picture that's pixels or a texture on this surface's own device (`Frame`), `width` by `height`.
+    pub(crate) fn present_frame(&mut self, width: u32, height: u32, frame: Frame, parts: &[crate::feed::Rect]) -> R<()> {
+        self.present_held(width, height, frame, parts, 0)
+    }
+
+    /// `present_frame`, the picture held on the screen `refreshes` of the display's refreshes (1 to 4), as DXGI's sync interval has
+    /// it, so that the compositor shows the pictures in turn at an even pace whenever each reached it (a feed's, feed/pace.rs); or, 0,
+    /// as soon as it can. Never waiting for that: with as many waiting as may, this one isn't put up (its next is, whole).
+    pub(crate) fn present_held(&mut self, width: u32, height: u32, frame: Frame, parts: &[crate::feed::Rect], refreshes: u32) -> R<()> {
+        let (sync, flags) = match refreshes.min(4) {
+            0 => (0, DXGI_PRESENT(0)),
+            n => (n, windows::Win32::Graphics::Dxgi::DXGI_PRESENT_DO_NOT_WAIT),
+        };
+        let queued = |shown: windows_core::HRESULT, whole: &mut u8| {
+            if shown == windows::Win32::Graphics::Dxgi::DXGI_ERROR_WAS_STILL_DRAWING {
+                *whole = 0;
+                return Ok(());
+            }
+            shown.ok().map_err(|e| format!("presenting: {e}"))
+        };
+        match frame {
+            Frame::Pixels(pixels) if width == 0 || height == 0 || pixels.len() != (width * height * 4) as usize => return Err(format!("a picture of {width}x{height} that's {} bytes", pixels.len())),
+            Frame::Texture(gpu, _) if !Arc::ptr_eq(gpu, &self.gpu) => return Err("a picture on another device".into()),
+            _ => {}
         }
         let context = self.gpu.context.lock().map_err(|_| "the device's lock")?;
         let done = (|| -> R<()> {
@@ -150,12 +255,37 @@ impl Straight {
                 unsafe { self.chain.ResizeBuffers(0, width, height, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0)) }.map_err(|e| format!("its new size: {e}"))?;
                 self.back = Some(unsafe { self.chain.GetBuffer(0) }.map_err(w)?);
                 self.size = (width, height);
+                self.whole = 0;
             }
             let back = self.back.as_ref().ok_or("no buffer")?;
-            unsafe {
-                context.UpdateSubresource(back, 0, None, pixels.as_ptr().cast(), width * 4, 0);
-                self.chain.Present(0, DXGI_PRESENT(0)).ok().map_err(|e| format!("presenting: {e}"))
+            let rects: Vec<RECT> = parts
+                .iter()
+                .map(|r| RECT { left: r.x.min(width as usize) as i32, top: r.y.min(height as usize) as i32, right: (r.x + r.w).min(width as usize) as i32, bottom: (r.y + r.h).min(height as usize) as i32 })
+                .filter(|r| r.right > r.left && r.bottom > r.top)
+                .collect();
+            if self.whole < 2 || rects.is_empty() {
+                match frame {
+                    Frame::Pixels(pixels) => unsafe { context.UpdateSubresource(back, 0, None, pixels.as_ptr().cast(), width * 4, 0) },
+                    Frame::Texture(_, texture) => unsafe { context.CopyResource(back, texture) },
+                }
+                self.whole = self.whole.saturating_add(1);
+                self.last = vec![RECT { left: 0, top: 0, right: width as i32, bottom: height as i32 }];
+                return queued(unsafe { self.chain.Present(sync, flags) }, &mut self.whole);
             }
+            for r in rects.iter().chain(&self.last) {
+                let part = D3D11_BOX { left: r.left as u32, top: r.top as u32, front: 0, right: r.right as u32, bottom: r.bottom as u32, back: 1 };
+                match frame {
+                    Frame::Pixels(pixels) => {
+                        let from = unsafe { pixels.as_ptr().add((r.top as usize * width as usize + r.left as usize) * 4) };
+                        unsafe { context.UpdateSubresource(back, 0, Some(&part), from.cast(), width * 4, 0) };
+                    }
+                    Frame::Texture(_, texture) => unsafe { context.CopySubresourceRegion(back, 0, r.left as u32, r.top as u32, 0, texture, 0, Some(&part)) },
+                }
+            }
+            let said = DXGI_PRESENT_PARAMETERS { DirtyRectsCount: rects.len() as u32, pDirtyRects: rects.as_ptr() as *mut RECT, pScrollRect: std::ptr::null_mut(), pScrollOffset: std::ptr::null_mut() };
+            let shown = queued(unsafe { self.chain.Present1(sync, flags, &said) }, &mut self.whole);
+            self.last = rects;
+            shown
         })();
         if done.is_err() {
             // Most likely the driver's gone (an update, a reset): the next set to want one makes a new device.
@@ -189,7 +319,16 @@ mod tests {
         a.present(85, 48, &[0; 85 * 48 * 4]).unwrap();
         b.present(20, 48, &[0xFF; 20 * 48 * 4]).unwrap();
         assert!(a.present(2, 2, &[0; 4]).is_err(), "the wrong length");
-        drop((a, b));
+        // In parts: the first two whole, then only what changed.
+        let mut c = Straight::new(720, 480).unwrap();
+        let px = vec![0x40; 720 * 480 * 4];
+        let part = [crate::feed::Rect::new(0, 414, 720, 24)];
+        for _ in 0..4 {
+            c.present_parts(720, 480, &px, &part).unwrap();
+        }
+        assert_eq!(c.whole, 2);
+        assert_eq!(c.last.len(), 1);
+        drop((a, b, c));
         assert!(GPU.lock().unwrap().upgrade().is_none(), "gone with the last set");
     }
 

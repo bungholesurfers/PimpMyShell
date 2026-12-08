@@ -14,6 +14,11 @@
 #ifndef Bin
   #define Bin "..\target\release"
 #endif
+; Written for Inno Setup 6.7 or later (the dark wizard, its backdrop and the colour behind it, below): an older one is said
+; plainly here rather than as a setting it doesn't know.
+#if VER < EncodeVer(6, 7, 0)
+  #error PimpMyShell's installer wants Inno Setup 6.7 or later
+#endif
 
 [Setup]
 ; The id names the entry in Settings > Apps across versions: never change it.
@@ -72,12 +77,21 @@ Source: "{#Bin}\pms_tap.dll"; DestDir: "{app}"; Flags: ignoreversion
 ; beside them.
 Source: "{#Bin}\pms-pimpbox.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Bin}\pms-poom.exe"; DestDir: "{app}"; Flags: ignoreversion
+; ROCK, the console's Cro-Mag Rally: a program of its own, under CC BY-NC-SA 4.0 (neither MIT nor the GPL), with its
+; licence and its notice (where it comes from, what's changed, how it stands beside the rest) beside it.
+Source: "{#Bin}\pms-rock.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\pms-pimpbox\rock\LICENSE.md"; DestDir: "{app}"; DestName: "pms-rock-LICENSE.md"; Flags: ignoreversion
+Source: "..\pms-pimpbox\rock\NOTICE.md"; DestDir: "{app}"; DestName: "pms-rock-NOTICE.md"; Flags: ignoreversion
 Source: "{#Bin}\pms-twatch.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Bin}\pms-fetch.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Bin}\pms-novideo.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Bin}\pms-novideo-gpu.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\pms-pimpbox\COPYING"; DestDir: "{app}"; DestName: "pms-pimpbox-COPYING.txt"; Flags: ignoreversion
 Source: "..\pms-pimpbox\engine\NOTICE.md"; DestDir: "{app}"; DestName: "pms-pimpbox-NOTICE.md"; Flags: ignoreversion
 Source: "..\pms.example.toml"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
+; Shrikhand, compiled into the daemon for PTV's makeover show's title: its licence goes with it (OFL 1.1, condition 2).
+Source: "..\assets\fonts\OFL.txt"; DestDir: "{app}"; DestName: "Shrikhand-OFL.txt"; Flags: ignoreversion
 ; The notice the background needs, as in the settings: read by the code below, and not installed.
 Source: "..\pms-gui\src\legal.txt"; Flags: dontcopy
 
@@ -164,7 +178,15 @@ Type: files; Name: "{localappdata}\PimpMyShell\vidya\pimpbox\shaders\boot-*-writ
 Type: dirifempty; Name: "{localappdata}\PimpMyShell\vidya\pimpbox\shaders"
 Type: dirifempty; Name: "{localappdata}\PimpMyShell\vidya\pimpbox"
 Type: dirifempty; Name: "{localappdata}\PimpMyShell\vidya\poom"
+; Number One's skate park's light, as last baked (skate/gi.rs), which it bakes again whenever it isn't there.
+Type: files; Name: "{localappdata}\PimpMyShell\skate-light.bin"
+Type: files; Name: "{localappdata}\PimpMyShell\skate-light.bin-writing"
 Type: dirifempty; Name: "{localappdata}\PimpMyShell\vidya"
+; The shaders P&D's pop-out feed draws its studio with on the graphics card (gpu3d.rs), which it compiles again whenever
+; they aren't there: its own files by name, and the folder only if that leaves it empty.
+Type: files; Name: "{localappdata}\PimpMyShell\shaders\studio-*.bin"
+Type: files; Name: "{localappdata}\PimpMyShell\shaders\studio-*-writing"
+Type: dirifempty; Name: "{localappdata}\PimpMyShell\shaders"
 ; Streamlink, fetched the same way, and the settings folder PimpMyShell gives it (its own, and each run's).
 Type: filesandordirs; Name: "{localappdata}\PimpMyShell\streamlink"
 Type: filesandordirs; Name: "{localappdata}\PimpMyShell\streamlink-home"
@@ -332,11 +354,14 @@ begin
   end;
   EndOurs('pmsd.exe');
   EndOurs('pms-pimpbox.exe');
-  // The console's game; and what the console was called before 0.1.7, for an update from one of those.
+  // The console's games; and what the console was called before 0.1.7, for an update from one of those.
   EndOurs('pms-poom.exe');
+  EndOurs('pms-rock.exe');
   EndOurs('pms-doom.exe');
   EndOurs('pms-twatch.exe');
   EndOurs('pms-fetch.exe');
+  EndOurs('pms-novideo.exe');
+  EndOurs('pms-novideo-gpu.exe');
   if EndOurs('pms-gui.exe') then
     SettingsWereOpen := True;
   Sleep(300);

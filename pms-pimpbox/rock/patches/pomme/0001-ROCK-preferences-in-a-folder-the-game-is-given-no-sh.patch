@@ -1,0 +1,78 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PimpMyShell <pimpmyshell@invalid>
+Date: Sun, 29 Nov 2026 19:42:21 -0800
+Subject: [PATCH 1/2] ROCK: preferences in a folder the game is given; no shell
+ with POMME_NO_SHELL
+
+For ROCK, the PIMPBOX's Cro-Mag Rally, which runs sandboxed and may write one folder:
+
+- Pomme::Platform::Windows::SetPreferencesFolder: where preferences go from then on, in place of the user's AppData.
+- With POMME_NO_SHELL, nothing of the shell: no SHGetKnownFolderPath and CoTaskMemFree (shell32, ole32), and no
+  MessageBeep (user32). Without a folder it's been given, there's then nowhere to keep preferences.
+
+Added for ROCK; this change is under CC BY-NC-SA 4.0, as the rest of ROCK's are (Pomme itself is MIT).
+---
+ src/Platform/Windows/PommeWindows.cpp | 21 +++++++++++++++++++++
+ src/Platform/Windows/PommeWindows.h   |  4 ++++
+ 2 files changed, 25 insertions(+)
+
+diff --git a/src/Platform/Windows/PommeWindows.cpp b/src/Platform/Windows/PommeWindows.cpp
+index 159beb1..342d402 100644
+--- a/src/Platform/Windows/PommeWindows.cpp
++++ b/src/Platform/Windows/PommeWindows.cpp
+@@ -3,10 +3,28 @@
+ #include "PommeDebug.h"
+ #include "Platform/Windows/PommeWindows.h"
+ 
++#if !POMME_NO_SHELL
+ #include <shlobj.h>
++#endif
++
++static std::filesystem::path gPreferencesFolder;
++
++void Pomme::Platform::Windows::SetPreferencesFolder(const std::filesystem::path& folder)
++{
++	gPreferencesFolder = folder;
++}
+ 
+ std::filesystem::path Pomme::Platform::Windows::GetPreferencesFolder()
+ {
++	if (!gPreferencesFolder.empty())
++	{
++		return gPreferencesFolder;
++	}
++
++#if POMME_NO_SHELL
++	// Without the shell (shell32, ole32), there's nowhere else to ask.
++	return "";
++#else
+ 	PWSTR wpath = nullptr;
+ 	HRESULT result = SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr, &wpath);
+ 
+@@ -19,9 +37,12 @@ std::filesystem::path Pomme::Platform::Windows::GetPreferencesFolder()
+ 
+ 	CoTaskMemFree(static_cast<void*>(wpath));
+ 	return path;
++#endif
+ }
+ 
+ void Pomme::Platform::Windows::SysBeep()
+ {
++#if !POMME_NO_SHELL
+ 	MessageBeep(0);
++#endif
+ }
+diff --git a/src/Platform/Windows/PommeWindows.h b/src/Platform/Windows/PommeWindows.h
+index daf35d4..92e9ded 100644
+--- a/src/Platform/Windows/PommeWindows.h
++++ b/src/Platform/Windows/PommeWindows.h
+@@ -6,5 +6,9 @@ namespace Pomme::Platform::Windows
+ {
+ 	std::filesystem::path GetPreferencesFolder();
+ 
++	// Where preferences go from now on, in place of the user's AppData: for a game that's sandboxed, and given a folder of
++	// its own. (Added for ROCK, the PIMPBOX's Cro-Mag Rally.)
++	void SetPreferencesFolder(const std::filesystem::path& folder);
++
+ 	void SysBeep();
+ }

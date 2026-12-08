@@ -266,11 +266,11 @@ pub fn chosen_lately() -> Option<PathBuf> {
 }
 
 /// The one to play: the one chosen, while it's there; else the real thing over the free one, a whole game over an episode, then
-/// by name.
+/// by name. It's POOM's, whatever's in the console: with ROCK chosen, the choice says so above it (cartridges.rs).
 pub fn chosen() -> Option<PathBuf> {
     let names = list();
     let wanted = std::fs::read_to_string(choice_file()).unwrap_or_default();
-    names.iter().find(|n| n.eq_ignore_ascii_case(wanted.trim())).or_else(|| pick(&names)).map(|n| dir().join(n))
+    names.iter().find(|n| wanted.lines().any(|w| n.eq_ignore_ascii_case(w.trim()))).or_else(|| pick(&names)).map(|n| dir().join(n))
 }
 
 /// What to call a game.

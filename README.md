@@ -56,7 +56,7 @@ it needs the real thing to be there.
     `vram / vram_total`. Styles: history (a sparkline), bar (a gauge), pie, cores, engines, bars, disks, nics.
   - Bars can glow by how busy they are, or by how hot they've got. Hover any meter, or any GPU, disk or interface
     in one, for a tooltip that says what it is and what it's doing.
-  - Top programs: rest the pointer on a built-in meter (CPU, GPU, VRAM, network, disk, RAM, commit, swap) and its
+  - Top processes: rest the pointer on a built-in meter (CPU, GPU, VRAM, network, disk, RAM, commit, swap) and its
     tooltip shows the programs using it most; a CPU thread or a GPU engine shows its own too. Nothing's counted until
     you hover, and it stops when the tooltip closes. `meter_top_users = false` switches it off.
 - **Hot mic.** While an app has the microphone open, the whole taskbar warns you. Then it settles into a label naming
@@ -89,8 +89,10 @@ it needs the real thing to be there.
 The last thing on the strip is a `screen`: a little TV, on by default, in the spirit of WindowMaker's dockapps. Point at it for
 its remote: channel up and down, Smart-o-Matic™, and power. Smart-o-Matic™ Channel Intelligence knows when you've seen enough:
 a TV left to itself gives each channel as long as it deserves (a glance at the test card, a good long look at THC), and
-a random while more, so no two sets keep step. When the space station's tank goes up, it cuts to channel 37 for the news flash.
-There's nothing to set, which is the point. Add as many sets as you like in
+a random while more, so no two sets keep step. On channel 304 it never cuts away in the middle of a race or a demo: it waits for
+the end, five minutes more at the most. When the space station's tank goes up, it cuts to channel 37 for the news flash. For the
+discerning viewer, Settings > TV has its expert controls: how long each channel gets, how much longer at random, and whether it
+waits on 304 (`[smart_o_matic]`). Add as many sets as you like in
 Settings > TV, and move them along the taskbar on Settings > Widgets.
 
 On starting, each set flips up through its channels, from Captain Midnight's 1295 round to channel 304, and Smart-o-Matic takes it from there. Settings > TV
@@ -101,24 +103,58 @@ changes where it starts and stops, or turns that off.
 | 2 | The test card |
 | 3 | The crab, bouncing around and changing color, as a DVD player's logo does when it's left alone |
 | 4 | Static |
-| 5 | THC, The Hustle Channel: local weather of the sort cable boxes had, off a PimpCast box that crashes now and then. It's always going to rain |
+| 5 | THC, The Hustle Channel: local weather of the sort cable boxes had, off a PimpCast box that crashes now and then. Your own weather once you've chosen your place, below; until then, it's always going to rain |
 | 37 | Number One: the International Space Station's urine tank, live, below |
-| 304 | The PIMPBOX: a game console plugged into your TVs. POOM (room) plays Doom's games on it |
+| 304 | The PIMPBOX: a game console plugged into your TVs. POOM (room) plays Doom's games on it, and ROCK, Cro-Mag Rally's port, races on it |
+| 401 | P&D, Pump & Dump: business news of the 2000s, only crazier, and its show BAD MONEY, whose host is wrong on purpose. Below |
 | 1295 | [Captain Midnight](https://en.wikipedia.org/wiki/Captain_Midnight_broadcast_signal_intrusion), who took over HBO's satellite feed in April 1986 over the price of scrambling |
+
+THC shows real weather once you choose your place on Settings > TV: type your city or town, search, and pick it from the list
+(Open-Meteo's geocoder finds it; only the name, coordinates and country of the one you pick are kept, in `pms-thc-place.toml`
+beside your settings, never in `pms.toml` and never in the logs). Until then nothing's fetched, and it shows its own forecast.
+The conditions and the forecasts come from [Open-Meteo](https://open-meteo.com/) about every half hour, in °F or °C as Windows'
+region has it unless you say; in the US the National Weather Service adds its alerts and its text forecast. Only while there's a
+TV on your taskbar, half as often on battery or while you're away, and not at all after an hour away. Weather data by
+[Open-Meteo.com](https://open-meteo.com/), under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); place names from
+GeoNames, by way of Open-Meteo.
+
+Rest the pointer on any TV and, beside its remote, the Media Pimper plays what it's showing, as a PC's TV tuner card of the day
+captured it: the channel drawn again for 4:3 inside its safe areas, sent as NTSC, and captured at 720 by 480 with a touch of
+analog on it. It goes from channel to channel with the set. It's drawn in the daemon, only while it's open, and goes to the
+screen straight from the graphics card, so it costs Explorer nothing.
+
+On THC, the box's whole programme plays in it, at the 720 by 480 the real boxes put out: what it's like now, the forecast in words, the week ahead, the next hours, the radar, the
+almanac, around the hood, and the weather service's bulletins when there are any, with the crawl and the line of conditions
+along the bottom. The radar is drawn from the hourly chances of rain, as there's no radar to be had, and it says so. The box
+runs PimpBSD, and now and then it crashes: its card says which of its parts the bits flipped in.
 
 Give the console a game on Settings > PIMPBOX and it's on channel 304. (It was on 6 until 0.1.8; a TV left there, and Settings
 > TV's run through the channels, are moved for you.) It comes on with a boot animation of its own, and then
-the demos play in the taskbar. Click the picture to pop its display out into a window and play (Smart-o-Matic stays as it was: its key's on the remote): W,
-A, S and D or the arrows to move, the mouse to turn and shoot, E or space to open doors. The window has the keys and the mouse
+its game's demos play in the taskbar: POOM's, or ROCK's self-running races. Click the picture to pop its display out into a window and play (Smart-o-Matic stays as it was: its key's on the remote). In POOM, W,
+A, S and D or the arrows to move, the mouse to turn and shoot, E or space to open doors; in ROCK, the arrows steer and drive,
+Ctrl throws what you've picked up, Alt throws it backward, and Space brakes. The window has the keys and the mouse
 only while there's a game to play, and Ctrl+Alt+G lets go of them. It stays when a game ends (the console comes back on by
 itself, with a shorter animation, and plays it again) and when the console's switched off, and it has the TV's remote and the
 console's own little settings window beside it. The console keeps running when you change the channel, as a console does, and
 has a power button of its own. With nobody watching, it rests.
 
-The console's settings window, beside the remote, chooses which game it plays and how big a picture it puts out: 480p, which is
-what nearly everything of its day used, or 720p, when the taskbar's set goes wide to match. Settings > PIMPBOX has 1080i too.
-Settings > PIMPBOX fetches [Freedoom](https://freedoom.github.io/) or the Doom shareware episode, on request, or you can add
-your own IWAD. No game data comes with PimpMyShell. Sound is off, and no audio device is opened.
+The console's settings window, beside the remote, chooses what it runs, POOM or ROCK, and which of that one's games it plays,
+from two drop-downs, and how big a picture it puts out: 480p, which is
+what nearly everything of its day used, or 720p, when the taskbar's set goes wide to match. Settings > PIMPBOX has 1080i too,
+and ATTRACT's: whether the console goes from game to game by itself while nobody's playing, from the moment PimpMyShell starts,
+which games it goes round, and how much of each is a round (two of POOM's demos, two of ROCK's races, unless you say). Each game
+has a page of its own under it. Settings > PIMPBOX > POOM fetches
+[Freedoom](https://freedoom.github.io/) or the Doom shareware episode, on request, or you can add your own IWAD; Settings >
+PIMPBOX > ROCK fetches ROCK's data, from the 3.0.1 release of [Iliyas Jorio's port](https://github.com/jorio/CroMagRally) of
+Cro-Mag Rally, once you've read its license. No game data comes with PimpMyShell. Sound is off, and no audio device is opened.
+
+Yes, the PIMPBOX has achievements: 41 of them, worth $1,000 in all (its mark is a dollar sign, so its points are dollars), POOM's
+20, ROCK's 13, and 8 of the console's own. Nearly all are earned by your own play: finish a level under par, punch something
+big to death, win a race, drive the wrong way. Demos, ATTRACT and ROCK's self-running races never count, nor does a game you've
+cheated in. A few are for watching, as a joke: sit through an hour of ATTRACT, say. One unlocked is said over the console's
+picture, gold, and on a card in the taskbar; Settings > PIMPBOX lists the console's own and the total, with a button to start
+over, and POOM's and ROCK's pages list theirs. Locked ones are greyed, and the secret ones are ??? until you've done them. They're
+kept beside the console's other things, in `vidya\pimpbox\achievements.toml`.
 
 On battery a TV you leave alone sleeps, holding its last picture and sending nothing, and wakes for 30 seconds when you touch it.
 A sleeping TV costs what no TV does. On mains it runs at 60 frames a second, 30 while the machine stays busy, for a few percent of
@@ -128,12 +164,22 @@ Turned off, any set stays for seven seconds, then shrinks to a small button: cli
 
 ### Number One
 
-Channel 37 is the ISS's urine tank. An astronaut has planted his flag on the moon, Earth over his shoulder, and the flag is the
-tank: pee-yellow from the hem up to the level, the number big across it, with PTV's logo in the corner. Bubbles while the urine
-processor is distilling it, an amber light when it's nearly full, grey with LOS while the station's between ground stations, and
-a whirlpool and FLUSH! when it's been emptied. The flag ripples when a new value comes in; otherwise it holds still, as it costs
-the taskbar nothing that way. Click the picture for the station's other water, the waste water and the drinking water, five
+Channel 37 is the ISS's urine tank. An astronaut skates a park on the moon, a flag of his own planted beside it, and Earth
+over him as the station sees it from where it is right now, lit by the real sun, its cities lit at night, a ring world of
+Halo's size hanging over Illinois. The tank's number is big in the corner over a sight glass that fills with it: amber when it's nearly full, a mug of FRESH BREW while the urine
+processor is distilling it, grey with LOS while the station's between ground stations (TECHNICAL DIFFICULTIES first, then how
+long it's been gone, and a tin can on a string), and he answers a rise and a flush. Most of the time he does tricks on the
+spot, each named as he does it, with points; now and then he skates a line through the park, and now and then he bails; every
+few hours a ship comes for a sample of the tank. PTV's shows open with a title card of their own and carry a TV rating, as a
+network's did, and whatever PTV plays hands back to the skater with a sweep of the channel's colours. Click the picture for the station's other water, the waste water and the drinking water, five
 seconds each. The remote has the rest beside it: what the processor's doing and for how long, and when it last heard.
+
+The park is in a town on the moon: a road with its shops and its traffic, cars on wheels and flying ones crossing the sky at
+every height, the space agencies' buildings (parodies, JPEEL's among them), screens the size of skyscrapers across the city, and
+people about. The sun moves over it as it really does, so a night there lasts two weeks: the floodlights, the streetlights and
+the windows come on at dusk, his helmet's lamps come on in the dark corners, and the light of the lamps and the sun bounces off
+the park as it would. That's worked out on your graphics card (on the processor if it can't be), a few seconds after the TV comes
+on and again as the light moves, and kept for the next start. The remote says what it's doing, and has a key to switch it off.
 
 The numbers are NASA's own ISSLive! telemetry, by way of [Lightstreamer](https://lightstreamer.com/), and the idea is [pISSStream](https://github.com/Jaennaet/pISSStream)'s, by Jaennaet
 (none of its code). It's on unless you switch it off in Settings > TV; it goes online for them, in the background, through the
@@ -143,11 +189,59 @@ change as it comes) for the last few minutes, to catch the flush as it happens. 
 Each look is one request: about 100 to 150 a day. A notification tells you when the station flushes, unless you switch it off.
 
 Now and then PTV, the channel, plays a bump in place of the tank: a few seconds of software-rendered 3D, as a channel's idents
-were in 1985. Seven idents (the P tumbling in, lifting off its pad, going down the toilet, built from blocks over a neon grid,
-changing skins, falling on the astronaut, sprayed through a stencil onto the station's urine tank) on the quarter hour, and four
-homages to a video of the day (a showroom of TVs, a spacewalk, a throne, a throne in orbit) on the hour; one when you're back
-after ten minutes away, and one on a toilet when the station flushes. Only while you'd see them, and never on battery.
-Settings > TV makes them hourly or turns them off; PLAY A PTV BUMP on the remote, or `pms bump [name]`, plays one now.
+were in 1985. Eleven idents (the P tumbling in, lifting off its pad, going down the toilet, built from blocks over a neon grid,
+changing skins, falling on the astronaut, sprayed through a stencil onto the station's urine tank, raining down as code, holding
+still in a dolly zoom, flying as a starfighter, stomping through a city at night) on the quarter hour, and seven homages to a
+video of the day (a showroom of TVs, a spacewalk, a throne, a throne in orbit, two movers carrying the tank, a song into the
+toilet's funnel, a burst pipe in bullet time) on the hour; one when you're back after ten minutes away, and one on a toilet when
+the station flushes. Its shows are on the clock too (the news, a makeover, a house tour, a true-mystery show on the night's
+readings, metal late at night), three episodes of the makeover and the tour dealt round, and so are its ad breaks, six an hour
+and one in the makeover, the tour and the mystery: two ads each from PTV's own sponsors, a 1-800 lawyer, a psychic who
+reads the telemetry, a used-water lot on the moon, a car commercial for the Soyuz, a sports drink and a board game. Whatever
+interrupts the tank begins with WE'LL BE RIGHT BACK over its picture, frozen at the worst moment, but for the tank's own news.
+Only while you'd see them, and never on battery. Settings > TV makes them quarterly (the homage on the hour and an ident each quarter, no shows or ads) or turns them
+off; PLAY A PTV BUMP on the remote, or `pms bump [name]` (`pms bump break` for the ads), plays one now.
+
+In the Media Pimper, PTV doesn't leave the tank for its breaks: whatever it plays shrinks into a big box, and the tank zooms out
+to a small box beside it and goes on live there, the skater still skating, as sports broadcasts kept their races on through the
+ads. That's PEE-BY-PEE, and it's only in the Media Pimper: the TVs in the taskbar play the breaks whole.
+
+PTV's logo in the corner has a life of its own. Every six minutes or so it shines, flips over to the tank's level, fills with pee,
+hops, floats, tries on skins or drips; nearly full, it walks off the picture to go, and late at night it headbangs. It fills with
+the tank when somebody goes, crosses its legs when he does, glints as the ISS goes over and goes down the drain with a flush. Half
+a minute before a bump it jumps up into the UP NEXT tab and stays there, and after it drops back into its corner; and the shows
+say YOU ARE WATCHING.
+
+### P&D
+
+Channel 401 is P&D ("PUMP & DUMP"), and its show is BAD MONEY with MAX BULLION, who is wrong on purpose: whatever THE TV GUY SAYS
+is struck out, and Max stamps the opposite over it. A loop of about six minutes, the same moment on every set: the open, a desk
+rant with the sound board's buttons as words on screen, THE STAMPEDE (every camera in the studio in turn, each crash-zooming into
+his face, faster and faster), THE FRIGHTNING ROUND (callers, verdicts, and I'D BUY THAT FOR A DOLLAR! on the day's cheapest
+stock), AM I DIVERSIFRIED? (no), BAD MAIL, BEAR STIR-FRY, OFF HIS CHARTS, THE INTERVIEW, THE DARTBOARD, the market wrap as a
+scoreboard, and between them cutaways, idents and two ad breaks. Its ticker scrolls stupidly fast.
+
+THE INTERVIEW is with Jetsung Wang, the boss of NOVID (made up, as everyone on P&D is), who struts off in a swag jacket that
+reflects a ray-traced room: a Cornell box, closed all round, with the Utah teapot, Turner Whitted's glass and mirror balls, a disco
+ball, a TV, and Lena on every wall under a gallery's picture light. P&D also shows a photograph of the room beside the same room
+drawn without ray tracing: RAY SEX OFF, RAY SEX ON. That room is traced on your PC. Until it is, the jacket reflects pink and black
+checkers, as a game with a texture missing does. NOVIDEO's window asks you once, a few seconds after a TV first appears (and a
+notification reminds you whenever Jetsung's on while it's still missing). Lena is the test image of image processing; with your
+yes she's downloaded from the Internet Archive's copy of `lena_std.tif` (checked against its length and SHA-256), opened only in
+a sandboxed helper, given a black bar over her eyes, and the room is traced: on your graphics card where it can be (on its ray
+tracing cores where it has them, once they're proven to work), on the processor where it can't, and on an NVIDIA card the
+processor races it, for a bar chart. The window shows the trace filling in. What it makes is in
+`%LOCALAPPDATA%\PimpMyShell\novideo`, with PNGs beside it to look at; Settings > TV > P&D opens the window again.
+
+It's all made up, and it never goes online: its market is the PIMPMYSHELL EXCHANGE, made-up stocks whose prices follow the clock
+(the same on every set, open when New York's market is, the last close when it isn't), and the indexes are look-alikes. The top
+bar and the corner box say SIMULATED. Nobody real is named, and nothing on it is investment advice: it's the opposite of
+investment advice. It's a taskbar.
+
+The ticker moves every frame by design: at 60 a second where a set's picture goes straight to the taskbar on the GPU, which costs
+Explorer nothing, and at 20 where it goes through Explorer. The rest of the picture is made only as often as it changes. With
+nobody at the PC for a minute, it holds still. The studio and Max are 3D, as blocky as a 1985 music video: the desk, the monitor
+wall, the squeeze toys and his pompadour, filmed from five cameras round the set, and drawn again only when he moves.
 
 ### Twatch TV
 
@@ -224,7 +318,16 @@ it shares nothing with the MIT parts but frames in shared memory (`pms-screen`).
 ([`pms-pimpbox/boot`](pms-pimpbox/boot), MIT) is drawn by the graphics card with Direct3D 11, from arithmetic alone: there's no
 picture, model or font file in it. Its one shader is compiled the first time and kept, and Settings > PIMPBOX can clear it.
 
-With speed demos on (Settings > PIMPBOX, on unless you switch them off), when nobody's playing, the console shows real speedruns of its game from the
+ROCK is the console's other game: Pangea Software's Cro-Mag Rally, as Iliyas Jorio ported it, in `pms-rock.exe`, a program of
+its own the console starts as it does POOM, and that speaks to it the same way. Its data isn't PimpMyShell's to give: Settings >
+PIMPBOX > ROCK shows its license (CC BY-NC-SA 4.0) and then downloads the port's 3.0.1 release (132 MB, written to disk as it comes, and
+carried on where it stopped if it's cut short), checks it against its SHA-256, and keeps only its `Data`, songs and all (162 MB:
+ROCK is silent for now). It draws with your graphics card's OpenGL, so its sandbox lets it have windows and drawing, in a
+container of its own that isn't the stricter kind (the card's driver doesn't load in one), with no network, no fonts but
+Windows' own and no low-label images. On a PC with no OpenGL driver it draws with Microsoft's own, in software, at 320 by 200.
+With nobody playing, it runs its own self-running races.
+
+With POOM's speed demos on (Settings > PIMPBOX > POOM, on unless you switch them off), when nobody's playing, POOM shows real speedruns of its game from the
 [Doom Speed Demo Archive](https://dsdarchive.com) in place of the game's own demos. Each is played here first, unseen, in the
 game's sandbox, and shown only if it leaves its level at the very tic the archive says it did: a demo goes out of step on a map
 that isn't quite the one it was recorded on, and that one's never shown. A check takes about a tenth of a second. How much the
@@ -301,9 +404,9 @@ What it touches, all under your own user (no admin, no services, no drivers):
   promoted out of the overflow, once (`tray-pinned.txt` remembers). Hide it again and it stays hidden.
 - **`%APPDATA%\PimpMyShell`**: `pms.toml`, `pms.toml.bak` (the settings window's copy of it from before its first save),
   `pms.toml.full.bak` (the whole file, from before it held only your changes), `pms.toml.last-good` (the last settings that
-  loaded), `pms-twatch-watchlist.txt` (your Twatch TV favorites), `pms-network.toml` (a proxy, and what goes through it),
+  loaded), `pms-twatch-watchlist.txt` (your Twatch TV favorites), `pms-network.toml` (a proxy, and what goes through it), `pms-thc-place.toml` (where THC's weather is for),
   `tv.txt` and `twatch.txt` (each TV's channel, power and sound, as you left them: they go with the sets named in `pms.toml`).
-  Your favorites and network settings are kept out of `pms.toml` so that you can share it for help without them. A setting in
+  Your favorites, network settings and THC's place are kept out of `pms.toml` so that you can share it for help without them. A setting in
   `pms.toml` that can't be used (misspelled, one an older version knew, or a value that isn't one of the choices, is out of
   range, isn't a color or is the wrong kind) goes back to its default, or is left out, and the rest loads. A notification says
   so, and Settings marks each in red, with its page.
@@ -317,14 +420,18 @@ What it touches, all under your own user (no admin, no services, no drivers):
   dump of the taskbar's visual tree), `update-checked.txt` (when updates were last checked), `taskbar-told.txt` (whose
   replaced taskbar we've explained, so that it's only once), `welcomed.txt` (the welcome has been offered), `pms-128.png`,
   `tray-pinned.txt`, `seashell-carried-over.txt` (SeaShell's settings have been brought over once, and never come back),
+  `skate-light.bin` (Number One's park lit, as last worked out, about 1.5 MB), `novideo` (NOVIDEO's: Lena's TIFF once you've
+  said yes, the room and its photograph as traced, your answer, and PNGs of them),
   `vidya` (games, each in a folder of its own: `vidya\poom` is POOM's, with its games in `wads` and its settings and
-  saved games, and `vidya\pimpbox\shaders` is the console's compiled shader), `streamlink`, and `tap\pms_tap-<stamp>.dll` (the TAP as Explorer loads it: see [Getting in](ARCHITECTURE.md#getting-in-initializexamldiagnosticsex)).
+  saved games; `vidya\rock` is ROCK's, with its `Data`, its license and its `saves`; and `vidya\pimpbox\shaders` is the
+  console's compiled shader), `shaders` (those P&D's pop-out feed draws its studio with on the graphics card, compiled once a version), `streamlink`, and `tap\pms_tap-<stamp>.dll` (the TAP as Explorer loads it: see [Getting in](ARCHITECTURE.md#getting-in-initializexamldiagnosticsex)).
 - **`%TEMP%\pms-update`**: a downloaded update, until it's installed.
 
 It reads, but never writes, the notification database (`wpndatabase.db`), to get a toast's full content.
 
 Settings > Network lists everything PimpMyShell uses the network for, with what goes where: update checks; downloads you ask
-for (games, and Streamlink); and, with a Twatch TV, who's live, Streamlink finding streams, and the video itself. It sends
+for (games, and Streamlink); with a Twatch TV, who's live, Streamlink finding streams, and the video itself; and once THC has
+a place, its weather. It sends
 nothing but the requests themselves: no account, no analytics. Update checks wait for your answer: a minute into the first run,
 PimpMyShell asks whether it may check by itself. *Check automatically* lets it check a while after each start and then every day
 or two, *Don't check* turns that off, and closing the question answers nothing, so it asks again at the next start
@@ -373,7 +480,7 @@ install` in the checkout fetches it. The pin matters because a PGO profile only 
 Everything runs through `cargo xtask` (an alias in `.cargo/config.toml`):
 
 ```
-cargo xtask build        release build of all that ships (pmsd, pms, pms-gui, the TAP, pms-pimpbox, pms-poom, pms-twatch, pms-fetch) into target\release
+cargo xtask build        release build of all that ships (pmsd, pms, pms-gui, the TAP, pms-pimpbox, pms-poom, pms-twatch, pms-fetch, pms-novideo, pms-novideo-gpu) into target\release
 cargo xtask check        clippy with warnings as errors, then every test
 cargo xtask installer    build, then pack target\installer\pms-setup-VERSION.exe with Inno Setup 6
                          (--no-build packs what's built, --pgo packs the PGO build, --install installs it silently)
@@ -413,9 +520,24 @@ Two TAPs racing for one pipe is no fun.
 The crab is [**Red Crab** by Scout](https://openclipart.org/detail/192996/red-crab), Openclipart 192996, public domain
 (CC0 1.0). See `art\openclipart-192996\SOURCE.txt`. The logo adds a dollar to it, rendered by `pms-art`.
 
+PTV's Earth is NASA's: its land and sea from [Blue Marble: Next Generation](https://science.nasa.gov/earth/earth-observatory/blue-marble-next-generation/)
+(NASA Earth Observatory; produced by Reto Stöckli), its shores from the water mask of
+[Draining the Oceans](https://svs.gsfc.nasa.gov/3487/) (NASA/Goddard Space Flight Center Scientific Visualization Studio), and
+its lights at night from [Black Marble 2016](https://science.nasa.gov/earth/earth-observatory/earth-at-night/maps/) (NASA Earth
+Observatory images by Joshua Stevens, using Suomi NPP VIIRS data from Miguel Román, NASA GSFC). Not under copyright, and not
+endorsed by NASA. See `assets\earth\SOURCE.txt`.
+
+PIMP MY THRONE's title on the Media Pimper's card is set in [Shrikhand](https://github.com/jonpinhorn/shrikhand) by Jonny Pinhorn,
+under the SIL Open Font License 1.1, from [Google Fonts' repository](https://github.com/google/fonts/tree/main/ofl/shrikhand),
+unmodified and read from memory, never installed. See `assets\fonts\SOURCE.txt` and `assets\fonts\OFL.txt`.
+
 POOM (room), which plays Doom's games on it, is [room](https://github.com/sunsided/room) by Markus Mayer and contributors, a Rust port descended from
 [doomgeneric](https://github.com/ozkl/doomgeneric) by ozkl, [Chocolate Doom](https://www.chocolate-doom.org/) by Simon Howard,
 and the Doom source code id Software released under the GPL.
+
+ROCK is Cro-Mag Rally © 2000 Pangea Software, Inc., ported by Iliyas Jorio, under CC BY-NC-SA 4.0. Cro-Mag Rally is a trademark of
+Pangea Software, Inc. Not affiliated with or endorsed by either. The port is at <https://github.com/jorio/CroMagRally>: "This
+version was made and re-released here under permission from Pangea Software, Inc."
 
 ## License
 
@@ -424,7 +546,9 @@ installed as `pms-pimpbox-COPYING.txt`), with what it descends from and how it's
 
 DOOM is a registered trademark of id Software LLC, a ZeniMax Media company. Twitch is a trademark of Twitch Interactive, Inc.
 PimpMyShell isn't affiliated with or endorsed by either, or by Bethesda or Microsoft. No game data comes with PimpMyShell:
-Freedoom and the Doom shareware episode are fetched from their own publishers when you ask, under their own licenses.
+Freedoom, the Doom shareware episode and ROCK's data are fetched from their own publishers when you ask, under their own licenses.
+ROCK's program, `pms-rock.exe`, is that port with the PIMPBOX's changes, under the port's license, CC BY-NC-SA 4.0: the changes
+are in [`pms-pimpbox/rock`](pms-pimpbox/rock), with where it comes from and what's changed in its `NOTICE.md`.
 
 
 MIT: see [LICENSE](LICENSE). The crab art is CC0 (public domain), see above.

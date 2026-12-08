@@ -2,8 +2,15 @@
 # (recorded on a PC with `cargo xtask pgo`, since the training runs on a real taskbar), else with fat LTO alone -
 # packaged by Inno Setup. A tag v* makes a draft GitHub release of it; run by hand, it leaves the files as the run's
 # artifact. The files are not code-signed (Windows' Authenticode); the updater's own signature is the manifest's,
-# below. Nothing is built for a release until `cargo xtask check` has passed on the very commit, here: CI runs it too,
-# but on pushes to main, and a tag doesn't wait for that.
+# below.
+#
+# Four jobs, so that what can write to the repository, or see the release key, runs nothing it builds:
+# - check: `cargo xtask check` on the very commit (CI runs it too, but on pushes to main, and a tag doesn't wait for that).
+# - build, beside it: the release, packaged. Read-only, and its checkout keeps no token.
+# - sign, for a tag: the updater's manifest, signed with the release key, which only this job is given. It builds its own
+#   signer, which is nothing but the updater's signing code and the crates it needs: none of the rest's build code runs
+#   where the key is.
+# - draft, for a tag, once all three have passed: the draft release, the one job that may write.
 name: Release
 
 on:
@@ -14,55 +21,90 @@ on:
 permissions:
   contents: read
 
+# One release run for a ref at a time: a second waits for the first rather than cancelling it.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 defaults:
   run:
     shell: pwsh
 
 jobs:
-  # What CI does: clippy and the tests, the PIMPBOX's own too.
+  # What CI does: clippy and the tests, the PIMPBOX's own too. ROCK's left to the build beside it, which makes it and checks
+  # its imports, rather than making it twice.
   check:
-    runs-on: windows-latest
+    runs-on: windows-2025
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
+      # rust-toolchain.toml names the compiler and its components. Each command's failure is its own: a step otherwise
+      # fails only on its last one's.
       - name: Toolchain
         run: |
           rustup install
+          if ($LASTEXITCODE -ne 0) { throw 'rustup could not install the toolchain rust-toolchain.toml names' }
           rustup show active-toolchain
+
+      # Both workspaces build what their Cargo.lock says, or fail here: never a lock file brought up to date on the runner.
+      - name: Lock files
+        run: |
+          cargo metadata --locked --format-version 1 | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'Cargo.lock is not up to date with Cargo.toml' }
+          cargo metadata --locked --format-version 1 --manifest-path pms-pimpbox/Cargo.toml | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'pms-pimpbox/Cargo.lock is not up to date with its Cargo.toml' }
 
       - name: Check
-        run: cargo xtask check
+        run: cargo xtask check --no-rock
 
-  release:
-    needs: check
-    runs-on: windows-latest
-    # To make the draft release. The job above has no need to write anything.
-    permissions:
-      contents: write
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 120
+    outputs:
+      version: ${{ steps.version.outputs.value }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
-      # rust-toolchain.toml pins the compiler: a PGO profile only fits the one that recorded it.
-      - name: Toolchain
-        run: |
-          rustup install
-          rustup show active-toolchain
-
+      # First, as it's the quickest to fail: the workspace's version ([workspace.package], the only top-level `version =`
+      # line in Cargo.toml), which a tag must name.
       - name: Version
         id: version
         run: |
-          # The workspace's version ([workspace.package], the only top-level `version =` line in Cargo.toml).
           $v = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
           "value=$v" >> $env:GITHUB_OUTPUT
           if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$v") {
             throw "the tag $env:GITHUB_REF_NAME does not match the version in Cargo.toml, $v"
           }
 
+      # rust-toolchain.toml pins the compiler: a PGO profile only fits the one that recorded it.
+      - name: Toolchain
+        run: |
+          rustup install
+          if ($LASTEXITCODE -ne 0) { throw 'rustup could not install the toolchain rust-toolchain.toml names' }
+          rustup show active-toolchain
+
+      - name: Lock files
+        run: |
+          cargo metadata --locked --format-version 1 | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'Cargo.lock is not up to date with Cargo.toml' }
+          cargo metadata --locked --format-version 1 --manifest-path pms-pimpbox/Cargo.toml | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'pms-pimpbox/Cargo.lock is not up to date with its Cargo.toml' }
+
+      # The runner's own if it has one, else Chocolatey's. The installer's script wants 6.7 or later, and says so if it's older.
       - name: Inno Setup
         run: |
-          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'Inno Setup could not be installed' }
+          }
 
-      # Fat LTO over one codegen unit, optimised with the kept profile when there is one; no training here.
+      # Fat LTO over one codegen unit, optimised with the kept profile when there is one; no training here. ROCK is built with
+      # the rest, by CMake and the runner's Visual Studio (rock.rs finds it, and says plainly if there's none), with no PGO.
       - name: Build
         run: |
           if (Test-Path pgo\pms.profdata) {
@@ -77,29 +119,24 @@ jobs:
       - name: Package
         run: cargo xtask installer --no-build
 
-      # The installer, the exes zipped for those who would rather not install, and the updater's manifest of the
-      # installer, signed with the release key (pms/src/signing.rs). Without the secret PMS_UPDATE_KEY the release
-      # has no manifest, and no copy of PimpMyShell updates to it by itself.
+      # The installer, and the exes zipped for those who would rather not install, with what the installer puts beside
+      # them: the licences and notices, under the names it gives them (the PIMPBOX's GPL and its notice, ROCK's licence,
+      # CC BY-NC-SA 4.0, and its notice, Shrikhand's OFL).
       - name: Collect
-        env:
-          PMS_UPDATE_KEY: ${{ secrets.PMS_UPDATE_KEY }}
         run: |
           $v = '${{ steps.version.outputs.value }}'
           New-Item -ItemType Directory -Force target\out | Out-Null
           Copy-Item "target\installer\pms-setup-$v.exe" target\out
-          # The PIMPBOX's GPL and its notice go in under the names the installer gives them.
           New-Item -ItemType Directory -Force target\portable | Out-Null
-          $files = 'target\release\pmsd.exe', 'target\release\pms.exe', 'target\release\pms-gui.exe', 'target\release\pms_tap.dll', 'target\release\pms-pimpbox.exe', 'target\release\pms-poom.exe', 'target\release\pms-twatch.exe', 'target\release\pms-fetch.exe', 'pms.example.toml', 'LICENSE'
+          $files = 'target\release\pmsd.exe', 'target\release\pms.exe', 'target\release\pms-gui.exe', 'target\release\pms_tap.dll', 'target\release\pms-pimpbox.exe', 'target\release\pms-poom.exe', 'target\release\pms-rock.exe', 'target\release\pms-twatch.exe', 'target\release\pms-fetch.exe', 'target\release\pms-novideo.exe', 'target\release\pms-novideo-gpu.exe', 'pms.example.toml'
           Copy-Item $files target\portable
+          Copy-Item LICENSE target\portable\LICENSE.txt
           Copy-Item pms-pimpbox\COPYING target\portable\pms-pimpbox-COPYING.txt
           Copy-Item pms-pimpbox\engine\NOTICE.md target\portable\pms-pimpbox-NOTICE.md
+          Copy-Item pms-pimpbox\rock\LICENSE.md target\portable\pms-rock-LICENSE.md
+          Copy-Item pms-pimpbox\rock\NOTICE.md target\portable\pms-rock-NOTICE.md
+          Copy-Item assets\fonts\OFL.txt target\portable\Shrikhand-OFL.txt
           Compress-Archive -Path target\portable\* -DestinationPath "target\out\pms-portable-$v.zip" -Force
-          if ($env:PMS_UPDATE_KEY) {
-            .\target\release\pms-release.exe manifest "target\out\pms-setup-$v.exe" $v target\out
-            if ($LASTEXITCODE -ne 0) { throw 'the update manifest failed' }
-          } else {
-            Write-Warning 'PMS_UPDATE_KEY is not set: this release has no update manifest, so nothing updates to it by itself'
-          }
           $sums = Get-ChildItem target\out | ForEach-Object { "{0}  {1}" -f (Get-FileHash $_.FullName).Hash.ToLower(), $_.Name }
           $sums | Set-Content target\out\SHA256SUMS.txt -Encoding ascii
           $sums
@@ -110,15 +147,100 @@ jobs:
           path: target/out/*
           if-no-files-found: error
 
+      # The debug symbols of what ships, kept for reading a crash from this build: ours, the PIMPBOX's and ROCK's.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: symbols-${{ steps.version.outputs.value }}
+          path: |
+            target/release/*.pdb
+            target/poom/release/*.pdb
+          if-no-files-found: warn
+          retention-days: 90
+
+  # The updater's manifest of the installer, signed with the release key (pms/src/signing.rs), for a tag alone. The key is
+  # the release environment's: on GitHub, Settings > Environments > release, deploying from v* tags only, with the secret
+  # PMS_UPDATE_KEY in it, and only this job can see it. Without the secret the release has no manifest, and no copy of
+  # PimpMyShell updates to it by itself.
+  sign:
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: windows-2025
+    timeout-minutes: 30
+    environment: release
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Toolchain
+        run: |
+          rustup install
+          if ($LASTEXITCODE -ne 0) { throw 'rustup could not install the toolchain rust-toolchain.toml names' }
+          rustup show active-toolchain
+
+      # pms-release alone (its Cargo.toml says what that is), as Cargo.lock has it, before the key is given to anything.
+      - name: Signer
+        run: |
+          cargo build --release --locked -p pms-release
+          if ($LASTEXITCODE -ne 0) { throw 'the signer did not build' }
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: pms-${{ needs.build.outputs.version }}
+          path: target/out
+
+      - name: Sign
+        env:
+          PMS_UPDATE_KEY: ${{ secrets.PMS_UPDATE_KEY }}
+        run: |
+          $v = '${{ needs.build.outputs.version }}'
+          New-Item -ItemType Directory -Force manifest | Out-Null
+          if ($env:PMS_UPDATE_KEY) {
+            .\target\release\pms-release.exe manifest "target\out\pms-setup-$v.exe" $v manifest
+            if ($LASTEXITCODE -ne 0) { throw 'the update manifest failed' }
+          } else {
+            Write-Warning 'PMS_UPDATE_KEY is not set: this release has no update manifest, so nothing updates to it by itself'
+          }
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pms-${{ needs.build.outputs.version }}-manifest
+          path: manifest/*
+          if-no-files-found: ignore
+
+  # The draft release, once the check, the build and the signing have all passed: the only job that can write to the
+  # repository, and it runs nothing that was built. Its body is .github/release-notes.md, its placeholders filled in (the
+  # download links up top), with GitHub's generated list of changes after it.
+  draft:
+    needs: [check, build, sign]
+    if: github.ref_type == 'tag'
+    runs-on: windows-2025
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+
+      # The build's files and the manifest, if there is one, together.
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: pms-${{ needs.build.outputs.version }}*
+          path: target/out
+          merge-multiple: true
+
       - name: Draft the release
-        if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
-        # The body is .github/release-notes.md, its placeholders filled in - the download links up top - with GitHub's
-        # generated list of changes after it.
+          GH_REPO: ${{ github.repository }}
         run: |
-          $v = '${{ steps.version.outputs.value }}'
-          $signed = 'Not code-signed yet: SmartScreen may warn about the download. Choose More info > Run anyway.'
-          $notes = (Get-Content .github\release-notes.md -Raw).Replace('{{REPO}}', $env:GITHUB_REPOSITORY).Replace('{{TAG}}', $env:GITHUB_REF_NAME).Replace('{{VERSION}}', $v).Replace('{{SIGNED}}', $signed)
+          $v = '${{ needs.build.outputs.version }}'
+          $sums = Get-ChildItem target\out | Where-Object Name -ne 'SHA256SUMS.txt' | ForEach-Object { "{0}  {1}" -f (Get-FileHash $_.FullName).Hash.ToLower(), $_.Name }
+          $sums | Set-Content target\out\SHA256SUMS.txt -Encoding ascii
+          $sums
+          $notes = (Get-Content .github\release-notes.md -Raw).Replace('{{REPO}}', $env:GITHUB_REPOSITORY).Replace('{{TAG}}', $env:GITHUB_REF_NAME).Replace('{{VERSION}}', $v)
           $notes | Set-Content target\release-notes.md -Encoding utf8
           gh release create $env:GITHUB_REF_NAME (Get-ChildItem target\out).FullName --draft --title "PimpMyShell $v" --notes-file target\release-notes.md --generate-notes
+          if ($LASTEXITCODE -ne 0) { throw 'the draft release could not be made' }

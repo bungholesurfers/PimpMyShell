@@ -1,0 +1,10 @@
+[package]
+name = "pms-livinginabox"
+description = "The room Jetsung Wang's jacket reflects on P&D, path traced into a cube map on the PC of whoever watches."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+path = "src/lib.rs"

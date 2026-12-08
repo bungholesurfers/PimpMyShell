@@ -45,7 +45,7 @@ The updater believes a manifest only if one of the keys in `pms/src/signing.rs` 
 ### One-time: the release key
 
 ```
-cargo run --release --bin pms-release -- keygen C:\somewhere\safe\pms-release.key
+cargo run --release -p pms-release -- keygen C:\somewhere\safe\pms-release.key
 ```
 
 That writes the secret half to the file and prints the public half: put it in `PUBLIC_KEYS`. Until there is one, the updater refuses every manifest. Keep the secret out of the repository: whoever holds it can ship updates every installed copy will take.
@@ -64,7 +64,7 @@ A release can also be made by hand from a local build: `cargo xtask installer --
 
 ```
 set PMS_UPDATE_KEY=<the secret, in hex>
-cargo run --release --bin pms-release -- manifest target\installer\pms-setup-VERSION.exe VERSION target\installer
+cargo run --release -p pms-release -- manifest target\installer\pms-setup-VERSION.exe VERSION target\installer
 ```
 
 and a release tagged `vVERSION` with the three files from `target\installer` (pushing that tag also starts the

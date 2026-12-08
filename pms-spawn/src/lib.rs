@@ -46,8 +46,14 @@ pub mod mitigate {
     pub const NO_WIN32K: u64 = 1 << 28;
     /// No AppInit DLLs, Winsock layered providers, global window hooks or old-style IMEs loaded into it.
     pub const EXTENSION_POINTS_OFF: u64 = 1 << 32;
+    /// No fonts but Windows' own, from its Fonts folder: none it's handed, or finds elsewhere, which a font parser in the
+    /// kernel would otherwise open. For one that draws, but needs no font of anybody else's (ROCK: its letters are pictures).
+    pub const NO_FONTS: u64 = 1 << 48;
     /// No DLLs from network shares.
     pub const NO_REMOTE_IMAGES: u64 = 1 << 52;
+    /// No DLLs marked low (as a download, or a sandboxed program, can write them): only what a program of the user's own level
+    /// could have put there.
+    pub const NO_LOW_LABEL_IMAGES: u64 = 1 << 56;
     /// What costs nothing to a program of ours.
     pub const USUAL: u64 = HEAP_TERMINATE | STRICT_HANDLES | EXTENSION_POINTS_OFF | NO_REMOTE_IMAGES;
     /// What costs nothing to somebody else's program, whose handle use isn't ours to vouch for.
@@ -64,13 +70,18 @@ pub mod power {
     /// The finer timer it may ask for (timeBeginPeriod) is ignored, so Windows doesn't wake the processor more often for it.
     /// Rust's own sleeps don't ask: they use a high-resolution timer of their own, which this leaves alone.
     pub const COARSE_TIMERS: u32 = 0x4;
+    /// Never in efficiency mode: Windows is told so, rather than left to decide, as it may for a program with no window of its
+    /// own, or on battery. For work somebody's sitting watching. Not one of Windows' flags: it's the first, asked for off.
+    pub const FULL_SPEED: u32 = 0x1_0000;
 }
 
 /// Puts a process in efficiency mode (`power`, from `power`), or leaves it to Windows (`power::WINDOWS`): with a handle that
 /// may set its information, the limited kind being enough. Whether Windows took it (before Windows 10's 1709, it can't).
 fn set_power(process: Handle, power: u32) -> bool {
-    // Each call says all of it: what's left out of the mask is Windows' to decide again.
-    let state = PowerThrottling { version: 1, control: power, state: power };
+    // Each call says all of it: what's left out of the mask is Windows' to decide again. Full speed is the clock's in the mask,
+    // and off.
+    let (control, on) = if power & crate::power::FULL_SPEED != 0 { (crate::power::EFFICIENT, 0) } else { (power, power) };
+    let state = PowerThrottling { version: 1, control, state: on };
     unsafe { SetProcessInformation(process, PROCESS_POWER_THROTTLING, (&raw const state).cast(), size_of::<PowerThrottling>() as u32) != 0 }
 }
 
@@ -80,7 +91,9 @@ fn set_power(process: Handle, power: u32) -> bool {
 fn power_of(process: Handle) -> Option<u32> {
     let mut state = PowerThrottling { version: 1, control: 0, state: 0 };
     let asked = unsafe { GetProcessInformation(process, PROCESS_POWER_THROTTLING, (&raw mut state).cast(), size_of::<PowerThrottling>() as u32) };
-    (asked != 0).then_some(state.state & state.control)
+    // What's asked for on, and full speed where the clock's asked for off.
+    let full = state.control & !state.state & crate::power::EFFICIENT != 0;
+    (asked != 0).then_some(state.state & state.control | if full { crate::power::FULL_SPEED } else { 0 })
 }
 
 /// This process in efficiency mode, or left to Windows: whether Windows took it.
@@ -963,6 +976,10 @@ mod tests {
             assert_eq!(child.power(), Some(power::WINDOWS));
             assert!(child.set_power(power::EFFICIENT));
             assert_eq!(child.power(), Some(power::EFFICIENT), "what's left out isn't kept from before");
+            assert!(child.set_power(power::FULL_SPEED));
+            assert_eq!(child.power(), Some(power::FULL_SPEED), "asked never to be in it");
+            assert!(child.set_power(power::WINDOWS));
+            assert_eq!(child.power(), Some(power::WINDOWS), "and left to Windows again");
         }
         // And it runs: it echoes what it's told.
         let mut stdin = child.stdin.take().unwrap();
@@ -993,5 +1010,32 @@ mod tests {
         drop(child);
         assert_eq!(unsafe { WaitForSingleObject(copy, 5000) }, 0, "its job closed, and it ended");
         unsafe { CloseHandle(copy) };
+    }
+
+    /// A helper kept from fonts but Windows' own, and from images marked low (as ROCK is), has both, as Windows says of it; and
+    /// one that isn't, neither.
+    #[test]
+    fn fonts_and_low_label_images_can_be_kept_from_it() {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetProcessMitigationPolicy(process: Handle, policy: i32, buffer: *mut c_void, length: usize) -> i32;
+        }
+        // PROCESS_MITIGATION_POLICY's ProcessFontDisablePolicy and ProcessImageLoadPolicy.
+        const FONTS: i32 = 9;
+        const IMAGES: i32 = 10;
+        let cmd = PathBuf::from(std::env::var("ComSpec").unwrap_or_else(|_| r"C:\Windows\System32\cmd.exe".into()));
+        for kept in [true, false] {
+            let extra = if kept { mitigate::NO_FONTS | mitigate::NO_LOW_LABEL_IMAGES } else { 0 };
+            let mut child = Command::new(&cmd).stdin(Stdio::Piped).stdout(Stdio::Piped).mitigations(mitigate::THEIRS | extra).spawn().unwrap();
+            let policy = |which: i32| {
+                let mut flags = 0u32;
+                assert_ne!(unsafe { GetProcessMitigationPolicy(child.handle(), which, (&raw mut flags).cast(), 4) }, 0, "Windows says");
+                flags
+            };
+            // DisableNonSystemFonts; NoRemoteImages (THEIRS has it) and NoLowMandatoryLabelImages.
+            assert_eq!(policy(FONTS) & 1, u32::from(kept), "fonts, kept {kept}");
+            assert_eq!(policy(IMAGES) & 3, if kept { 3 } else { 1 }, "images, kept {kept}");
+            child.kill();
+        }
     }
 }

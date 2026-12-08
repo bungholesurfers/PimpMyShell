@@ -351,10 +351,24 @@ pub(crate) fn press(source: &str, button: Button) {
     }
 }
 
+/// The Media Pimper's View menu asks the set called `source` for the signal `which` for its feed.
+pub(crate) fn ask_signal(source: &str, which: u32) {
+    if let Some(screen) = screen(source) {
+        screen.ask_signal(which);
+    }
+}
+
 pub(crate) fn tune(source: &str, channel: u32) {
     if let Some(screen) = screen(source) {
         may_come_forward(&screen, screen.writer());
         screen.tune(channel);
+    }
+}
+
+/// The Media Pimper card's picture of the screen called `source` dragged, or its wheel turned (pms-screen's `look`).
+pub(crate) fn look(source: &str, dx: i32, dy: i32, wheel: i32) {
+    if let Some(screen) = screen(source) {
+        screen.look(dx, dy, wheel);
     }
 }
 
@@ -379,6 +393,28 @@ pub(crate) fn preview(source: &str, host: &Border) -> Option<(u64, R<Composition
         Ok(brush)
     });
     Some((n, brush))
+}
+
+/// Says the screen called `source` is being looked at, now: the Media Pimper's card, while it's up, so that the set draws its feed
+/// only then.
+pub(crate) fn watch(source: &str) {
+    if let Some(screen) = screen(source) {
+        screen.watch();
+    }
+}
+
+/// The same, made only if it's another offer than `shown`: a brush made for an offer that's on show already is a surface, a brush,
+/// a process opened and a handle copied, a few million cycles of the taskbar's thread, for nothing. (None for the brush: it's
+/// the one that's shown.)
+pub(crate) fn preview_if_new(source: &str, host: &Border, shown: u64) -> Option<(u64, Option<R<CompositionSurfaceBrush>>)> {
+    let (n, _, handle) = screen(source)?.preview();
+    if handle == 0 {
+        return None;
+    }
+    if n == shown {
+        return Some((n, None));
+    }
+    preview(source, host).map(|(n, brush)| (n, Some(brush)))
 }
 
 pub(crate) fn status(source: &str) -> Option<Status> {

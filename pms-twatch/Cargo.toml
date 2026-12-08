@@ -46,3 +46,11 @@ windows = { version = "0.62.2", features = [
     "Web_Http_Filters",
     "Web_Http_Headers",
 ] }
+
+[dev-dependencies]
+# The stand-in stream PGO training plays (examples/stand_in_stream.rs): Media Foundation's encoders' settings are VARIANTs.
+windows = { version = "0.62.2", features = ["Win32_System_Ole"] }
+
+[lints.rust]
+# Set by `cargo xtask pgo-instrument`: an instrumented build, which plays the training's stand-in stream from this PC.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(pms_pgo)"] }

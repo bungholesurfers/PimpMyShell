@@ -8,8 +8,9 @@ use std::sync::Mutex;
 pub const TWATCH: &str = "pms-twatch.exe";
 /// The console on channel 304.
 pub const PIMPBOX: &str = "pms-pimpbox.exe";
-/// The game in it, which the console starts.
+/// The games in it, which the console starts: POOM, and ROCK.
 pub const POOM: &str = "pms-poom.exe";
+pub const ROCK: &str = "pms-rock.exe";
 
 /// Where `file` should be: beside this exe.
 pub fn path(file: &str) -> Option<PathBuf> {
@@ -50,6 +51,7 @@ pub fn without(file: &str) -> &'static str {
         TWATCH => t::WITHOUT_TWATCH.t(),
         PIMPBOX => t::WITHOUT_PIMPBOX.t(),
         POOM => t::WITHOUT_POOM.t(),
+        ROCK => t::WITHOUT_ROCK.t(),
         _ => t::WITHOUT_ANY.t(),
     }
 }

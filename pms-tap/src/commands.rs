@@ -36,6 +36,17 @@ const HELP: &str = r#"commands:
   lang <code>                       the language what's on screen says (en_US, en_RN, ...)
   dwm hostbackdrop on|off           the taskbar windows' DWM host backdrop brush
 
+  pimpbox show [<tv>] | hide        the remote over the TV called <tv> (TV), and the PIMPBOX card beside it on channel 304,
+                                    without the pointer; until hidden, or the pointer's been on the TV and left
+  pimpbox open|close program|game   the card's drop-downs, as if clicked; `hot program|game <n>` the pointer on line n (0
+                                    the first) of an open list, `pick program|game <n>` a click on it; `green|plastic` the
+                                    card's colors; `state` how they are
+  pimper show <tv> | hide           the Media Pimper's card over the TV called <tv>, playing its channel's feed (THC's or
+                                    P&D's), without the pointer, until hidden; `play|pause|stop` its keys (`thc` is the same)
+  motif show [<tv>] | hide          the remote over the TV called <tv> (TV), on channel 5 (asked for, if it isn't), and THC's
+                                    card beside it, without the pointer; `press` its crash key (pressed and let go of on it),
+                                    `arm|disarm` it pressed or not, `state` what it says
+
   alert broad <#AARRGGBB> [ms] [low] [high]
                                     wash the whole taskbar (below meters and buttons) in a color
                                     breathing between low and high opacity; ms 0 = steady.
@@ -127,6 +138,12 @@ fn dispatch(args: &[String]) -> R<String> {
         "status" => status(),
         // looking: what the pointer's resting on, for who's using it (tooltip.rs); answered here, with no hop to the UI thread.
         "looking" => Ok(crate::tooltip::looking()),
+        // pimper ...: the Media Pimper's card, THC's and P&D's feed, without the pointer (pimper.rs); `thc`, as it was first.
+        "pimper" | "thc" => crate::pimper::command(rest),
+        // pimpbox ...: the PIMPBOX card and its drop-downs, without the pointer (pimpbox.rs).
+        "pimpbox" => crate::pimpbox::command(rest),
+        // motif ...: THC's card and its crash key, without the pointer (motif.rs).
+        "motif" => crate::motif::command(rest),
         // pgo-dump: an instrumented build (cargo xtask pgo) writes what it recorded so far.
         #[cfg(pms_pgo)]
         "pgo-dump" => {

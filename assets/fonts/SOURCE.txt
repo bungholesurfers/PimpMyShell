@@ -1,0 +1,12 @@
+Shrikhand, by Jonny Pinhorn (2015), under the SIL Open Font License 1.1 (OFL.txt beside it): a display face with a 70s
+groovy swing, set by pms/src/feed/fonts.rs for PTV's PIMP MY THRONE / SUIT / SOYUZ titles on the Media Pimper's card, as the
+makeover show's own logo had a face like it. It's compiled into pms.exe and loaded from memory (DirectWrite's in-memory loader),
+never installed on the PC; the TVs on the taskbar keep their dots.
+
+Shrikhand-Regular.ttf - unmodified:
+  https://raw.githubusercontent.com/google/fonts/main/ofl/shrikhand/Shrikhand-Regular.ttf
+  (Google Fonts' repository; its METADATA.pb names the designer's source, github.com/jonpinhorn/shrikhand at
+  c11c9b0720fba977fad7cb4f339ebacdba1d1394)
+  220804 bytes, SHA-256 8ba32f6d6a96fb8dbc92fc1acfbc4d2123d5348063d89b2c3dd784e7afcb81af
+
+Fetched 2026-12-02. pms/src/feed/fonts.rs checks the hash in a test.

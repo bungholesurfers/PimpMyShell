@@ -2,7 +2,7 @@
 //! fetching, its own proxy login), but their frames go side by side onto one surface, which is presented once for them all,
 //! and Explorer shows each set its part of it.
 //!
-//! Why (pms-notes, twatch-kernel-time-2026-11-27): a player that presents its own surface asks five things of the GPU's
+//! Why, as measured: a player that presents its own surface asks five things of the GPU's
 //! scheduler for a frame, three of them for the presenting, and each is an interrupt; and every player's frame, put up at its
 //! own moment, has the desktop's compositor make a frame of its own. Seven streams this way ask half of what seven players
 //! do, take a third of the kernel's time, and the compositor makes 30 frames a second for all of them, not 140.

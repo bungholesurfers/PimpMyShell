@@ -278,6 +278,16 @@ fn modern_ask(heading: &str, text: &str, link: Option<&str>, buttons: &[&str], c
 
 /// The job the question windows are in, which ends them when this process does, however that happens: a question whose daemon has
 /// gone has nobody to answer, and a daemon that starts again asks again.
+/// Ties one of pms-gui's windows that the daemon opened (NOVIDEO's, say) to the daemon: it goes when the daemon does.
+pub(crate) fn tie_question(child: &std::process::Child) {
+    use std::os::windows::io::AsRawHandle;
+    if let Some(job) = questions_job()
+        && let Err(e) = unsafe { windows::Win32::System::JobObjects::AssignProcessToJobObject(job, HANDLE(child.as_raw_handle())) }
+    {
+        log(format!("tray: pms-gui: couldn't tie it to this process: {e}"));
+    }
+}
+
 fn questions_job() -> Option<HANDLE> {
     use windows::Win32::System::JobObjects::*;
     static JOB: std::sync::OnceLock<Option<isize>> = std::sync::OnceLock::new();

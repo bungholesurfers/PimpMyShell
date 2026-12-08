@@ -38,20 +38,36 @@ pub fn setting(id: &str) -> (&str, &str) {
 
         "notify_explorer" => (s::NOTIFY_EXPLORER.t(), s::NOTIFY_EXPLORER_HELP.t()),
 
+        // The PIMPBOX's own, and POOM's; each also by the name it had before 0.1.11, for what's said about a file that still has it.
+        "pimpbox.video" | "console_video" => (s::CONSOLE_VIDEO.t(), s::CONSOLE_VIDEO_HELP.t()),
+        "pimpbox.autostart" | "console_autostart" => (s::CONSOLE_AUTOSTART.t(), s::CONSOLE_AUTOSTART_HELP.t()),
+        "pimpbox.attract" => (s::PIMPBOX_ATTRACT.t(), s::PIMPBOX_ATTRACT_HELP.t()),
+        "pimpbox.attract_games" => (s::PIMPBOX_ATTRACT_GAMES.t(), s::PIMPBOX_ATTRACT_GAMES_HELP.t()),
+        "pimpbox.attract_round.poom" => (s::PIMPBOX_ATTRACT_ROUND_POOM.t(), s::PIMPBOX_ATTRACT_ROUND_POOM_HELP.t()),
+        "pimpbox.attract_round.rock" => (s::PIMPBOX_ATTRACT_ROUND_ROCK.t(), s::PIMPBOX_ATTRACT_ROUND_ROCK_HELP.t()),
+        "poom.demos" | "console_demos" => (s::CONSOLE_DEMOS.t(), s::CONSOLE_DEMOS_HELP.t()),
+        "poom.archive.when" | "demos.when" => (s::DEMOS_WHEN.t(), s::DEMOS_WHEN_HELP.t()),
+        "poom.archive.every_hours" | "demos.every_hours" => (s::DEMOS_EVERY_HOURS.t(), s::DEMOS_EVERY_HOURS_HELP.t()),
+        "poom.archive.at_once" | "demos.at_once" => (s::DEMOS_AT_ONCE.t(), s::DEMOS_AT_ONCE_HELP.t()),
+        "poom.archive.gap_seconds" | "demos.gap_seconds" => (s::DEMOS_GAP_SECONDS.t(), s::DEMOS_GAP_SECONDS_HELP.t()),
+        "poom.archive.most" | "demos.most" => (s::DEMOS_MOST.t(), s::DEMOS_MOST_HELP.t()),
+        "poom.archive.list_days" | "demos.list_days" => (s::DEMOS_LIST_DAYS.t(), s::DEMOS_LIST_DAYS_HELP.t()),
+        "poom.archive.fired_at_least" | "demos.fired_at_least" => (s::DEMOS_FIRED_AT_LEAST.t(), s::DEMOS_FIRED_AT_LEAST_HELP.t()),
+
         // TV and Twatch TV
-        "console_video" => (s::CONSOLE_VIDEO.t(), s::CONSOLE_VIDEO_HELP.t()),
-        "console_autostart" => (s::CONSOLE_AUTOSTART.t(), s::CONSOLE_AUTOSTART_HELP.t()),
-        "console_demos" => (s::CONSOLE_DEMOS.t(), s::CONSOLE_DEMOS_HELP.t()),
-        "demos.when" => (s::DEMOS_WHEN.t(), s::DEMOS_WHEN_HELP.t()),
-        "demos.every_hours" => (s::DEMOS_EVERY_HOURS.t(), s::DEMOS_EVERY_HOURS_HELP.t()),
-        "demos.at_once" => (s::DEMOS_AT_ONCE.t(), s::DEMOS_AT_ONCE_HELP.t()),
-        "demos.gap_seconds" => (s::DEMOS_GAP_SECONDS.t(), s::DEMOS_GAP_SECONDS_HELP.t()),
-        "demos.most" => (s::DEMOS_MOST.t(), s::DEMOS_MOST_HELP.t()),
-        "demos.list_days" => (s::DEMOS_LIST_DAYS.t(), s::DEMOS_LIST_DAYS_HELP.t()),
-        "demos.fired_at_least" => (s::DEMOS_FIRED_AT_LEAST.t(), s::DEMOS_FIRED_AT_LEAST_HELP.t()),
         "tv_intro" => (s::TV_INTRO.t(), s::TV_INTRO_HELP.t()),
         "tv_intro_from" => (s::TV_INTRO_FROM.t(), s::TV_INTRO_FROM_HELP.t()),
         "tv_intro_to" => (s::TV_INTRO_TO.t(), s::TV_INTRO_TO_HELP.t()),
+        "thc_units" => (s::THC_UNITS.t(), s::THC_UNITS_HELP.t()),
+        "pimper_signal" => (s::PIMPER_SIGNAL.t(), s::PIMPER_SIGNAL_HELP.t()),
+        "smart_o_matic.wait_for_the_end" => (s::SMART_O_MATIC_WAIT_FOR_THE_END.t(), s::SMART_O_MATIC_WAIT_FOR_THE_END_HELP.t()),
+        "smart_o_matic.extra_percent" => (s::SMART_O_MATIC_EXTRA_PERCENT.t(), s::SMART_O_MATIC_EXTRA_PERCENT_HELP.t()),
+        "smart_o_matic.seconds" => (s::SMART_O_MATIC_SECONDS.t(), s::SMART_O_MATIC_SECONDS_HELP.t()),
+        // One channel's, by its number: what it's called.
+        channel if channel.starts_with("smart_o_matic.seconds.") => {
+            let number = &channel["smart_o_matic.seconds.".len()..];
+            (TV_CHANNELS.iter().find(|(c, _)| *c == number).map_or(number, |(_, name)| name.t()), s::SMART_O_MATIC_SECONDS_HELP.t())
+        }
         "iss.online" => (s::ISS_ONLINE.t(), s::ISS_ONLINE_HELP.t()),
         "iss.notify_flush" => (s::ISS_NOTIFY_FLUSH.t(), s::ISS_NOTIFY_FLUSH_HELP.t()),
         "iss.always_live" => (s::ISS_ALWAYS_LIVE.t(), s::ISS_ALWAYS_LIVE_HELP.t()),
@@ -156,6 +172,8 @@ pub fn setting(id: &str) -> (&str, &str) {
         "sandbox.twatch" => ("pms-twatch.exe", s::SANDBOX_TWATCH_HELP.t()),
         "sandbox.streamlink" => ("python.exe", s::SANDBOX_STREAMLINK_HELP.t()),
         "sandbox.poom" => ("pms-poom.exe", s::SANDBOX_POOM_HELP.t()),
+        "sandbox.rock" => ("pms-rock.exe", s::SANDBOX_ROCK_HELP.t()),
+        "sandbox.novideo" => ("pms-novideo.exe", s::SANDBOX_NOVIDEO_HELP.t()),
         "efficiency.daemon" => (s::EFFICIENCY_DAEMON.t(), s::EFFICIENCY_DAEMON_HELP.t()),
         "efficiency.twatch" => (s::EFFICIENCY_TWATCH.t(), s::EFFICIENCY_TWATCH_HELP.t()),
         "efficiency.helpers" => (s::EFFICIENCY_HELPERS.t(), s::EFFICIENCY_HELPERS_HELP.t()),
@@ -166,6 +184,8 @@ pub fn setting(id: &str) -> (&str, &str) {
         "toasts.confirm_clicks" => (s::TOASTS_CONFIRM_CLICKS.t(), s::TOASTS_CONFIRM_CLICKS_HELP.t()),
         "toasts.source" => (s::TOASTS_SOURCE.t(), s::TOASTS_SOURCE_HELP.t()),
         "toasts.ptv_style" => (s::TOASTS_PTV_STYLE.t(), s::TOASTS_PTV_STYLE_HELP.t()),
+        "toasts.ptv_went_ms" => (s::TOASTS_PTV_WENT_MS.t(), s::TOASTS_PTV_WENT_MS_HELP.t()),
+        "toasts.ptv_flushed_ms" => (s::TOASTS_PTV_FLUSHED_MS.t(), s::TOASTS_PTV_FLUSHED_MS_HELP.t()),
         "toasts.position" => (s::TOASTS_POSITION.t(), s::TOASTS_POSITION_HELP.t()),
         "toasts.style" => (s::TOASTS_STYLE.t(), s::TOASTS_STYLE_HELP.t()),
         "toasts.pimped_rings" => (s::TOASTS_PIMPED_RINGS.t(), s::TOASTS_PIMPED_RINGS_HELP.t()),
@@ -188,7 +208,11 @@ pub fn key(id: &str) -> String {
         "counter" => format!("[counters] {second}"),
         "look" if second == "light" => format!("[backdrop.light] {}", parts.next().unwrap_or_default()),
         "look" => format!("[backdrop] {second}"),
-        table => format!("[{table}] {second}"),
+        // A table in a table: `poom.archive.when` is `[poom.archive] when`.
+        table => match parts.next() {
+            Some(third) => format!("[{table}.{second}] {third}"),
+            None => format!("[{table}] {second}"),
+        },
     }
 }
 
@@ -207,7 +231,7 @@ pub const PRIVATE_FILES: Id = s::PRIVATE_FILES;
 /// and what each file can say about you. Kept to what the code logs: a new kind of line that says something about somebody goes here.
 pub const LOG_PRIVACY: (Id, Id) = (s::LOG_PRIVACY, s::LOG_PRIVACY_ABOUT);
 pub const LOG_CONTENTS: &[(Id, &[Id])] = &[
-    (s::LOG_DAEMON, &[s::LOG_DAEMON_1, s::LOG_DAEMON_2, s::LOG_DAEMON_3, s::LOG_DAEMON_4, s::LOG_DAEMON_5, s::LOG_DAEMON_6, s::LOG_DAEMON_7, s::LOG_DAEMON_8, s::LOG_DAEMON_9]),
+    (s::LOG_DAEMON, &[s::LOG_DAEMON_1, s::LOG_DAEMON_2, s::LOG_DAEMON_3, s::LOG_DAEMON_4, s::LOG_DAEMON_5, s::LOG_DAEMON_6, s::LOG_DAEMON_7, s::LOG_DAEMON_8, s::LOG_DAEMON_9, s::LOG_DAEMON_10]),
     (s::LOG_TAP, &[s::LOG_TAP_1, s::LOG_TAP_2]),
     (s::LOG_REPORT, &[s::LOG_REPORT_1, s::LOG_REPORT_2]),
 ];
@@ -452,6 +476,8 @@ pub fn programs(what: pms::net::Use) -> &'static [(&'static str, Id, Agent)] {
         Use::Updates => &[("pms-fetch.exe", s::NET_UPDATES_FETCH, Agent::Ours)],
         Use::Downloads => &[("pms-fetch.exe", s::NET_DOWNLOADS_FETCH, Agent::Ours)],
         Use::Iss => &[("pms-fetch.exe", s::NET_ISS_FETCH, Agent::Ours)],
+        Use::Weather => &[("pms-fetch.exe", s::NET_WEATHER_FETCH, Agent::Ours)],
+        Use::Clouds => &[("pms-fetch.exe", s::NET_CLOUDS_FETCH, Agent::Ours)],
     }
 }
 
@@ -542,7 +568,42 @@ pub const LOOK: (Id, Id) = (s::LOOK, s::LOOK_ABOUT);
 pub const TV: (Id, Id) = (s::TV, s::TV_ABOUT);
 pub const TV_HELP: Id = s::TV_HELP;
 pub const PIMPBOX: (Id, Id) = (s::PIMPBOX, s::PIMPBOX_ABOUT);
+/// The PIMPBOX's games' pages, under its own.
+pub const POOM: (Id, Id) = (s::POOM, s::POOM_ABOUT);
+pub const ROCK: (Id, Id) = (s::ROCK, s::ROCK_ABOUT);
+/// Each of them by the id the settings know it by (pms::config::PIMPBOX_GAMES), in the console's order.
+pub const GAMES: [(&str, (Id, Id)); 2] = [("poom", POOM), ("rock", ROCK)];
+
+/// ROCK drawing in software, since when, as Windows says a time where you are, and until when: the console starting again, after one
+/// fall, or a time at the latest, after two within a week; and, where the card fell over in ROCK's sandbox, that switching it off
+/// tries the card outside one.
+pub fn rock_software(f: &pms::rock::Fallback) -> String {
+    let said = |at: std::time::SystemTime| pms::local_time(at.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()));
+    let (since, until) = (said(f.since), said(f.until));
+    let text = match (f.once, f.sandboxed) {
+        (true, false) => s::ROCK_SOFTWARE_ONCE,
+        (true, true) => s::ROCK_SOFTWARE_ONCE_SANDBOXED,
+        (false, false) => s::ROCK_SOFTWARE,
+        (false, true) => s::ROCK_SOFTWARE_SANDBOXED,
+    };
+    text.with(&[("since", &since), ("until", &until)])
+}
+
+/// What the PIMPBOX's game `id` (pms::config::PIMPBOX_GAMES) is, and whether there's anything of it here yet: on the PIMPBOX's page,
+/// beside the way to its own.
+pub fn game_has(id: &str) -> String {
+    let here = crate::model::game_here(id);
+    match id {
+        "poom" if here => s::PIMPBOX_POOM_SHORT.t().to_string(),
+        "poom" => s::PIMPBOX_POOM_NONE.t().to_string(),
+        "rock" if here => s::PIMPBOX_ROCK_SHORT.t().to_string(),
+        "rock" => s::PIMPBOX_ROCK_NONE.t().to_string(),
+        other => other.to_string(),
+    }
+}
 pub const NUMBER_ONE: (Id, Id) = (s::NUMBER_ONE, s::NUMBER_ONE_ABOUT);
+pub const THC: (Id, Id) = (s::THC, s::THC_ABOUT);
+pub const P_AND_D: (Id, Id) = (s::P_AND_D, s::P_AND_D_ABOUT);
 pub const PIMPBOX_HELP: Id = s::PIMPBOX_HELP;
 /// Where the order of what's in the taskbar is changed, for the pages of what's in it.
 pub const ORDER_HINT: Id = s::ORDER_HINT;
@@ -559,11 +620,32 @@ pub const TWATCH_FRAME_RATES: [(&str, Id); 3] = [("0", s::TWATCH_FRAME_RATES_0),
 /// When the PIMPBOX is in efficiency mode.
 pub const EFFICIENCY_PIMPBOX: [(&str, Id); 3] = [("closed", s::EFFICIENCY_PIMPBOX_CLOSED), ("always", s::EFFICIENCY_PIMPBOX_ALWAYS), ("never", s::EFFICIENCY_PIMPBOX_NEVER)];
 /// The TV's channels, as the settings name them.
-pub const TV_CHANNELS: [(&str, Id); 7] = [("1295", s::TV_CHANNELS_1295), ("2", s::TV_CHANNELS_2), ("3", s::TV_CHANNELS_3), ("4", s::TV_CHANNELS_4), ("5", s::TV_CHANNELS_5), ("37", s::TV_CHANNELS_37), ("304", s::TV_CHANNELS_304)];
+pub const TV_CHANNELS: [(&str, Id); 8] = [("1295", s::TV_CHANNELS_1295), ("2", s::TV_CHANNELS_2), ("3", s::TV_CHANNELS_3), ("4", s::TV_CHANNELS_4), ("5", s::TV_CHANNELS_5), ("37", s::TV_CHANNELS_37), ("304", s::TV_CHANNELS_304), ("401", s::TV_CHANNELS_401)];
 /// How often PTV's bumps come (pms::iss::BUMPS).
-pub const ISS_BUMPS: [(&str, Id); 3] = [("often", s::ISS_BUMPS_OFTEN), ("hourly", s::ISS_BUMPS_HOURLY), ("off", s::ISS_BUMPS_OFF)];
+pub const ISS_BUMPS: [(&str, Id); 3] = [("often", s::ISS_BUMPS_OFTEN), ("quarterly", s::ISS_BUMPS_QUARTERLY), ("off", s::ISS_BUMPS_OFF)];
 /// The heading over Number One's settings, on the TV page.
 pub const TV_NUMBER_ONE: Id = s::TV_NUMBER_ONE;
+/// THC's weather, on the TV page: its group, its units (as the file has them: config::THC_UNITS), and the credit Open-Meteo's
+/// licence asks for, with a link to it, and to the licence.
+pub const TV_THC: Id = s::TV_THC;
+pub const THC_UNITS: [(&str, Id); 3] = [("auto", s::THC_UNITS_AUTO), ("imperial", s::THC_UNITS_IMPERIAL), ("metric", s::THC_UNITS_METRIC)];
+/// The Media Pimper's signals, on the TV page (as the file has them: config::PIMPER_SIGNALS).
+pub const PIMPER_SIGNALS: [(&str, Id); 5] = [("subtle", s::PIMPER_SIGNAL_SUBTLE), ("notch", s::PIMPER_SIGNAL_NOTCH), ("notch_comb", s::PIMPER_SIGNAL_NOTCH_COMB), ("old_tuner", s::PIMPER_SIGNAL_OLD_TUNER), ("comb", s::PIMPER_SIGNAL_COMB)];
+pub const THC_CREDIT: (Id, &str) = (s::THC_CREDIT, "https://open-meteo.com/");
+pub const CC_BY: (&str, &str) = ("CC BY 4.0", "https://creativecommons.org/licenses/by/4.0/");
+
+/// A place the geocoder found, as it's listed to choose from: where it is (its region and country, as there are) and its
+/// coordinates, to tell one Springfield from another.
+pub fn place_found(f: &pms::weather::Found) -> String {
+    let at: Vec<&str> = [f.region.as_str(), f.country.as_str()].into_iter().filter(|p| !p.is_empty()).collect();
+    s::THC_MATCH.with(&[("where", &at.join(", ")), ("latitude", &format!("{:.2}", f.latitude)), ("longitude", &format!("{:.2}", f.longitude))])
+}
+
+/// The place chosen, as it's said: its name, country and coordinates.
+pub fn place_chosen(p: &pms::weather::place::Place) -> String {
+    let place: Vec<&str> = [p.name.as_str(), p.country.as_str()].into_iter().filter(|p| !p.is_empty()).collect();
+    s::THC_PLACE_SET.with(&[("place", &place.join(", ")), ("latitude", &format!("{:.2}", p.latitude)), ("longitude", &format!("{:.2}", p.longitude))])
+}
 pub const TWATCH_MEDIA_CONTROLS: [(&str, Id); 3] = [("never", s::TWATCH_MEDIA_CONTROLS_NEVER), ("unmuted", s::TWATCH_MEDIA_CONTROLS_UNMUTED), ("playing", s::TWATCH_MEDIA_CONTROLS_PLAYING)];
 /// Above the Twatch TV page while there are favorites, video is wanted, and Streamlink isn't here.
 pub const TWATCH_NO_STREAMLINK: (Id, Id) = (s::TWATCH_NO_STREAMLINK, s::TWATCH_NO_STREAMLINK_ABOUT);
@@ -747,6 +829,29 @@ mod tests {
     }
 
     #[test]
+    fn rock_in_software_says_since_when_and_till_when_and_its_sandbox_if_it_was_in_one() {
+        let at = |unix: u64| std::time::UNIX_EPOCH + std::time::Duration::from_secs(unix);
+        // A fall three days ago, its week ending in four: as one really is while it's said, and neither ever today (a time today is
+        // said without its date, which the other's could have in it).
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        let since = now - 3 * 24 * 3600;
+        let until = since + 7 * 24 * 3600;
+        let f = pms::rock::Fallback { since: at(since), until: at(until), once: false, sandboxed: false, why: "an access violation".into() };
+        let plain = rock_software(&f);
+        assert!(plain.contains(&pms::local_time(since)) && plain.contains(&pms::local_time(until)), "{plain}");
+        assert!(!plain.contains("access violation"), "why is the console's English, for the tooltip");
+        let boxed = rock_software(&pms::rock::Fallback { sandboxed: true, ..f.clone() });
+        assert!(boxed != plain && boxed.contains(&pms::local_time(since)) && boxed.contains(&pms::local_time(until)), "{boxed}");
+        // After one fall, until the console starts again: no time it's tried by.
+        let once = rock_software(&pms::rock::Fallback { once: true, ..f.clone() });
+        let once_boxed = rock_software(&pms::rock::Fallback { once: true, sandboxed: true, ..f });
+        for said in [&once, &once_boxed] {
+            assert!(said.contains(&pms::local_time(since)) && !said.contains(&pms::local_time(until)) && !said.contains('{'), "{said}");
+        }
+        assert!(once != plain && once_boxed != once && once_boxed.len() > once.len());
+    }
+
+    #[test]
     fn keys_and_style() {
         assert_eq!(key("interval_ms"), "interval_ms");
         assert_eq!(key("meter.names.disks"), "[[meter]] names");
@@ -756,9 +861,24 @@ mod tests {
         assert_eq!(key("look.light.grain"), "[backdrop.light] grain");
         assert_eq!(key("counter.agg"), "[counters] agg");
         assert_eq!(setting("look.light.tint"), setting("look.tint"));
+        // The PIMPBOX's own and POOM's, a table in a table among them; and each still known by its name from before 0.1.11.
+        assert_eq!(key("pimpbox.attract_games"), "[pimpbox] attract_games");
+        assert_eq!(key("poom.demos"), "[poom] demos");
+        assert_eq!(key("poom.archive.at_once"), "[poom.archive] at_once");
+        assert_eq!(key("pimpbox.attract_round.rock"), "[pimpbox.attract_round] rock");
+        assert_eq!(key("smart_o_matic.seconds"), "[smart_o_matic] seconds");
+        assert_eq!(key("smart_o_matic.seconds.304"), "[smart_o_matic.seconds] 304");
+        // A channel's own stay is called what the channel is, and one there isn't by its number.
+        assert_eq!(setting("smart_o_matic.seconds.304"), (s::TV_CHANNELS_304.t(), s::SMART_O_MATIC_SECONDS_HELP.t()));
+        assert_eq!(setting("smart_o_matic.seconds.99").0, "99");
+        for (new, old) in [("pimpbox.autostart", "console_autostart"), ("pimpbox.video", "console_video"), ("poom.demos", "console_demos"), ("poom.archive.when", "demos.when"), ("poom.archive.fired_at_least", "demos.fired_at_least")] {
+            assert_eq!(setting(new), setting(old), "{new}");
+        }
+        // Every game has a page, a name, and a box in ATTRACT, in the console's order.
+        assert_eq!(GAMES.map(|(id, _)| id), pms::config::PIMPBOX_GAMES);
         // Titles are sentence case without a period; descriptions don't end in one either (they're fragments, or
         // end with a fragment).
-        for id in ["theme", "update_check", "meter.show_when", "hotmic.broad_ms", "toasts.ignore", "look.tint"] {
+        for id in ["theme", "update_check", "meter.show_when", "hotmic.broad_ms", "toasts.ignore", "look.tint", "pimpbox.attract", "pimpbox.attract_games", "pimpbox.attract_round.poom", "pimpbox.attract_round.rock", "poom.archive.when", "smart_o_matic.wait_for_the_end", "smart_o_matic.extra_percent", "smart_o_matic.seconds"] {
             let (title, desc) = setting(id);
             assert!(!title.ends_with('.') && !desc.ends_with('.'), "{id}");
             assert!(title.chars().next().is_some_and(char::is_uppercase), "{id}");

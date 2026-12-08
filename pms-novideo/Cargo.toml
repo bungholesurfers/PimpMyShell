@@ -1,0 +1,20 @@
+[package]
+name = "pms-novideo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "NOVIDEO's ray tracer: the room Jetsung Wang's jacket reflects, traced from Lena's picture, away from the daemon"
+publish = false
+
+[[bin]]
+name = "pms-novideo"
+path = "src/main.rs"
+
+# Nothing that draws, and nothing that goes online: it runs with windows and drawing (win32k) switched off, which loading user32
+# would fail under, and with no network in its sandbox.
+[dependencies]
+pms-livinginabox = { path = "../pms-livinginabox" }
+
+# Its build for PGO training (cargo xtask pgo) writes what it's recorded as it goes.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(pms_pgo)"] }

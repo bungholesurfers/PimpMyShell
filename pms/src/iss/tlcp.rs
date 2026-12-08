@@ -28,7 +28,8 @@ pub const DRINKING: &str = "NODE3000009";
 pub const CLOCK: &str = "TIME_000001";
 /// Where the station is and how it's moving: its position (km) and its velocity (m/s), each along three axes fixed to the
 /// stars, not to the turning Earth (its speed comes to 7.65 km/s, which is what it is going round the Earth, not over the
-/// ground), from the Earth's middle. For which planets are in the sky under it (planets.rs).
+/// ground), from the Earth's middle: the equator and equinox of 2000, as NASA's own published course for it is. For which
+/// planets are in the sky under it (planets.rs), and which side of the Earth it's over (earth.rs).
 pub const POSITION: [&str; 3] = ["USLAB000032", "USLAB000033", "USLAB000034"];
 pub const VELOCITY: [&str; 3] = ["USLAB000035", "USLAB000036", "USLAB000037"];
 /// What a check asks for, in this order: the item numbers in its answer are places in it.
@@ -254,6 +255,13 @@ pub fn when(stamp: f64, now: i64) -> Option<i64> {
     Some(if this > now + 86_400 { days(year - 1, 1, 1) * 86_400 + seconds } else { this })
 }
 
+/// The same to the part of a second the stamp has (it's good to a millisecond or so): for the station's place, which is 7.7 km
+/// further on a second later.
+pub fn exactly(stamp: f64, now: i64) -> Option<f64> {
+    let whole = when(stamp.floor(), now)?;
+    Some(whole as f64 + (stamp - stamp.floor()) * 3600.0)
+}
+
 /// What a check got, 2026-11-17 at 15:20 GMT.
 #[cfg(test)]
 pub(crate) const FIXTURE: &str = "CONOK,S1bc9db29d9da68d6Maa0T2054044,50000,0,*\r\nSERVNAME,Lightstreamer HTTP Server\r\nCLIENTIP,203.0.113.7\r\nCONS,unlimited\r\nSUBOK,1,5,3\r\nCONF,1,unlimited,filtered\r\nU,1,1,29|7718.118305555582|24\r\nU,1,2,32|7713.197138611078|24\r\nU,1,5,27789650398|7719.347332777778|24\r\nU,1,3,81.4199981689453125|7719.3468627777365|24\r\nU,1,4,66.69000244140625|7719.3468627777365|24\r\nLOOP,15000\r\n";
@@ -346,5 +354,10 @@ mod tests {
         assert_eq!(year_of(days(2026, 1, 1)), 2026);
         assert_eq!(year_of(days(2026, 12, 31)), 2026);
         assert_eq!(year_of(days(2000, 2, 29)), 2000);
+        // To the part of a second, where that matters.
+        let exact = exactly(7710.12 + 0.25 / 3600.0, now).unwrap();
+        assert!((exact - (days(2026, 11, 17) * 86_400 + 6 * 3600 + 7 * 60 + 12) as f64 - 0.25).abs() < 1e-3, "{exact}");
+        assert_eq!(exactly(f64::NAN, now), None);
+        assert_eq!(exactly(365.0 * 24.0 + 23.5, new_year), Some((days(2026, 12, 31) * 86_400 + 23 * 3600 + 1800) as f64));
     }
 }
