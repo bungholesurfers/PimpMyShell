@@ -7,9 +7,13 @@
 
 #![windows_subsystem = "windows"]
 
+mod achievements;
+mod built;
 mod copy;
 mod model;
 mod dollars;
+mod novideo;
+mod nvml;
 mod faces;
 mod flag;
 mod winui;
@@ -53,6 +57,11 @@ fn main() -> eframe::Result {
             pms::question_args(&text)
         };
         std::process::exit(if winui::available() { winui::ask(winui::Question::from_args(&args)) } else { 255 });
+    }
+    // NOVIDEO's window, which the daemon opens (pms/src/novideo.rs), in the language it speaks.
+    if raw.first().is_some_and(|a| a == "--novideo") {
+        let language = raw.iter().position(|a| a == "--language").and_then(|i| raw.get(i + 1));
+        std::process::exit(novideo::run(language.map(String::as_str), raw.iter().any(|a| a == "--lena-here")));
     }
     pms::daemon::migrate();
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
@@ -98,7 +107,10 @@ fn page_tagged(tag: &str) -> Option<Page> {
         "counters" => Some(Page::Counters),
         "look" => Some(Page::Backdrop),
         "tv" => Some(Page::Tv),
-        "pimpbox" | "poom" => Some(Page::Pimpbox),
+        "thc" => Some(Page::Thc),
+        "pd" => Some(Page::PAndD),
+        // The PIMPBOX's games have a page each in the WinUI window; here, they're on the PIMPBOX's.
+        "pimpbox" | "poom" | "rock" => Some(Page::Pimpbox),
         "iss" => Some(Page::NumberOne),
         "twatch" => Some(Page::Twatch),
         "hotmic" => Some(Page::Hotmic),
@@ -192,8 +204,10 @@ enum Page {
     Counters,
     Backdrop,
     Tv,
-    Pimpbox,
+    Thc,
     NumberOne,
+    Pimpbox,
+    PAndD,
     Twatch,
     Hotmic,
     Toasts,
@@ -204,21 +218,24 @@ enum Page {
 }
 
 impl Page {
-    /// Whether it goes under another page in the list, as what it's on: the console and Number One are channels of the TV.
+    /// Whether it goes under another page in the list, as what it's on: THC, Number One, the console and P&D are channels of the
+    /// TV.
     fn is_under(self) -> bool {
-        matches!(self, Page::Pimpbox | Page::NumberOne)
+        matches!(self, Page::Thc | Page::NumberOne | Page::Pimpbox | Page::PAndD)
     }
 }
 
-const PAGES: [(Page, s::Id, s::Id); 15] = [
+const PAGES: [(Page, s::Id, s::Id); 17] = [
     (Page::General, s::GENERAL, s::CLASSIC_STYLE_STATUS_STARTUP_AND_UPDATES),
     (Page::Widgets, s::WIDGETS, s::CLASSIC_STYLE_WHATS_ALONG_THE_TASKBAR),
     (Page::Meters, s::METERS, s::CLASSIC_STYLE_THE_METERS_NEXT_TO),
     (Page::Counters, s::COUNTERS, s::CLASSIC_STYLE_WHAT_YOUR_METERS_READ),
     (Page::Backdrop, s::LOOK, s::CLASSIC_STYLE_BACKGROUND_AND_GLOWS),
     (Page::Tv, s::TV, s::CLASSIC_STYLE_THE_LITTLE_SCREEN_IN),
-    (Page::Pimpbox, s::PIMPBOX, s::CLASSIC_STYLE_THE_CONSOLE_ON_CHANNEL),
+    (Page::Thc, s::THC, s::CLASSIC_STYLE_THE_WEATHER_ON_CHANNEL),
     (Page::NumberOne, s::NUMBER_ONE, s::CLASSIC_STYLE_THE_ISS_ON_CHANNEL),
+    (Page::Pimpbox, s::PIMPBOX, s::CLASSIC_STYLE_THE_CONSOLE_ON_CHANNEL),
+    (Page::PAndD, s::P_AND_D, s::CLASSIC_STYLE_THE_MONEY_SHOW_ON),
     (Page::Twatch, s::TWATCH, s::CLASSIC_STYLE_YOUR_FAVORITE_CHANNELS_LIVE),
     (Page::Hotmic, s::HOTMIC, s::CLASSIC_STYLE_KNOW_WHEN_AN_APP),
     (Page::Toasts, s::TOASTS, s::CLASSIC_STYLE_NOTIFICATIONS_IN_THE_TASKBAR),
@@ -304,6 +321,9 @@ impl eframe::App for Gui {
             ui.add_space(4.0);
             ui.label(RichText::new("PimpMyShell").size(22.0).strong().color(Color32::WHITE));
             ui.label(RichText::new(s::GENERAL_VERSION.with(&[("version", &pms::version::CURRENT)])).small().color(DIM));
+            if let Some(built) = built::line() {
+                ui.label(RichText::new(built).small().color(DIM));
+            }
             ui.add_space(14.0);
             let issues = self.m.issues();
             for (page, name, hint) in PAGES {
@@ -327,7 +347,10 @@ impl eframe::App for Gui {
                     r
                 } else {
                     // Left-aligned, the width of the pane (a justified layout); a page that goes under another, indented.
-                    let text = RichText::new(name).size(if page.is_under() { 14.0 } else { 15.0 }).color(if marked { Color32::LIGHT_RED } else if selected { Color32::WHITE } else { Color32::from_gray(185) });
+                    // And one that warns of something (ROCK drawing in software, on the PIMPBOX's), in amber.
+                    let warned = page == Page::Pimpbox && self.m.rock_software.is_some();
+                    let ink = if marked { Color32::LIGHT_RED } else if warned { AMBER } else if selected { Color32::WHITE } else { Color32::from_gray(185) };
+                    let text = RichText::new(name).size(if page.is_under() { 14.0 } else { 15.0 }).color(ink);
                     let indent = if page.is_under() { 16.0 } else { 0.0 };
                     ui.horizontal(|ui| {
                         ui.add_space(indent);
@@ -428,6 +451,14 @@ impl eframe::App for Gui {
                     self.confirm = ask.or(self.confirm);
                 }
                 Page::Tv => tv(ui, &mut self.m),
+                Page::Thc => {
+                    ui.label(copy::THC.1.t());
+                    thc(ui, &mut self.m);
+                }
+                Page::PAndD => {
+                    ui.label(copy::P_AND_D.1.t());
+                    novideo(ui, &mut self.m);
+                }
                 Page::Pimpbox => pimpbox(ui, &mut self.m, &mut self.confirm_shaders),
                 Page::NumberOne => {
                     ui.label(copy::NUMBER_ONE.1.t());
@@ -1763,7 +1794,7 @@ fn network(ui: &mut egui::Ui, m: &mut model::Model) {
     }
     ui.checkbox(&mut m.network().isolate, copy::PROXY_ISOLATE.0.t()).on_hover_text(copy::PROXY_ISOLATE.1.t());
     ui.add_space(8.0);
-    let all_on = { let n = m.network(); n.live_checks && n.iss && n.streams && n.updates && n.downloads };
+    let all_on = { let n = m.network(); n.live_checks && n.iss && n.weather && n.streams && n.updates && n.downloads };
     ui.horizontal(|ui| {
         ui.strong(s::NETWORK_WHAT_PIMPMYSHELL_USES_THE.t());
         if ui.button(if all_on { s::NETWORK_TURN_OFF_ALL.t() } else { s::NETWORK_TURN_ON_ALL.t() }).clicked() {
@@ -1787,6 +1818,8 @@ fn network(ui: &mut egui::Ui, m: &mut model::Model) {
                 Use::Updates => &mut n.updates,
                 Use::Downloads => &mut n.downloads,
                 Use::Iss => &mut n.iss,
+                Use::Weather => &mut n.weather,
+                Use::Clouds => &mut n.clouds,
             };
             ui.checkbox(on, s::CLASSIC_USE_PROXY.with(&[("title", &title)])).on_hover_text(words);
             if ui.add_enabled(notes[at] != s::MODEL_TRYING.t(), egui::Button::new(s::NETWORK_TEST.t())).clicked() {
@@ -1883,15 +1916,117 @@ fn tv(ui: &mut egui::Ui, m: &mut model::Model) {
             });
         }
     }
-    // Smart-o-Matic: nothing to set, only what it does.
+    // The Media Pimper's signal, which its View menu changes too.
+    ui.add_space(8.0);
+    ui.strong(s::TV_MEDIA_PIMPER.t());
+    ui.horizontal(|ui| {
+        ui.label(copy::setting("pimper_signal").0).on_hover_text(copy::setting("pimper_signal").1);
+        choice(ui, "pimper_signal", &mut m.config.pimper_signal, &copy::PIMPER_SIGNALS);
+    });
+    // Smart-o-Matic: what it does, and its knobs.
     ui.add_space(8.0);
     ui.strong(s::TV_SMART_O_MATIC.t());
     ui.label(s::TV_SMART_O_MATIC_TITLE.t());
     ui.small(s::TV_SMART_O_MATIC_HELP.t());
-    number_one(ui, m);
+    let smart = m.smart_o_matic();
+    ui.checkbox(&mut smart.wait_for_the_end, copy::setting("smart_o_matic.wait_for_the_end").0).on_hover_text(copy::setting("smart_o_matic.wait_for_the_end").1);
+    ui.horizontal(|ui| {
+        ui.label(copy::setting("smart_o_matic.extra_percent").0).on_hover_text(copy::setting("smart_o_matic.extra_percent").1);
+        ui.add(egui::DragValue::new(&mut smart.extra_percent).range(pms::config::SMART_EXTRA_PERCENT.0..=pms::config::SMART_EXTRA_PERCENT.1).suffix("%"));
+    });
+    ui.label(copy::setting("smart_o_matic.seconds").0).on_hover_text(copy::setting("smart_o_matic.seconds").1);
+    ui.indent("smart-seconds", |ui| {
+        for channel in pms::tv::CHANNELS {
+            let id = format!("smart_o_matic.seconds.{channel}");
+            let mut stay = m.config.smart_o_matic().seconds_on(channel);
+            ui.horizontal(|ui| {
+                ui.label(copy::setting(&id).0);
+                if ui.add(egui::DragValue::new(&mut stay).range(pms::config::SMART_SECONDS.0..=pms::config::SMART_SECONDS.1).suffix(" s")).changed() {
+                    m.set_stay(channel, stay);
+                }
+            });
+        }
+    });
     ui.add_space(8.0);
     ui.small(copy::TV_HELP.t());
     ui.small(copy::ORDER_HINT.t());
+}
+
+/// P&D's Jetsung Wang, and his jacket: what it reflects, and NOVIDEO's window, from the daemon.
+fn novideo(ui: &mut egui::Ui, m: &mut model::Model) {
+    ui.add_space(8.0);
+    ui.strong(s::TV_NOVIDEO.t());
+    ui.label(m.novideo_status());
+    ui.small(s::TV_NOVIDEO_HELP.t());
+    if ui.add_enabled(m.daemon_running, egui::Button::new(s::TV_NOVIDEO_OPEN.t())).clicked() {
+        m.open_novideo();
+    }
+    if !m.novideo_note.is_empty() {
+        ui.colored_label(egui::Color32::RED, &m.novideo_note);
+    }
+}
+
+/// Channel 5's weather: where it's for, finding a place by its name, its units, and whose data it is.
+fn thc(ui: &mut egui::Ui, m: &mut model::Model) {
+    ui.add_space(8.0);
+    ui.strong(copy::TV_THC.t());
+    ui.horizontal_wrapped(|ui| {
+        ui.label(s::THC_PLACE.t());
+        let (said, set) = match &m.place {
+            Ok(Some(p)) => (copy::place_chosen(p), true),
+            Ok(None) => (s::THC_PLACE_NONE.t().to_string(), false),
+            Err(e) => (s::THC_PLACE_TROUBLE.with(&[("why", e)]), true),
+        };
+        ui.small(said);
+        if ui.add_enabled(set, egui::Button::new(s::THC_CLEAR.t())).clicked() {
+            m.clear_place();
+        }
+    });
+    let job = m.place_search.lock().unwrap().clone();
+    let searching = matches!(job, model::PlaceSearch::Searching);
+    ui.horizontal(|ui| {
+        ui.label(s::THC_SEARCH.t()).on_hover_text(s::THC_SEARCH_HELP.t());
+        ui.add(egui::TextEdit::singleline(&mut m.place_text).hint_text(s::THC_SEARCH_HINT.t()).desired_width(220.0));
+        let typed = m.place_text.trim().chars().count();
+        let can = !searching && (pms::weather::SEARCH_LENGTH.0..=pms::weather::SEARCH_LENGTH.1).contains(&typed);
+        if ui.add_enabled(can, egui::Button::new(s::THC_SEARCH_BUTTON.t())).clicked() {
+            m.search_place();
+        }
+    });
+    ui.small(s::THC_SEARCH_HELP.t());
+    match job {
+        model::PlaceSearch::Idle => {}
+        model::PlaceSearch::Searching => {
+            ui.label(s::THC_SEARCHING.t());
+        }
+        model::PlaceSearch::Failed(e) => {
+            ui.colored_label(egui::Color32::from_rgb(0xE0, 0x60, 0x60), s::THC_SEARCH_FAILED.with(&[("why", &e)]));
+        }
+        model::PlaceSearch::Found(found) if found.is_empty() => {
+            ui.label(s::THC_FOUND_NONE.t());
+        }
+        model::PlaceSearch::Found(found) => {
+            for (at, f) in found.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    if ui.button(s::THC_USE.t()).clicked() {
+                        m.choose_place(at);
+                    }
+                    ui.label(&f.name);
+                    ui.small(copy::place_found(f));
+                });
+            }
+        }
+    }
+    ui.horizontal(|ui| {
+        ui.label(copy::setting("thc_units").0).on_hover_text(copy::setting("thc_units").1);
+        choice(ui, "thc_units", &mut m.config.thc_units, &copy::THC_UNITS);
+    });
+    // Whose data it is, as Open-Meteo's licence asks: its credit, linked to it, and the licence's own link.
+    ui.horizontal_wrapped(|ui| {
+        ui.hyperlink_to(copy::THC_CREDIT.0.t(), copy::THC_CREDIT.1);
+        ui.hyperlink_to(copy::CC_BY.0, copy::CC_BY.1);
+    });
+    ui.small(s::THC_ATTRIBUTION.t());
 }
 
 /// Channel 37: whether it goes online, its bumps, and a notification when the station flushes. On the TV page, and on a page of
@@ -2016,11 +2151,34 @@ fn pimpbox(ui: &mut egui::Ui, m: &mut model::Model, ask_clear: &mut bool) {
     ui.label(copy::PIMPBOX.1.t());
     missing_part(ui, pms::parts::PIMPBOX);
     missing_part(ui, pms::parts::POOM);
+    let rock = pms::rock::installed();
+    if rock {
+        missing_part(ui, pms::parts::ROCK);
+    }
+    // ROCK drawing in software, where the card's OpenGL fell over: at the top, in a warning's yellow, since when and till when (why,
+    // in the console's English, under the pointer), and the way to have it try the card again at its next start.
+    if let Some(f) = m.rock_software.clone() {
+        ui.add_space(6.0);
+        ui.label(RichText::new(s::ROCK_SOFTWARE_TITLE.t()).strong().color(AMBER));
+        let said = ui.label(copy::rock_software(&f));
+        if !f.why.is_empty() {
+            said.on_hover_text(f.why.as_str());
+        }
+        if ui.button(s::ROCK_TRY_CARD.t()).clicked() {
+            m.try_rock_card();
+        }
+    }
     ui.add_space(8.0);
     let wads = pms::wads::list();
-    let playing = pms::wads::chosen().and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()));
+    let chosen = pms::cartridges::chosen();
+    let playing = match &chosen {
+        Some(pms::cartridges::Cartridge::Poom(iwad)) => iwad.file_name().map(|n| n.to_string_lossy().into_owned()),
+        _ => None,
+    };
+    let rock_job = m.rock_job.lock().unwrap().clone();
+    let rock_busy = m.removing_rock() || matches!(rock_job, model::WadJob::Getting(..));
     ui.strong(s::PIMPBOX_WHICH_GAME_PLAYS.t());
-    if wads.is_empty() {
+    if wads.is_empty() && !rock {
         ui.label(s::PIMPBOX_NO_GAMES_YET_GET.t());
     }
     for file in &wads {
@@ -2033,6 +2191,17 @@ fn pimpbox(ui: &mut egui::Ui, m: &mut model::Model, ask_clear: &mut bool) {
                 m.remove_wad(file);
             }
         });
+    }
+    if rock {
+        ui.horizontal(|ui| {
+            if ui.radio(chosen == Some(pms::cartridges::Cartridge::Rock), "ROCK").clicked() {
+                m.choose_rock();
+            }
+            if ui.add_enabled(!rock_busy, egui::Button::new(s::LIST_REMOVE.t()).small()).clicked() {
+                m.remove_rock();
+            }
+        });
+        ui.small(s::PIMPBOX_ROCK_CREDITS.t());
     }
     ui.add_space(8.0);
     ui.strong(s::PIMPBOX_GET_MORE_GAMES.t());
@@ -2055,6 +2224,35 @@ fn pimpbox(ui: &mut egui::Ui, m: &mut model::Model, ask_clear: &mut bool) {
     if ui.button(s::PIMPBOX_OPEN_FOLDER.t()).clicked() {
         m.show_wads();
     }
+    // ROCK's data, until it's here: its licence first.
+    if !rock {
+        ui.add_space(6.0);
+        ui.label(format!("ROCK: {}\n{}", s::PIMPBOX_ROCK_GET.t(), s::DOWNLOAD_CARD_FROM.with(&[("from", &pms::rock::url())])));
+        ui.small(s::PIMPBOX_ROCK_CREDITS.t());
+        ui.horizontal(|ui| {
+            if ui.add_enabled(!rock_busy, egui::Button::new(s::PIMPBOX_DOWNLOAD.t())).clicked() {
+                m.get_rock();
+            }
+            if pms::rock::any_here() && ui.add_enabled(!rock_busy, egui::Button::new(s::LIST_REMOVE.t())).clicked() {
+                m.remove_rock();
+            }
+        });
+    }
+    if m.removing_rock() {
+        ui.label(s::PIMPBOX_ROCK_REMOVING.t());
+    }
+    match rock_job {
+        model::WadJob::Getting(0, 0) => {
+            ui.label(s::PIMPBOX_WAITING_FOR_YOU.t());
+        }
+        model::WadJob::Getting(done, total) => {
+            ui.add(egui::ProgressBar::new(done as f32 / total.max(1) as f32));
+        }
+        model::WadJob::Failed(e) => {
+            ui.label(s::MODEL_DIDNT_WORK.with(&[("why", &e)]));
+        }
+        model::WadJob::Idle => {}
+    }
     match job {
         model::WadJob::Getting(0, 0) => {
             ui.label(s::PIMPBOX_WAITING_FOR_YOU.t());
@@ -2067,31 +2265,59 @@ fn pimpbox(ui: &mut egui::Ui, m: &mut model::Model, ask_clear: &mut bool) {
         }
         model::WadJob::Idle => {}
     }
+    // The console's own, whatever game's in it.
     ui.add_space(8.0);
-    ui.checkbox(&mut m.config.console_autostart, copy::setting("console_autostart").0).on_hover_text(copy::setting("console_autostart").1);
+    ui.strong(s::PIMPBOX_THE_CONSOLE.t());
+    let p = m.pimpbox();
+    ui.checkbox(&mut p.autostart, copy::setting("pimpbox.autostart").0).on_hover_text(copy::setting("pimpbox.autostart").1);
     ui.horizontal(|ui| {
-        ui.label(copy::setting("console_video").0).on_hover_text(copy::setting("console_video").1);
-        choice(ui, "console_video", &mut m.config.console_video, copy::CONSOLE_VIDEO);
+        ui.label(copy::setting("pimpbox.video").0).on_hover_text(copy::setting("pimpbox.video").1);
+        choice(ui, "pimpbox.video", &mut p.video, copy::CONSOLE_VIDEO);
     });
-    ui.checkbox(&mut m.config.console_demos, copy::setting("console_demos").0).on_hover_text(copy::setting("console_demos").1);
-    // The speed demos for the game in the console, while they're wanted: how far checking's got, and each that plays here.
-    if m.config.console_demos
+    // ATTRACT: whether it's on when PimpMyShell starts, and a box for each game it goes round.
+    ui.add_space(8.0);
+    ui.strong(s::PIMPBOX_ATTRACT_GROUP.t());
+    ui.checkbox(&mut p.attract, copy::setting("pimpbox.attract").0).on_hover_text(copy::setting("pimpbox.attract").1);
+    ui.label(copy::setting("pimpbox.attract_games").0).on_hover_text(copy::setting("pimpbox.attract_games").1);
+    ui.horizontal(|ui| {
+        for (id, (name, _)) in copy::GAMES {
+            let mut on = m.config.pimpbox().attracts(id);
+            let label = if model::game_here(id) { name.t().to_string() } else { s::PIMPBOX_ATTRACT_NOT_HERE.with(&[("game", &name.t())]) };
+            if ui.checkbox(&mut on, label).changed() {
+                m.set_attracts(id, on);
+            }
+        }
+    });
+    // What a round of each is: POOM's demos, ROCK's races.
+    let round = &mut m.pimpbox().attract_round;
+    for (id, value) in [("pimpbox.attract_round.poom", &mut round.poom), ("pimpbox.attract_round.rock", &mut round.rock)] {
+        ui.horizontal(|ui| {
+            ui.label(copy::setting(id).0).on_hover_text(copy::setting(id).1);
+            ui.add(egui::DragValue::new(value).range(pms::config::ATTRACT_ROUND.0..=pms::config::ATTRACT_ROUND.1));
+        });
+    }
+    // POOM's speed demos, for the game in the console, while they're wanted: how far checking's got, and each that plays here.
+    ui.add_space(8.0);
+    ui.strong(format!("{}: {}", s::POOM.t(), s::PIMPBOX_DEMOS.t()));
+    let poom = m.poom();
+    ui.checkbox(&mut poom.demos, copy::setting("poom.demos").0).on_hover_text(copy::setting("poom.demos").1);
+    if m.config.poom().demos
         && let Some(iwad) = pms::wads::chosen()
     {
         // How much the archive's asked of, and when.
         ui.indent("demo-knobs", |ui| {
             let d = m.demos();
             ui.horizontal(|ui| {
-                ui.label(copy::setting("demos.when").0).on_hover_text(copy::setting("demos.when").1);
-                choice(ui, "demos.when", &mut d.when, copy::DEMOS_WHEN);
+                ui.label(copy::setting("poom.archive.when").0).on_hover_text(copy::setting("poom.archive.when").1);
+                choice(ui, "poom.archive.when", &mut d.when, copy::DEMOS_WHEN);
             });
             for (id, value, least, most, suffix) in [
-                ("demos.every_hours", &mut d.every_hours, pms::config::DEMOS_EVERY_HOURS.0, pms::config::DEMOS_EVERY_HOURS.1, " h"),
-                ("demos.at_once", &mut d.at_once, pms::config::DEMOS_AT_ONCE.0, pms::config::DEMOS_AT_ONCE.1, ""),
-                ("demos.gap_seconds", &mut d.gap_seconds, pms::config::DEMOS_GAP_SECONDS.0, pms::config::DEMOS_GAP_SECONDS.1, " s"),
-                ("demos.most", &mut d.most, pms::config::DEMOS_MOST.0, pms::config::DEMOS_MOST.1, ""),
-                ("demos.list_days", &mut d.list_days, pms::config::DEMOS_LIST_DAYS.0, pms::config::DEMOS_LIST_DAYS.1, ""),
-                ("demos.fired_at_least", &mut d.fired_at_least, 0, 1000, ""),
+                ("poom.archive.every_hours", &mut d.every_hours, pms::config::DEMOS_EVERY_HOURS.0, pms::config::DEMOS_EVERY_HOURS.1, " h"),
+                ("poom.archive.at_once", &mut d.at_once, pms::config::DEMOS_AT_ONCE.0, pms::config::DEMOS_AT_ONCE.1, ""),
+                ("poom.archive.gap_seconds", &mut d.gap_seconds, pms::config::DEMOS_GAP_SECONDS.0, pms::config::DEMOS_GAP_SECONDS.1, " s"),
+                ("poom.archive.most", &mut d.most, pms::config::DEMOS_MOST.0, pms::config::DEMOS_MOST.1, ""),
+                ("poom.archive.list_days", &mut d.list_days, pms::config::DEMOS_LIST_DAYS.0, pms::config::DEMOS_LIST_DAYS.1, ""),
+                ("poom.archive.fired_at_least", &mut d.fired_at_least, 0, 1000, ""),
             ] {
                 ui.horizontal(|ui| {
                     ui.label(copy::setting(id).0).on_hover_text(copy::setting(id).1);
@@ -2135,6 +2361,8 @@ fn pimpbox(ui: &mut egui::Ui, m: &mut model::Model, ask_clear: &mut bool) {
     ui.add_space(8.0);
     ui.small(copy::PIMPBOX_HELP.t());
     ui.small(pms::lang::settings::TV_NOTICE.t());
+    ui.small(s::PIMPBOX_ROCK_LICENSE.t());
+    achievements::page(ui);
 }
 
 fn hotmic(ui: &mut egui::Ui, h: &mut Option<Hotmic>) {
@@ -2184,6 +2412,9 @@ fn toasts(ui: &mut egui::Ui, m: &mut Model) {
         row(ui, "toasts.style", &mut t.style, d.style.clone(), |ui, v| choice(ui, "toast-style", v, copy::TOAST_STYLES));
         row(ui, "toasts.pimped_rings", &mut t.pimped_rings, d.pimped_rings.clone(), |ui, v| choice(ui, "toast-rings", v, copy::RINGS));
         row(ui, "toasts.ptv_style", &mut t.ptv_style, d.ptv_style.clone(), |ui, v| choice(ui, "toast-ptv-style", v, copy::PTV_STYLES));
+        let ptv_ms = pms::config::PTV_MS.0..=pms::config::PTV_MS.1;
+        row(ui, "toasts.ptv_went_ms", &mut t.ptv_went_ms, d.ptv_went_ms, |ui, v| number(ui, v, ptv_ms.clone(), " ms"));
+        row(ui, "toasts.ptv_flushed_ms", &mut t.ptv_flushed_ms, d.ptv_flushed_ms, |ui, v| number(ui, v, ptv_ms.clone(), " ms"));
         // Not a setting, so with nothing to put back: a sample of each kind of card in the taskbar, now.
         ui.add(egui::Label::new(RichText::new(copy::TOASTS_TEST.0.t()).color(Color32::from_gray(225))).sense(egui::Sense::hover())).on_hover_text(copy::TOASTS_TEST.1.t());
         ui.vertical(|ui| {

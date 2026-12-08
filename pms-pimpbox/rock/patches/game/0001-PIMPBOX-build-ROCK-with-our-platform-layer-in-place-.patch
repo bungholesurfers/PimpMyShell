@@ -1,0 +1,121 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PimpMyShell <pimpmyshell@invalid>
+Date: Sun, 29 Nov 2026 19:39:09 -0800
+Subject: [PATCH 1/5] PIMPBOX: build ROCK, with our platform layer in place of
+ SDL
+
+An option, PIMPBOX, for the game as PimpMyShell's PIMPBOX starts it (pms-rock.exe):
+
+- SDL's package is our stand-in (PimpBox/cmake/SDL3Config.cmake): PimpBox/sdl_stand_in.c, the 80-odd SDL functions the
+  game and Pomme call, against SDL's own headers; and PimpBox/link.c, the console's link. No SDL3.dll.
+- PimpBox/Boot.cpp in place of Source/Boot.cpp, started at wmain, with no console.
+- Pomme without the shell (POMME_NO_SHELL) and with its sound decoders silent (POMME_SILENT_DECODERS).
+- Named pms-rock.exe, with a version resource of its own (PimpBox/rock.rc.in) and no icon.
+- No Data, SDL3.dll or C runtime DLLs copied beside it: it's told where its data is, and the C runtime is linked in
+  (CMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded, given by whatever builds it).
+- Control Flow Guard (/guard:cf) for the game, Pomme and the stand-in, and what nothing calls left out of the exe
+  (/OPT:REF, which the PDB's /DEBUG otherwise turns off).
+
+Without the option, the game builds as it always did.
+
+This change, like the game, is under CC BY-NC-SA 4.0.
+---
+ CMakeLists.txt | 48 +++++++++++++++++++++++++++++++++++++++++++++---
+ 1 file changed, 45 insertions(+), 3 deletions(-)
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 9b85784..0f83352 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -24,6 +24,11 @@ option(SDL_STATIC "Static link SDL" OFF)
+ 
+ option(SANITIZE "Build with asan/ubsan" OFF)
+ 
++# ROCK, the game as PimpMyShell's PIMPBOX starts it: no SDL (PimpBox/sdl_stand_in.c in its place), a hidden window and
++# WGL, the console's link (PimpBox/link.c), the data and saves where it's told. See PimpBox/ and pms-pimpbox/rock/NOTICE.md.
++option(PIMPBOX "Build ROCK, the game as the PIMPBOX starts it" OFF)
++set(PIMPBOX_VERSION "0.0.0" CACHE STRING "PimpMyShell's version, which ROCK's version resource carries")
++
+ if(WIN32 OR APPLE)
+ 	# Don't warn
+ elseif(SANITIZE)
+@@ -60,6 +65,20 @@ add_compile_definitions(POMME_CASE_SENSITIVE_FSSPEC=1)
+ # FIND SDL
+ #------------------------------------------------------------------------------
+ 
++if(PIMPBOX)
++	# Our stand-in, found where SDL's package would be. Nothing of the shell in Pomme (shell32, ole32, user32's beep), and
++	# its sound decoders silent: they're FFmpeg's (LGPL), and nothing's ever played.
++	set(SDL3_DIR "${CMAKE_SOURCE_DIR}/PimpBox/cmake")
++	add_compile_definitions(POMME_NO_SHELL=1)
++	set(POMME_SILENT_DECODERS true)
++	if(MSVC)
++		# Control Flow Guard for everything built from here on (the stand-in, Pomme, the game), and what nothing calls left
++		# out of the exe, which /DEBUG (for its PDB, below) otherwise keeps. PimpMyShell's build checks the exe has the guard.
++		add_compile_options(/guard:cf)
++		add_link_options(/guard:cf /OPT:REF)
++	endif()
++endif()
++
+ # If SDL3_DIR wasn't specified, discover if the user put some prebuilt SDL3
+ # package in the 'extern' directory
+ if(NOT DEFINED SDL3_DIR)
+@@ -110,7 +129,19 @@ file(GLOB_RECURSE GAME_SOURCES CONFIGURE_DEPENDS ${GAME_SRCDIR}/*.c ${GAME_SRCDI
+ # Make source groups match file tree
+ source_group(TREE ${GAME_SRCDIR} PREFIX "" FILES ${GAME_SOURCES})
+ 
+-if(WIN32)
++if(PIMPBOX)
++	list(REMOVE_ITEM GAME_SOURCES ${GAME_SRCDIR}/Boot.cpp)
++	list(APPEND GAME_SOURCES ${CMAKE_SOURCE_DIR}/PimpBox/Boot.cpp)
++endif()
++
++if(WIN32 AND PIMPBOX)
++	# Its own version resource, with PimpMyShell's version, and no icon: it never shows a window.
++	string(REGEX MATCHALL "[0-9]+" _pimpbox_version_parts "${PIMPBOX_VERSION}.0.0.0")
++	list(SUBLIST _pimpbox_version_parts 0 4 _pimpbox_version_parts)
++	string(REPLACE ";" "," PIMPBOX_VERSION_COMMAS "${_pimpbox_version_parts}")
++	configure_file(${CMAKE_SOURCE_DIR}/PimpBox/rock.rc.in ${CMAKE_BINARY_DIR}/pms-rock.rc @ONLY)
++	list(APPEND GAME_SOURCES ${CMAKE_BINARY_DIR}/pms-rock.rc)
++elseif(WIN32)
+ 	# Windows resource file
+ 	configure_file(${CMAKE_SOURCE_DIR}/packaging/win32.rc.in ${CMAKE_SOURCE_DIR}/packaging/${GAME_TARGET}.exe.rc)
+ 	list(APPEND GAME_SOURCES ${CMAKE_SOURCE_DIR}/packaging/${GAME_TARGET}.exe.rc)
+@@ -123,6 +154,15 @@ add_executable(${GAME_TARGET} ${GAME_SOURCES})
+ 
+ target_include_directories(${GAME_TARGET} PRIVATE ${GAME_SRCDIR}/Headers)
+ 
++if(PIMPBOX)
++	target_compile_definitions(${GAME_TARGET} PRIVATE PIMPBOX=1)
++	set_target_properties(${GAME_TARGET} PROPERTIES OUTPUT_NAME "pms-rock")
++	if(MSVC)
++		# No console, and wmain: Windows' arguments as they are, in UTF-16, whatever the code page.
++		target_link_options(${GAME_TARGET} PRIVATE /ENTRY:wmainCRTStartup)
++	endif()
++endif()
++
+ #------------------------------------------------------------------------------
+ # COMPILER/LINKER OPTIONS
+ #------------------------------------------------------------------------------
+@@ -285,8 +325,10 @@ else()
+ 	set(GAME_DATA_TARGET_LOCATION "$<TARGET_FILE_DIR:${GAME_TARGET}>/Data")
+ endif()
+ 
++if(NOT PIMPBOX)	# ROCK is told where its data is, and has none of its own
+ add_custom_command(TARGET ${GAME_TARGET} POST_BUILD
+ 	COMMAND ${CMAKE_COMMAND} -E copy_directory "${GAME_DATADIR}" "${GAME_DATA_TARGET_LOCATION}")
++endif()
+ 
+ if(APPLE)
+ 	set(INFO_PLIST "${GAME_DATA_TARGET_LOCATION}/../Info.plist")
+@@ -302,8 +344,8 @@ if(APPLE)
+ 	)
+ endif()
+ 
+-# Windows-specific libraries
+-if(WIN32)
++# Windows-specific libraries (ROCK has no SDL3.dll, and the C runtime linked in)
++if(WIN32 AND NOT PIMPBOX)
+ 	# Copy SDL3 DLLs to output folder on Windows for convenience
+ 	add_custom_command(TARGET ${GAME_TARGET} POST_BUILD
+ 		COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_RUNTIME_DLLS:${GAME_TARGET}> $<TARGET_FILE_DIR:${GAME_TARGET}>)

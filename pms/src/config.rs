@@ -247,17 +247,29 @@ pub struct Config {
     /// with their sound off stop: as when the display's off. On unless you say otherwise.
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub rest_when_covered: bool,
-    /// A TV landing on the console's channel switches the console on, instead of showing no signal. On unless you say otherwise.
-    #[serde(default = "yes", skip_serializing_if = "is_true")]
-    pub console_autostart: bool,
-    /// How big a picture the console puts out, which is what its window shows: "480p" (640 by 480, the usual), "720p" or
-    /// "1080i". A console that's on is told, and changes as it is.
-    #[serde(default = "usual_video", skip_serializing_if = "is_usual_video")]
-    pub console_video: String,
-    /// The console's title loop plays real speed demos from the Doom Speed Demo Archive (demos.rs), each checked here first, in
-    /// place of the game's own. On unless you say otherwise; it goes online for them, as little and as seldom as `[demos]` says.
-    #[serde(default = "yes", skip_serializing_if = "is_true")]
-    pub console_demos: bool,
+    /// What `[pimpbox]`'s `autostart` and `video`, and `[poom]`'s `demos`, were called before 0.1.11, up here. Read, moved there
+    /// (`brought_up_to_date`), and not written again.
+    #[serde(default, skip_serializing)]
+    pub console_autostart: Option<bool>,
+    #[serde(default, skip_serializing)]
+    pub console_video: Option<String>,
+    #[serde(default, skip_serializing)]
+    pub console_demos: Option<bool>,
+    /// The units of THC's weather, on channel 5, once a place is chosen for it (the place lives beside this file, in
+    /// `place_path`): "auto" (the default: as Windows' region measures, °F and mph in the US, °C and km/h elsewhere), "imperial"
+    /// or "metric".
+    #[serde(default = "default_thc_units", skip_serializing_if = "is_auto")]
+    pub thc_units: String,
+    /// The signal a TV channel's feed comes in through, in the Media Pimper's card beside a TV's remote (feed/analog.rs): "subtle"
+    /// (brightness and colour sent apart, a subtle touch of analog; the usual till 5 December 2026), "notch" (composite, the
+    /// colour on its subcarrier, taken apart by a tuner card's notch filter of 1998: rainbows on fine stripes, dots crawling
+    /// along a colour's edges), "notch_comb" (the same card with its 2-line chroma comb on: fewer rainbows, the colour smeared a
+    /// line down), "old_tuner" (the usual: the same card behind an older tuner whose IF delay isn't corrected, the colour lagging
+    /// the brightness, to the right of its edges) or "comb" (composite, taken apart by an adaptive comb filter of the 2000s:
+    /// sharper, with dots hanging on a colour's top and bottom edges instead). The card's View menu changes it too. The console's
+    /// channel comes in on its component cable whatever this says.
+    #[serde(default = "default_pimper_signal", skip_serializing_if = "is_usual_signal")]
+    pub pimper_signal: String,
     /// A TV starting up runs through its channels, from `tv_intro_from` to `tv_intro_to`, game or no game, and is in Smart-o-Matic
     /// from there on. Off, it comes on where it was left, and as it was left.
     #[serde(default = "yes", skip_serializing_if = "is_true")]
@@ -269,11 +281,14 @@ pub struct Config {
     #[serde(default = "intro_to", skip_serializing_if = "is_intro_to")]
     pub tv_intro_to: u32,
     /// How long every shuffling TV stayed on a channel, and whether each went a little late, from before Smart-o-Matic knew for
-    /// itself (tv.rs's `DWELL`). Read, and forgotten.
+    /// itself (tv.rs's `DWELL`). Read, and forgotten: what a file said then isn't what `[smart_o_matic]` says now.
     #[serde(default, skip_serializing)]
     pub shuffle_seconds: Option<toml::Value>,
     #[serde(default, skip_serializing)]
     pub shuffle_jitter: Option<toml::Value>,
+    /// Smart-o-Matic, a TV left to wander its channels: how long it stays on each, and whether it waits for the end of a race or
+    /// a demo on the PIMPBOX's. Absent: its defaults.
+    pub smart_o_matic: Option<SmartOMatic>,
     /// One of PimpMyShell's programs found holding far more memory than it needs (leaks.rs) is restarted without asking.
     /// Off unless you say so: then a notice asks, and offers this.
     #[serde(default, skip_serializing_if = "is_false")]
@@ -313,7 +328,12 @@ pub struct Config {
     pub sandbox: Option<Sandboxes>,
     /// Which of PimpMyShell's processes are in efficiency mode (pms::efficiency). Absent: all of them, as far as each goes.
     pub efficiency: Option<Efficiency>,
-    /// How much the Doom Speed Demo Archive is asked of, and when, while `console_demos` is on (demos.rs). Absent: the defaults.
+    /// The PIMPBOX, the console on TV channel 304, whatever game's in it: what's the console's own. Absent: its defaults.
+    pub pimpbox: Option<Pimpbox>,
+    /// POOM, the PIMPBOX's Doom: what's its own. Absent: its defaults.
+    pub poom: Option<Poom>,
+    /// What `[poom.archive]` was before 0.1.11, `[demos]`. Read, moved there, and not written again.
+    #[serde(default, skip_serializing)]
     pub demos: Option<Demos>,
     /// Channel 37, Number One: the ISS's urine tank (iss/). Absent: its defaults, which have it switched on.
     pub iss: Option<Iss>,
@@ -339,6 +359,10 @@ pub struct Network {
     pub live_checks: bool,
     /// Number One's ISS telemetry.
     pub iss: bool,
+    /// THC's weather: the forecasts for the place chosen, and the settings' search for one.
+    pub weather: bool,
+    /// Earth's clouds, over PTV's Earth.
+    pub clouds: bool,
     /// Twitch's streams: Streamlink finding them, and the video itself. They go together: the address Streamlink gets names the
     /// IP address that asked for it, so the video going another way would tie the two together.
     pub streams: bool,
@@ -359,6 +383,12 @@ pub fn network_path(path: &Path) -> PathBuf {
     path.with_file_name("pms-network.toml")
 }
 
+/// Where THC's weather is for (weather/place.rs), beside the settings: the place chosen under Settings > TV, which is for nobody
+/// else to read in a settings file shared for help.
+pub fn place_path(path: &Path) -> PathBuf {
+    path.with_file_name("pms-thc-place.toml")
+}
+
 /// The proxy, while the network settings' file won't load: nowhere, for everything, until it's fixed. Not knowing whether a
 /// proxy was wanted, nothing goes without one.
 pub const NETWORK_UNREAD: &str = "(pms-network.toml didn't load: fix it, and nothing goes out until then)";
@@ -377,7 +407,7 @@ fn take_in_network(path: &Path, config: &mut Config) {
             // A file that won't read could have been a proxy: everything goes nowhere until it's fixed, rather than without one.
             Err(e) => {
                 crate::log(format!("{}: {}; nothing goes out over the network until it's fixed", file.display(), unquoted(&e.to_string())));
-                config.network = Some(Network { proxy: NETWORK_UNREAD.into(), live_checks: true, iss: true, streams: true, updates: true, downloads: true, ..Default::default() });
+                config.network = Some(Network { proxy: NETWORK_UNREAD.into(), live_checks: true, iss: true, weather: true, streams: true, updates: true, downloads: true, ..Default::default() });
             }
         },
         Err(_) => {
@@ -440,6 +470,23 @@ fn default_theme() -> String {
     "auto".into()
 }
 
+/// THC's weather's usual units: "auto", as Windows' region measures.
+fn default_thc_units() -> String {
+    THC_UNITS[0].into()
+}
+
+/// The Media Pimper's usual signal: the older tuner's, since 5 December 2026. Till then it was the subtle one,
+/// which wasn't written out as the usual: whoever had picked it has the older tuner's now, as if they'd never picked.
+pub const USUAL_PIMPER_SIGNAL: &str = "old_tuner";
+
+fn default_pimper_signal() -> String {
+    USUAL_PIMPER_SIGNAL.into()
+}
+
+fn is_usual_signal(s: &str) -> bool {
+    s == USUAL_PIMPER_SIGNAL
+}
+
 fn is_false(b: &bool) -> bool {
     !*b
 }
@@ -454,14 +501,6 @@ fn default_channel() -> String {
 
 fn is_stable(s: &str) -> bool {
     s == "stable"
-}
-
-fn usual_video() -> String {
-    CONSOLE_VIDEO[0].into()
-}
-
-fn is_usual_video(s: &str) -> bool {
-    s == CONSOLE_VIDEO[0]
 }
 
 fn yes() -> bool {
@@ -824,15 +863,19 @@ pub fn settings_page(id: &str) -> &'static str {
         ("counters", _) => "counters",
         ("backdrop" | "start_glow" | "app_glow", _) => "look",
         ("network", _) => "network",
-        ("", "console_autostart" | "console_video" | "console_demos") => "pimpbox",
+        // The PIMPBOX's own, and each game's; and where they were before 0.1.11.
+        ("pimpbox", _) | ("", "pimpbox" | "console_autostart" | "console_video") => "pimpbox",
+        ("poom" | "demos", _) | ("", "poom" | "console_demos" | "demos") => "poom",
         ("", k) if k.starts_with("tv_intro") => "tv",
+        ("", "thc_units") => "thc",
+        ("", "pimper_signal") => "tv",
+        ("smart_o_matic", _) | ("", "smart_o_matic") => "tv",
         ("", "meter") => "meters",
         ("", "counters") => "counters",
         ("", "backdrop" | "start_glow" | "app_glow") => "look",
         ("", "twatch") => "twatch",
         ("sandbox", _) | ("", "sandbox") => "sandbox",
         ("efficiency", _) | ("", "efficiency") => "power",
-        ("demos", _) | ("", "demos") => "pimpbox",
         ("iss", _) | ("", "iss") => "iss",
         ("", "toasts") => "toasts",
         ("", "hotmic") => "hotmic",
@@ -861,6 +904,10 @@ const SOURCES: [&str; 2] = ["windows", "database"];
 const PTV_STYLES: [&str; 3] = ["space", "same", "pimped"];
 const RINGS: [&str; 3] = ["some", "many", "off"];
 const MIC_POSITIONS: [&str; 2] = ["tray", "start"];
+/// THC's weather's units, the usual one first.
+pub const THC_UNITS: [&str; 3] = ["auto", "imperial", "metric"];
+/// The Media Pimper's signals (feed/analog.rs), the usual one first, in the order its View menu lists them.
+pub const PIMPER_SIGNALS: [&str; 5] = ["subtle", "notch", "notch_comb", "old_tuner", "comb"];
 
 /// Whether `s` is a color as the taskbar takes one: #RRGGBB, or #AARRGGBB.
 fn is_color(s: &str) -> bool {
@@ -870,13 +917,31 @@ fn is_color(s: &str) -> bool {
 
 /// The first setting in `c` that's of the right kind but can't be used, as reading it would have said, had it known: one that isn't
 /// among the choices, is out of range, or isn't a color.
+fn choice(path: &str, v: &str, ok: &[&str]) -> Option<String> {
+    (!ok.contains(&v)).then(|| format!("unknown variant `{v}`, expected one of {}\nin `{path}`", ok.iter().map(|o| format!("`{o}`")).collect::<Vec<_>>().join(", ")))
+}
+
+fn range(path: &str, v: u32, lo: u32, hi: u32) -> Option<String> {
+    (v < lo || v > hi).then(|| format!("out of range: `{v}`, expected {lo} to {hi}\nin `{path}`"))
+}
+
+/// The first of the speed demos' numbers that can't be used, in the table at `at` ("poom.archive", or "demos" before 0.1.11).
+fn archive_unusable(at: &str, d: &Demos) -> Option<String> {
+    [
+        choice(&format!("{at}.when"), &d.when, &DEMOS_WHEN),
+        range(&format!("{at}.every_hours"), d.every_hours, DEMOS_EVERY_HOURS.0, DEMOS_EVERY_HOURS.1),
+        range(&format!("{at}.at_once"), d.at_once, DEMOS_AT_ONCE.0, DEMOS_AT_ONCE.1),
+        range(&format!("{at}.gap_seconds"), d.gap_seconds, DEMOS_GAP_SECONDS.0, DEMOS_GAP_SECONDS.1),
+        range(&format!("{at}.most"), d.most, DEMOS_MOST.0, DEMOS_MOST.1),
+        range(&format!("{at}.list_days"), d.list_days, DEMOS_LIST_DAYS.0, DEMOS_LIST_DAYS.1),
+        range(&format!("{at}.fired_at_least"), d.fired_at_least, 0, 1000),
+    ]
+    .into_iter()
+    .flatten()
+    .next()
+}
+
 fn not_usable(c: &Config) -> Option<String> {
-    fn choice(path: &str, v: &str, ok: &[&str]) -> Option<String> {
-        (!ok.contains(&v)).then(|| format!("unknown variant `{v}`, expected one of {}\nin `{path}`", ok.iter().map(|o| format!("`{o}`")).collect::<Vec<_>>().join(", ")))
-    }
-    fn range(path: &str, v: u32, lo: u32, hi: u32) -> Option<String> {
-        (v < lo || v > hi).then(|| format!("out of range: `{v}`, expected {lo} to {hi}\nin `{path}`"))
-    }
     // Empty is no color, where a color is optional.
     fn color(path: &str, v: &str) -> Option<String> {
         (!v.is_empty() && !is_color(v)).then(|| format!("bad color `{v}`, expected #RRGGBB or #AARRGGBB\nin `{path}`"))
@@ -889,7 +954,11 @@ fn not_usable(c: &Config) -> Option<String> {
         choice("meter_height", &c.meter_height, &HEIGHTS),
         choice("bar_height", &c.bar_height, &HEIGHTS),
         choice("update_channel", &c.update_channel, &UPDATE_CHANNELS),
-        choice("console_video", &c.console_video, &CONSOLE_VIDEO),
+        // From before 0.1.11: what's here still is one that couldn't be moved (brought_up_to_date).
+        c.console_video.as_deref().and_then(|v| choice("console_video", v, &CONSOLE_VIDEO)),
+        c.demos.as_ref().and_then(|d| archive_unusable("demos", d)),
+        choice("thc_units", &c.thc_units, &THC_UNITS),
+        choice("pimper_signal", &c.pimper_signal, &PIMPER_SIGNALS),
         choice("tv_intro_from", &c.tv_intro_from.to_string(), &channels),
         choice("tv_intro_to", &c.tv_intro_to.to_string(), &channels),
     ];
@@ -912,19 +981,30 @@ fn not_usable(c: &Config) -> Option<String> {
     if let Some(i) = &c.iss {
         found.push(choice("iss.bumps", &i.bumps, &crate::iss::BUMPS));
     }
-    if let Some(d) = &c.demos {
-        found.extend([
-            choice("demos.when", &d.when, &DEMOS_WHEN),
-            range("demos.every_hours", d.every_hours, DEMOS_EVERY_HOURS.0, DEMOS_EVERY_HOURS.1),
-            range("demos.at_once", d.at_once, DEMOS_AT_ONCE.0, DEMOS_AT_ONCE.1),
-            range("demos.gap_seconds", d.gap_seconds, DEMOS_GAP_SECONDS.0, DEMOS_GAP_SECONDS.1),
-            range("demos.most", d.most, DEMOS_MOST.0, DEMOS_MOST.1),
-            range("demos.list_days", d.list_days, DEMOS_LIST_DAYS.0, DEMOS_LIST_DAYS.1),
-            range("demos.fired_at_least", d.fired_at_least, 0, 1000),
-        ]);
+    if let Some(p) = &c.pimpbox {
+        found.push(choice("pimpbox.video", &p.video, &CONSOLE_VIDEO));
+        // A game nobody knows (one a newer PimpMyShell has, or a slip) takes the list back to every game, and is said.
+        found.extend(p.attract_games.iter().map(|g| choice("pimpbox.attract_games", g, &PIMPBOX_GAMES)));
+        let (least, most) = ATTRACT_ROUND;
+        found.extend([range("pimpbox.attract_round.poom", p.attract_round.poom, least, most), range("pimpbox.attract_round.rock", p.attract_round.rock, least, most)]);
+    }
+    if let Some(s) = &c.smart_o_matic {
+        found.push(range("smart_o_matic.extra_percent", s.extra_percent, SMART_EXTRA_PERCENT.0, SMART_EXTRA_PERCENT.1));
+        // Each channel's seconds: a channel there isn't is left out, as a setting nobody knows is; a time out of range goes back
+        // to that channel's usual.
+        for (channel, seconds) in &s.seconds {
+            found.push(if channels.contains(&channel.as_str()) {
+                range(&format!("smart_o_matic.seconds.{channel}"), *seconds, SMART_SECONDS.0, SMART_SECONDS.1)
+            } else {
+                Some(format!("unknown field `{channel}`, expected a channel: {}\nin `smart_o_matic.seconds`", channels.join(", ")))
+            });
+        }
+    }
+    if let Some(p) = &c.poom {
+        found.push(archive_unusable("poom.archive", &p.archive));
     }
     if let Some(t) = &c.toasts {
-        found.extend([choice("toasts.position", &t.position, &CARD_POSITIONS), choice("toasts.style", &t.style, &CARD_STYLES), choice("toasts.confirm_clicks", &t.confirm_clicks, &CONFIRMS), choice("toasts.source", &t.source, &SOURCES), choice("toasts.ptv_style", &t.ptv_style, &PTV_STYLES), choice("toasts.pimped_rings", &t.pimped_rings, &RINGS)]);
+        found.extend([choice("toasts.position", &t.position, &CARD_POSITIONS), choice("toasts.style", &t.style, &CARD_STYLES), choice("toasts.confirm_clicks", &t.confirm_clicks, &CONFIRMS), choice("toasts.source", &t.source, &SOURCES), choice("toasts.ptv_style", &t.ptv_style, &PTV_STYLES), choice("toasts.pimped_rings", &t.pimped_rings, &RINGS), range("toasts.ptv_went_ms", t.ptv_went_ms, PTV_MS.0, PTV_MS.1), range("toasts.ptv_flushed_ms", t.ptv_flushed_ms, PTV_MS.0, PTV_MS.1)]);
     }
     if let Some(h) = &c.hotmic {
         found.extend([color("hotmic.color", &h.color), choice("hotmic.position", &h.position, &MIC_POSITIONS)]);
@@ -958,8 +1038,36 @@ fn brought_up_to_date(mut config: Config) -> Config {
     }
     if let Some(i) = &mut config.iss {
         i.every = None;
+        // "hourly" (the homage on the hour alone) became "quarterly" (and the idents on the quarter hours) in 0.1.11.
+        if i.bumps == "hourly" {
+            i.bumps = "quarterly".into();
+        }
     }
     (config.shuffle_seconds, config.shuffle_jitter) = (None, None);
+    // Before 0.1.11 the console's settings were up top, named for the console, with POOM's speed demos', which were named for it too,
+    // and their archive's numbers were in [demos]: [pimpbox] and [poom] have them now. One that can't be used stays where it was, for
+    // not_usable to say so there, and so for the settings to show.
+    if let Some(on) = config.console_autostart.take() {
+        config.pimpbox.get_or_insert_with(Default::default).autostart = on;
+    }
+    if let Some(video) = config.console_video.take_if(|v| CONSOLE_VIDEO.contains(&v.as_str())) {
+        config.pimpbox.get_or_insert_with(Default::default).video = video;
+    }
+    if let Some(on) = config.console_demos.take() {
+        config.poom.get_or_insert_with(Default::default).demos = on;
+    }
+    if let Some(archive) = config.demos.take_if(|d| archive_unusable("demos", d).is_none()) {
+        config.poom.get_or_insert_with(Default::default).archive = archive;
+    }
+    // A game said twice is gone through once, where it was first.
+    if let Some(p) = &mut config.pimpbox {
+        let mut seen = Vec::new();
+        p.attract_games.retain(|g| {
+            let first = !seen.contains(g);
+            seen.push(g.clone());
+            first
+        });
+    }
     // The console was on channel 6, before Number One came, on 37, and it went to 304.
     for channel in [&mut config.tv_intro_from, &mut config.tv_intro_to] {
         *channel = crate::tv::renumbered(*channel);
@@ -979,17 +1087,37 @@ fn as_table(config: &Config) -> Result<toml::Table, String> {
         }
     }
     let mut table = toml::Table::try_from(&plain).map_err(|e| e.to_string())?;
-    // Twatch TV's table, the sandboxes' and efficiency mode's have a default for every value: only what isn't that is yours.
-    for (name, usual) in [("twatch", toml::Table::try_from(Twatch::default())), ("sandbox", toml::Table::try_from(Sandboxes::default())), ("efficiency", toml::Table::try_from(Efficiency::default())), ("iss", toml::Table::try_from(Iss::default()))] {
+    // Twatch TV's table, the sandboxes', efficiency mode's, Number One's, the PIMPBOX's, POOM's and Smart-o-Matic's have a default for
+    // every value: only what isn't that is yours.
+    for (name, usual) in [
+        ("twatch", toml::Table::try_from(Twatch::default())),
+        ("sandbox", toml::Table::try_from(Sandboxes::default())),
+        ("efficiency", toml::Table::try_from(Efficiency::default())),
+        ("iss", toml::Table::try_from(Iss::default())),
+        ("pimpbox", toml::Table::try_from(Pimpbox::default())),
+        ("poom", toml::Table::try_from(Poom::default())),
+        ("smart_o_matic", toml::Table::try_from(SmartOMatic::default())),
+    ] {
         let usual = usual.map_err(|e| e.to_string())?;
         if let Some(toml::Value::Table(mine)) = table.get_mut(name) {
-            mine.retain(|key, value| usual.get(key) != Some(value));
+            leave_out_usual(mine, &usual);
             if mine.is_empty() {
                 table.remove(name);
             }
         }
     }
     Ok(table)
+}
+
+/// Takes out of `mine` what's as `usual` has it, table within table (`[poom.archive]`): a table left with nothing goes too.
+fn leave_out_usual(mine: &mut toml::Table, usual: &toml::Table) {
+    mine.retain(|key, value| match (value, usual.get(key)) {
+        (toml::Value::Table(inner), Some(toml::Value::Table(usual))) => {
+            leave_out_usual(inner, usual);
+            !inner.is_empty()
+        }
+        (value, usual) => usual != Some(&*value),
+    });
 }
 
 /// The defaults, in the same form.
@@ -1326,11 +1454,15 @@ pub struct Sandboxes {
     pub poom: bool,
     /// pms-fetch.exe: Twitch's pictures, and the stream's first playlist.
     pub fetch: bool,
+    /// ROCK, the other game in the PIMPBOX (pms-rock.exe).
+    pub rock: bool,
+    /// NOVIDEO's ray tracer (pms-novideo.exe).
+    pub novideo: bool,
 }
 
 impl Default for Sandboxes {
     fn default() -> Sandboxes {
-        Sandboxes { twatch: true, streamlink: true, poom: true, fetch: true }
+        Sandboxes { twatch: true, streamlink: true, poom: true, fetch: true, rock: true, novideo: true }
     }
 }
 
@@ -1343,7 +1475,131 @@ impl Sandboxes {
             Helper::Streamlink => self.streamlink,
             Helper::Poom => self.poom,
             Helper::Fetch => self.fetch,
+            Helper::Rock => self.rock,
+            Helper::Novideo => self.novideo,
         }
+    }
+}
+
+/// The PIMPBOX, the console on TV channel 304: what's the console's own, whatever game's in it. Each game's own is in a table of
+/// its own (`[poom]`; ROCK has none yet), and the games' sandboxes are in `[sandbox]`, the console's efficiency mode in `[efficiency]`.
+#[derive(Deserialize, Serialize, Clone, PartialEq, Debug)]
+#[serde(deny_unknown_fields, default)]
+pub struct Pimpbox {
+    /// A TV landing on the console's channel switches the console on, instead of showing no signal. On unless you say otherwise.
+    pub autostart: bool,
+    /// How big a picture the console puts out, which is what its window shows: "480p" (640 by 480, the usual), "720p" or "1080i"
+    /// (`CONSOLE_VIDEO`). A console that's on is told, and changes as it is.
+    pub video: String,
+    /// ATTRACT (the console going round its games by itself while nobody's playing) is on when PimpMyShell starts. On unless you
+    /// say otherwise.
+    pub attract: bool,
+    /// The games ATTRACT goes round, in this order, by their ids (`PIMPBOX_GAMES`): every one, in the console's order, unless you
+    /// say. One taken out is passed by; one that isn't there (ROCK, before it's downloaded) is too.
+    pub attract_games: Vec<String>,
+    /// What a round of ATTRACT is, game by game: how many of POOM's demos, and of ROCK's races, it shows before the next game.
+    pub attract_round: AttractRound,
+}
+
+/// The PIMPBOX's games, by the ids the settings know them by, in the console's order (cartridges::list): POOM's (Doom's games,
+/// whichever WADs are there), then ROCK. A game to come is one more here.
+pub const PIMPBOX_GAMES: [&str; 2] = ["poom", "rock"];
+
+impl Default for Pimpbox {
+    fn default() -> Pimpbox {
+        Pimpbox { autostart: true, video: CONSOLE_VIDEO[0].into(), attract: true, attract_games: PIMPBOX_GAMES.iter().map(|g| g.to_string()).collect(), attract_round: AttractRound::default() }
+    }
+}
+
+impl Pimpbox {
+    /// Whether ATTRACT goes to the game `id` ("poom", "rock").
+    pub fn attracts(&self, id: &str) -> bool {
+        self.attract_games.iter().any(|g| g == id)
+    }
+}
+
+/// A round of ATTRACT, game by game: how many of what each game shows by itself (POOM's demos, speed demos or the game's own; ROCK's
+/// self-running races) ATTRACT shows of it before the next game goes in. `ATTRACT_ROUND` each.
+#[derive(Deserialize, Serialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(deny_unknown_fields, default)]
+pub struct AttractRound {
+    /// POOM's demos.
+    pub poom: u32,
+    /// ROCK's races.
+    pub rock: u32,
+}
+
+impl Default for AttractRound {
+    fn default() -> AttractRound {
+        // Two demos and two races: a few minutes of ROCK, and less of POOM than its whole title loop.
+        AttractRound { poom: 2, rock: 2 }
+    }
+}
+
+impl AttractRound {
+    /// How many of the game `id`'s ("poom", "rock") are a round of it: 1 of a game it doesn't know.
+    pub fn of(&self, id: &str) -> u32 {
+        match id {
+            "poom" => self.poom,
+            "rock" => self.rock,
+            _ => 1,
+        }
+        .max(1)
+    }
+}
+
+/// How few and how many of a game's demos or races a round of ATTRACT may be.
+pub const ATTRACT_ROUND: (u32, u32) = (1, 20);
+
+/// Smart-o-Matic, a TV left to wander its channels (tv.rs): how long it stays on each, and a random while more, and whether on the
+/// PIMPBOX's channel it waits for the end of the race or demo on the screen.
+#[derive(Deserialize, Serialize, Clone, PartialEq, Debug)]
+#[serde(deny_unknown_fields, default)]
+pub struct SmartOMatic {
+    /// On the PIMPBOX's channel, once it's stayed its time, it stays on until the ROCK race or POOM demo on the screen is over, so
+    /// that it never cuts away in the middle of one: a few minutes more at the most (tv.rs's `WAIT_AT_MOST`), for a game that's
+    /// stuck. On unless you say otherwise.
+    pub wait_for_the_end: bool,
+    /// How long it stays on each channel, in seconds (`SMART_SECONDS`), by the channel's number: `{ 2 = 2, 304 = 67 }`. One that
+    /// isn't said here stays as long as it usually does (tv.rs's `DWELL`).
+    pub seconds: BTreeMap<String, u32>,
+    /// And a random while longer each time it lands, up to this much of that again, in percent (`SMART_EXTRA_PERCENT`): 50, the
+    /// usual, is up to half as long again; 0, never longer.
+    pub extra_percent: u32,
+}
+
+/// How short and how long a channel's stay may be, in seconds; and how much longer, at random, in percent.
+pub const SMART_SECONDS: (u32, u32) = (1, 3600);
+pub const SMART_EXTRA_PERCENT: (u32, u32) = (0, 200);
+
+impl Default for SmartOMatic {
+    fn default() -> SmartOMatic {
+        SmartOMatic { wait_for_the_end: true, seconds: crate::tv::DWELL.iter().map(|(channel, s)| (channel.to_string(), *s)).collect(), extra_percent: 50 }
+    }
+}
+
+impl SmartOMatic {
+    /// How long it stays on `channel`, in seconds: as the settings say, or as usual.
+    pub fn seconds_on(&self, channel: u32) -> u32 {
+        let usual = || crate::tv::DWELL.iter().find(|(c, _)| *c == channel).map_or(30, |(_, s)| *s);
+        self.seconds.get(&channel.to_string()).copied().filter(|s| (SMART_SECONDS.0..=SMART_SECONDS.1).contains(s)).unwrap_or_else(usual)
+    }
+}
+
+/// POOM, the PIMPBOX's Doom: what's its own.
+#[derive(Deserialize, Serialize, Clone, PartialEq, Debug)]
+#[serde(deny_unknown_fields, default)]
+pub struct Poom {
+    /// Its title loop plays real speed demos from the Doom Speed Demo Archive (demos.rs), each checked here first, in place of the
+    /// game's own. On unless you say otherwise; it goes online for them, as little and as seldom as `archive` says.
+    pub demos: bool,
+    /// How much the archive is asked of, and when: `[poom.archive]`.
+    pub archive: Demos,
+}
+
+impl Default for Poom {
+    fn default() -> Poom {
+        Poom { demos: true, archive: Demos::default() }
     }
 }
 
@@ -1371,7 +1627,7 @@ pub struct Demos {
 
 impl Default for Demos {
     fn default() -> Demos {
-        // Four a day, sixty-nine in all (the owner's numbers, 2026-11-27): a little at a time, of somebody else's site.
+        // Four a day, sixty-nine in all: a little at a time, of somebody else's site.
         Demos { when: DEMOS_WHEN[0].into(), every_hours: 24, at_once: 4, gap_seconds: 5, most: 69, list_days: 7, fired_at_least: 10 }
     }
 }
@@ -1398,21 +1654,25 @@ pub struct Iss {
     /// A notification when the station empties its urine tank, once Number One's switched on. On unless you say (the user's call).
     pub notify_flush: bool,
     /// A notification when somebody on the station's gone (the tank's risen), no more often than every quarter of an hour.
-    /// On unless you say (the owner's call, 2026-11-28).
+    /// On unless you say.
     pub notify_went: bool,
     /// Live all the time somebody's at the PC, not only for the last of a drain: a session held with the server, as pISSStream
     /// holds one, so that a rise or a flush is known the second it happens. Off unless you say: it's about 120 requests an
     /// hour, where a look every quarter of an hour is four.
     pub always_live: bool,
-    /// PTV's bumps, its idents and homages, on the channel: "often" (the usual: an ident on the quarter hour and a homage on the
-    /// hour, an ident when you're back, a homage when the station flushes, and the showroom when it's first tuned to), "hourly"
-    /// (the homage on the hour, and nothing else) or "off".
+    /// PTV's bumps, shows and ads on the channel: "often" (the usual: the whole clock, something every five minutes or so, and an
+    /// ident when you're back, a homage when the station flushes, and the showroom when it's first tuned to), "quarterly" (the
+    /// homage on the hour and an ident on each quarter, nothing else) or "off".
     pub bumps: String,
+    /// Global illumination in the skate park: its lights' and the Sun's and Earth's light bounced round it, worked out as they
+    /// move. On unless you say; Number One's card has a key for it.
+    #[serde(default = "yes")]
+    pub gi: bool,
 }
 
 impl Default for Iss {
     fn default() -> Iss {
-        Iss { online: true, every: None, notify_flush: true, notify_went: true, always_live: false, bumps: crate::iss::BUMPS[0].into() }
+        Iss { online: true, every: None, notify_flush: true, notify_went: true, always_live: false, bumps: crate::iss::BUMPS[0].into(), gi: true }
     }
 }
 
@@ -1420,9 +1680,24 @@ impl Default for Iss {
 pub const DEMOS_WHEN: [&str; 2] = ["console", "always"];
 
 impl Config {
+    /// What the settings say about the PIMPBOX: theirs, or the defaults.
+    pub fn pimpbox(&self) -> Pimpbox {
+        self.pimpbox.clone().unwrap_or_default()
+    }
+
+    /// What the settings say about POOM: theirs, or the defaults.
+    pub fn poom(&self) -> Poom {
+        self.poom.clone().unwrap_or_default()
+    }
+
     /// What the settings say about speed demos' traffic: theirs, or the defaults.
     pub fn demos(&self) -> Demos {
-        self.demos.clone().unwrap_or_default()
+        self.poom().archive
+    }
+
+    /// What the settings say about Smart-o-Matic: theirs, or the defaults.
+    pub fn smart_o_matic(&self) -> SmartOMatic {
+        self.smart_o_matic.clone().unwrap_or_default()
     }
 
     /// Whether `helper` runs sandboxed: as the settings say, and where they say nothing, it does.
@@ -1489,7 +1764,8 @@ pub struct Toasts {
     #[serde(skip_serializing_if = "is_true")]
     pub enabled: bool,
     /// How long each toast stays in front (a card that comes forward again with more behind it: at most 4 s). One
-    /// that asks for longer gets at least 25 s, and reminders, alarms and calls stay until they're answered.
+    /// that asks for longer gets at least 25 s, and reminders, alarms and calls stay until they're answered. PTV's two
+    /// cards have times of their own (`ptv_went_ms`, `ptv_flushed_ms`).
     pub duration_ms: u32,
     /// Apps that keep their native banners, matched case-insensitively against the app name or
     /// AUMID, e.g. "Teams" for incoming calls.
@@ -1521,6 +1797,36 @@ pub struct Toasts {
     /// (twice as many) or "off".
     #[serde(default = "default_rings", skip_serializing_if = "is_some_rings")]
     pub pimped_rings: String,
+    /// How long PTV's card that says somebody's gone (the tank rose) stays in front, however it's drawn (one that comes
+    /// forward again with more behind it: at most 4 s, as the rest).
+    #[serde(default = "default_ptv_went_ms", skip_serializing_if = "is_ptv_went_ms")]
+    pub ptv_went_ms: u32,
+    /// And PTV's card that says the tank's been flushed, news of every few days: it keeps its whole time with more behind it.
+    #[serde(default = "default_ptv_flushed_ms", skip_serializing_if = "is_ptv_flushed_ms")]
+    pub ptv_flushed_ms: u32,
+}
+
+/// The shortest and longest `ptv_went_ms` and `ptv_flushed_ms` can be: a second, and five minutes.
+pub const PTV_MS: (u32, u32) = (1000, 300_000);
+/// `ptv_went_ms` unless the settings say: the toasts' own usual time.
+pub const PTV_WENT_MS: u32 = 7000;
+/// `ptv_flushed_ms` unless the settings say: twice Windows' long time.
+pub const PTV_FLUSHED_MS: u32 = 50_000;
+
+fn default_ptv_went_ms() -> u32 {
+    PTV_WENT_MS
+}
+
+fn is_ptv_went_ms(ms: &u32) -> bool {
+    *ms == PTV_WENT_MS
+}
+
+fn default_ptv_flushed_ms() -> u32 {
+    PTV_FLUSHED_MS
+}
+
+fn is_ptv_flushed_ms(ms: &u32) -> bool {
+    *ms == PTV_FLUSHED_MS
 }
 
 fn default_rings() -> String {
@@ -1620,13 +1926,23 @@ impl AppGlow {
 
 impl Default for Toasts {
     fn default() -> Self {
-        Toasts { enabled: true, duration_ms: 7000, ignore: Vec::new(), position: default_position(), style: "standard".into(), confirm_clicks: "card".into(), source: default_source(), ptv_style: default_ptv_style(), pimped_rings: default_rings() }
+        Toasts { enabled: true, duration_ms: 7000, ignore: Vec::new(), position: default_position(), style: "standard".into(), confirm_clicks: "card".into(), source: default_source(), ptv_style: default_ptv_style(), pimped_rings: default_rings(), ptv_went_ms: PTV_WENT_MS, ptv_flushed_ms: PTV_FLUSHED_MS }
     }
 }
 
 impl Toasts {
     pub fn pimped(&self) -> bool {
         self.style == "pimped"
+    }
+
+    /// How long PTV's card of `kind` stays in front (the real news, or its sample): None for a kind that isn't PTV's.
+    pub fn ptv_ms(&self, kind: crate::notices::Sample) -> Option<u32> {
+        use crate::notices::Sample;
+        match kind {
+            Sample::Went => Some(self.ptv_went_ms),
+            Sample::Flushed => Some(self.ptv_flushed_ms),
+            Sample::Standard | Sample::Pimped => None,
+        }
     }
 
     /// How many rings a pimped card's logo sends out, as the TAP's `rings=` has it: 0 none, 1 some, 2 many.
@@ -1843,6 +2159,12 @@ mod tests {
         assert!(parse("").unwrap().meters.is_empty());
         let c: Config = toml::from_str("").unwrap();
         assert!(c.toasts.is_none() && c.backdrop.is_none() && c.hotmic.is_none() && c.meters.is_empty() && c.update_check.is_none());
+        // THC's units, the usual ones, which aren't written out.
+        assert_eq!(c.thc_units, THC_UNITS[0]);
+        assert!(!as_table(&c).unwrap().contains_key("thc_units"));
+        assert_eq!(c.pimper_signal, USUAL_PIMPER_SIGNAL);
+        assert!(PIMPER_SIGNALS.contains(&USUAL_PIMPER_SIGNAL));
+        assert!(!as_table(&c).unwrap().contains_key("pimper_signal"));
     }
 
     #[test]
@@ -1944,6 +2266,31 @@ prxy = 1
         assert!(parse(&format!("{HEADER}theme = \n")).is_err());
     }
 
+    /// PTV's cards' own times: a file from before them has neither, and gets the defaults (somebody's gone as the toasts'
+    /// usual time, a flush twice Windows' long one); set, each is read, written as a change, and dropped again at its default.
+    /// One out of range goes back to its default, as any other would.
+    #[test]
+    fn ptvs_card_times_load_with_their_defaults_and_round_trip() {
+        let old = parse(&format!("{HEADER}[toasts]\nduration_ms = 9000\n")).unwrap();
+        let t = old.toasts.as_ref().unwrap();
+        assert_eq!((t.duration_ms, t.ptv_went_ms, t.ptv_flushed_ms), (9000, 7000, 50_000));
+        assert!(old.issues.is_empty(), "{:?}", old.issues);
+        let set = parse(&format!("{HEADER}[toasts]\nptv_went_ms = 12000\nptv_flushed_ms = 90000\n")).unwrap();
+        let t = set.toasts.as_ref().unwrap();
+        assert_eq!((t.duration_ms, t.ptv_went_ms, t.ptv_flushed_ms), (7000, 12_000, 90_000));
+        let written = to_toml(&set).unwrap();
+        assert!(written.contains("ptv_went_ms = 12000") && written.contains("ptv_flushed_ms = 90000"), "{written}");
+        let mut back = set.clone();
+        back.toasts.as_mut().unwrap().ptv_went_ms = PTV_WENT_MS;
+        back.toasts.as_mut().unwrap().ptv_flushed_ms = PTV_FLUSHED_MS;
+        let written = to_toml(&back).unwrap();
+        assert!(!written.contains("ptv_"), "{written}");
+        let far = parse(&format!("{HEADER}[toasts]\nptv_flushed_ms = 9000000\nptv_went_ms = 5000\n")).unwrap();
+        let t = far.toasts.as_ref().unwrap();
+        assert_eq!((t.ptv_went_ms, t.ptv_flushed_ms), (5000, PTV_FLUSHED_MS));
+        assert_eq!(issue_setting(&far.issues[0]), "toasts.ptv_flushed_ms");
+    }
+
     #[test]
     fn a_value_that_cant_be_used_goes_back_to_its_default_and_says_where() {
         // Of the right kind, but not one of the choices, out of range, or not a color: each on its own, with the rest kept.
@@ -1974,7 +2321,7 @@ prxy = 1
         assert!(usual.issues.is_empty(), "{:?}", usual.issues);
         // Each issue's setting is on a page of the settings, and the notice opens the first one's.
         assert_eq!(["tv_intro_from", "toasts.position", "meter.style", "theme", "twatch.volume", "backdrop.tint"].map(settings_page), ["tv", "toasts", "meters", "general", "twatch", "look"]);
-        assert_eq!(settings_page("console_autostart"), "pimpbox");
+        assert_eq!(["console_autostart", "pimpbox.attract_games", "pimpbox.video", "console_demos", "demos.when", "poom.archive.when", "poom.demos"].map(settings_page), ["pimpbox", "pimpbox", "pimpbox", "poom", "poom", "poom", "poom"]);
         assert_eq!(["max_fps", "twatch.pictures", "twatch.volume", "meter_height", "rest_for_games"].map(settings_page), ["power", "power", "twatch", "general", "power"]);
         let dir = std::env::temp_dir().join(format!("pms-issues-test-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
@@ -2089,11 +2436,11 @@ prxy = 1
         assert!(c.iss.is_none() && Iss::default().online && Iss::default().notify_flush && !Iss::default().always_live && Iss::default().bumps == "often");
         // What's on unless you say: Number One, the speed demos, and every helper's sandbox. Said off, each stays off, and is
         // written, so that it's still off the next time.
-        assert!(c.console_demos && crate::sandbox::Helper::ALL.iter().all(|h| c.sandboxed(*h)));
-        let c = parse(&format!("{HEADER}console_demos = false\n\n[iss]\nonline = false\n\n[sandbox]\npoom = false\n")).unwrap();
-        assert!(!c.console_demos && !c.iss.as_ref().unwrap().online && !c.sandboxed(crate::sandbox::Helper::Poom) && c.sandboxed(crate::sandbox::Helper::Fetch));
+        assert!(c.poom().demos && crate::sandbox::Helper::ALL.iter().all(|h| c.sandboxed(*h)));
+        let c = parse(&format!("{HEADER}[poom]\ndemos = false\n\n[iss]\nonline = false\n\n[sandbox]\npoom = false\n")).unwrap();
+        assert!(!c.poom().demos && !c.iss.as_ref().unwrap().online && !c.sandboxed(crate::sandbox::Helper::Poom) && c.sandboxed(crate::sandbox::Helper::Fetch));
         let written = to_toml(&c).unwrap();
-        assert!(written.contains("console_demos = false") && written.contains("online = false") && written.contains("poom = false"), "{written}");
+        assert!(written.contains("[poom]\ndemos = false") && written.contains("online = false") && written.contains("poom = false"), "{written}");
         let c = parse(&format!("{HEADER}[iss]\nonline = true\nevery = \"live\"\n")).unwrap();
         assert!(c.issues.is_empty(), "how often it looks is the tank's to say now: an old `every` is read, and forgotten: {:?}", c.issues);
         assert_eq!(c.iss.as_ref().map(|i| (i.online, i.every.clone(), i.notify_flush)), Some((true, None, true)));
@@ -2102,10 +2449,111 @@ prxy = 1
         // Switched off, that's what's written.
         let c = parse(&format!("{HEADER}[iss]\nonline = true\nnotify_flush = false\n")).unwrap();
         assert!(to_toml(&c).unwrap().contains("notify_flush = false"));
+        // "hourly", from before 0.1.11, is read as what it became.
+        let c = parse(&format!("{HEADER}[iss]\nbumps = \"hourly\"\n")).unwrap();
+        assert!(c.issues.is_empty() && c.iss.as_ref().unwrap().bumps == "quarterly", "{:?}", c.issues);
         let c = parse(&format!("{HEADER}[iss]\nbumps = \"sometimes\"\n")).unwrap();
         assert_eq!(c.issues.iter().map(|e| issue_setting(e)).collect::<Vec<_>>(), ["iss.bumps"]);
         assert_eq!(settings_page("iss.bumps"), "iss", "Number One's own page");
+        assert_eq!((settings_page("thc_units"), settings_page("pimper_signal")), ("thc", "tv"), "THC's own page; the Media Pimper's on the TV's");
         let n: Network = toml::from_str("iss = true").unwrap();
         assert!(n.iss && !n.live_checks, "the telemetry has a proxy switch of its own");
+    }
+
+    #[test]
+    fn the_pimpbox_and_poom_have_tables_of_their_own_and_the_old_names_are_read() {
+        // Nothing said: the PIMPBOX's defaults, ATTRACT on and going round every game, in the console's order; nothing written.
+        let c = parse(HEADER).unwrap();
+        assert!(c.pimpbox.is_none() && c.poom.is_none());
+        let p = c.pimpbox();
+        assert!(p.autostart && p.attract && p.video == "480p" && p.attract_games == ["poom", "rock"] && p.attracts("rock"));
+        assert!(c.poom().demos && c.demos() == Demos::default());
+        assert!(untouched(&c));
+        // The names from before 0.1.11, at the top and in [demos], are read as the new ones, and written as them.
+        let old = format!("{HEADER}console_autostart = false\nconsole_video = \"720p\"\nconsole_demos = false\n\n[demos]\nwhen = \"always\"\nat_once = 2\n");
+        for text in [old.clone(), old.replace(HEADER, "")] {
+            let c = parse(&text).unwrap();
+            assert!(c.issues.is_empty(), "{:?}", c.issues);
+            let (p, poom) = (c.pimpbox(), c.poom());
+            assert!(!p.autostart && p.video == "720p" && p.attract, "{p:?}");
+            assert!(!poom.demos && poom.archive.when == "always" && poom.archive.at_once == 2 && poom.archive.most == Demos::default().most, "{poom:?}");
+            assert!(c.console_autostart.is_none() && c.console_video.is_none() && c.console_demos.is_none() && c.demos.is_none());
+            let written = to_toml(&c).unwrap();
+            assert!(!written.contains("console_") && !written.contains("[demos]"), "{written}");
+            assert!(written.contains("[pimpbox]\nautostart = false\nvideo = \"720p\"\n"), "{written}");
+            assert!(written.contains("[poom]\ndemos = false\n") && written.contains("[poom.archive]\nat_once = 2\nwhen = \"always\"\n"), "{written}");
+            assert!(!written.contains("attract") && !written.contains("most"), "what's as usual isn't written: {written}");
+            // And what's written reads back the same.
+            assert!(parse(&written).unwrap() == c);
+        }
+        // An old one that can't be used is said under its own name, and goes back to the usual, as a new one would.
+        let c = parse(&format!("{HEADER}console_video = \"4k\"\n\n[demos]\nat_once = 99\n")).unwrap();
+        assert_eq!(c.issues.iter().map(|e| issue_setting(e)).collect::<Vec<_>>(), ["console_video", "demos.at_once"]);
+        assert!(c.pimpbox().video == "480p" && c.demos().at_once == Demos::default().at_once);
+        let c = parse(&format!("{HEADER}[pimpbox]\nvideo = \"4k\"\n\n[poom.archive]\nat_once = 99\n")).unwrap();
+        assert_eq!(c.issues.iter().map(|e| issue_setting(e)).collect::<Vec<_>>(), ["pimpbox.video", "poom.archive.at_once"]);
+        // The PGO training's settings say it in the new names, and mean it.
+        let c = parse(include_str!("../../pgo/train.toml")).unwrap();
+        assert!(c.issues.is_empty() && !c.poom().demos && c.pimpbox().autostart, "{:?}", c.issues);
+    }
+
+    #[test]
+    fn attracts_settings_are_the_owners_and_a_game_nobody_knows_is_said() {
+        let c = parse(&format!("{HEADER}[pimpbox]\nattract = false\nattract_games = [\"rock\"]\n")).unwrap();
+        let p = c.pimpbox();
+        assert!(c.issues.is_empty() && !p.attract && p.attract_games == ["rock"] && !p.attracts("poom"));
+        let written = to_toml(&c).unwrap();
+        assert!(written.contains("[pimpbox]\nattract = false\nattract_games = [\"rock\"]\n"), "{written}");
+        // In the order given; said twice, gone round once; every one unticked is none.
+        let c = parse(&format!("{HEADER}[pimpbox]\nattract_games = [\"rock\", \"poom\", \"rock\"]\n")).unwrap();
+        assert!(c.issues.is_empty() && c.pimpbox().attract_games == ["rock", "poom"]);
+        let c = parse(&format!("{HEADER}[pimpbox]\nattract_games = []\n")).unwrap();
+        assert!(c.pimpbox().attract_games.is_empty() && to_toml(&c).unwrap().contains("attract_games = []"));
+        // A game nobody knows: said, and the list goes back to every game; the rest of the table stays.
+        let c = parse(&format!("{HEADER}[pimpbox]\nattract = false\nattract_games = [\"poom\", \"duke\"]\n")).unwrap();
+        assert_eq!(c.issues.iter().map(|e| issue_setting(e)).collect::<Vec<_>>(), ["pimpbox.attract_games"]);
+        assert!(!c.pimpbox().attract && c.pimpbox().attract_games == PIMPBOX_GAMES);
+        let c = parse(&format!("{HEADER}[pimpbox]\nattract = \"yes\"\n")).unwrap();
+        assert_eq!(c.issues.iter().map(|e| issue_setting(e)).collect::<Vec<_>>(), ["pimpbox.attract"]);
+        assert!(c.pimpbox().attract);
+    }
+
+    /// ATTRACT's round and Smart-o-Matic's knobs: as usual when nothing's said (two demos and two races; each channel's stay as
+    /// tv.rs's DWELL, up to half as long again, waiting on the console), read when said, written only where they're not as usual,
+    /// and what can't be used said and left out, the rest staying.
+    #[test]
+    fn attracts_round_and_smart_o_matics_knobs_are_the_owners() {
+        let c = parse(HEADER).unwrap();
+        assert_eq!(c.pimpbox().attract_round, AttractRound { poom: 2, rock: 2 });
+        let s = c.smart_o_matic();
+        assert!(s.wait_for_the_end && s.extra_percent == 50 && crate::tv::DWELL.iter().all(|(channel, usual)| s.seconds_on(*channel) == *usual));
+        assert!(c.smart_o_matic.is_none() && untouched(&c));
+        // Said, and written back as only what isn't as usual.
+        let c = parse(&format!("{HEADER}[pimpbox]\nattract_round = {{ poom = 1, rock = 5 }}\n\n[smart_o_matic]\nwait_for_the_end = false\nextra_percent = 0\nseconds = {{ 304 = 120, 2 = 2 }}\n")).unwrap();
+        assert!(c.issues.is_empty(), "{:?}", c.issues);
+        assert_eq!((c.pimpbox().attract_round.of("poom"), c.pimpbox().attract_round.of("rock")), (1, 5));
+        let s = c.smart_o_matic();
+        assert!(!s.wait_for_the_end && s.extra_percent == 0 && s.seconds_on(304) == 120 && s.seconds_on(2) == 2 && s.seconds_on(5) == 69, "{s:?}");
+        let written = to_toml(&c).unwrap();
+        assert!(written.contains("[pimpbox.attract_round]\npoom = 1\nrock = 5\n"), "{written}");
+        assert!(written.contains("[smart_o_matic]\nextra_percent = 0\nwait_for_the_end = false\n") && written.contains("[smart_o_matic.seconds]\n304 = 120\n") && !written.contains("2 = 2"), "{written}");
+        assert_eq!(to_toml(&parse(&written).unwrap()).unwrap(), written, "and reads back the same");
+        // What can't be used: a round of none, a share out of range, a stay of none, a channel there isn't. Each is said, on the page
+        // it's on, and goes back to the usual; the rest stays.
+        let c = parse(&format!("{HEADER}[pimpbox]\nattract_round = {{ poom = 0, rock = 3 }}\n\n[smart_o_matic]\nextra_percent = 900\nseconds = {{ 304 = 0, 3 = 30, 99 = 5 }}\n")).unwrap();
+        let said: Vec<String> = c.issues.iter().map(|e| issue_setting(e)).collect();
+        assert_eq!(said, ["pimpbox.attract_round.poom", "smart_o_matic.extra_percent", "smart_o_matic.seconds.304", "smart_o_matic.seconds.99"]);
+        assert_eq!(said.iter().map(|id| settings_page(id)).collect::<Vec<_>>(), ["pimpbox", "tv", "tv", "tv"]);
+        assert!(issue_is_unknown(&c.issues[3]) && !issue_is_unknown(&c.issues[2]), "a channel there isn't is left out; a stay out of range goes back");
+        assert_eq!(c.pimpbox().attract_round, AttractRound { poom: 2, rock: 3 });
+        let s = c.smart_o_matic();
+        assert!(s.extra_percent == 50 && s.seconds_on(304) == 67 && s.seconds_on(3) == 30 && !s.seconds.contains_key("99"), "{s:?}");
+        // A game nobody knows in a round is said too, and left out.
+        let c = parse(&format!("{HEADER}[pimpbox]\nattract_round = {{ duke = 3 }}\n")).unwrap();
+        assert_eq!(c.issues.iter().map(|e| issue_setting(e)).collect::<Vec<_>>(), ["pimpbox.attract_round.duke"]);
+        assert_eq!(c.pimpbox().attract_round, AttractRound::default());
+        // From before Smart-o-Matic had its knobs, what a file said is still forgotten: the usual, not 45 seconds everywhere.
+        let c = parse(&format!("{HEADER}shuffle_seconds = 45\n")).unwrap();
+        assert!(c.issues.is_empty() && c.smart_o_matic().seconds_on(304) == 67);
     }
 }

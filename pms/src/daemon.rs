@@ -100,7 +100,13 @@ const WELCOMED: &str = "welcomed.txt";
 /// Which news has been shown: the welcome's pages on what's new, for somebody who's been here before. NEWS goes up by one each
 /// time there's something worth showing them, and pms-gui's --whats-new says what it is.
 const NEWS_SEEN: &str = "news.txt";
-const NEWS: u32 = 1;
+/// 1: the TVs, the PIMPBOX and Twatch TV (0.1.5). 2: ROCK, the PIMPBOX's second game (0.1.11).
+const NEWS: u32 = 2;
+
+/// Which news has been shown here (`NEWS_SEEN`): 0 for none. What's new shows what's come since.
+pub fn news_seen() -> u32 {
+    std::fs::read_to_string(pms_tap::data_dir().join(NEWS_SEEN)).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(0)
+}
 /// How many times in a row the meters may fail before we ask for a report.
 const METER_FAILURES: u32 = 3;
 /// Whose replaced taskbar we've explained: once is plenty, not at every sign-in.
@@ -236,6 +242,8 @@ struct Daemon {
     meter_failures: u32,
     /// The welcome window is up.
     welcoming: Arc<std::sync::atomic::AtomicBool>,
+    /// Whether it's looked to see if NOVIDEO's window is due (once a run).
+    novideo_looked: bool,
     /// The sample cards asked for since the loop's last turn (`sample_card`), for `pump_toasts` to show.
     samples: Vec<Sample>,
     /// The favorites that have gone live since the last card about that came on screen: who the next one names.
@@ -316,6 +324,9 @@ fn warn_of_failure(sandbox: bool, failed: u32, last_worked: Option<u64>, now: u6
 
 /// How long into a run the question about software update waits.
 const UPDATE_QUESTION_AFTER: Duration = Duration::from_secs(60);
+/// How long after it starts the daemon opens NOVIDEO's window, at the soonest, for somebody it hasn't asked who has a TV on the
+/// taskbar (novideo.rs): long enough for the taskbar to be dressed first.
+const NOVIDEO_QUESTION_AFTER: Duration = Duration::from_secs(15);
 /// How long into a run a finished update's download is cleared away: by then the installer that started this
 /// daemon has exited and let go of its files.
 const UPDATE_TIDY_AFTER: Duration = Duration::from_secs(60);
@@ -479,7 +490,14 @@ fn may_come(n: &Incoming, last_card: &std::collections::HashMap<String, Instant>
     urgent || !(app_lately || any_lately)
 }
 
+/// How long card `n` stays in front, with `deck` cards up: PTV's two as the settings give them (`ptv_went_ms`,
+/// `ptv_flushed_ms`), however they're drawn, sample or real. With more behind it, somebody's gone is as brief as any news
+/// (at most `QUEUED_TOAST_MS`); a flush, news of every few days, keeps its whole time, as a long card does.
 fn front_ms(cfg: &crate::config::Toasts, n: &Incoming, deck: usize) -> u32 {
+    if let Some(kind) = n.ptv_kind().filter(|_| !n.sticky) {
+        let ms = cfg.ptv_ms(kind).unwrap_or(cfg.duration_ms);
+        return if kind == Sample::Went && deck > 1 { ms.min(QUEUED_TOAST_MS) } else { ms };
+    }
     match (n.sticky, n.long, deck > 1) {
         (true, ..) => 0,
         (_, true, _) => cfg.duration_ms.max(LONG_TOAST_MS),
@@ -505,7 +523,7 @@ fn card_style(cfg: &crate::config::Toasts, n: &Incoming) -> &'static str {
 /// the logo small beside the name.
 fn notice_card(id: u32, n: &Notice, logo: Option<PathBuf>) -> Incoming {
     let mut card = Incoming::own(id, &n.title, &n.body, logo);
-    (card.ptv, card.scene, card.app) = (n.ptv, n.scene, if n.ptv { "PTV".into() } else { card.app });
+    (card.ptv, card.scene, card.app) = (n.ptv, n.scene, if n.ptv { "PTV".into() } else if n.pimpbox() { "PIMPBOX".into() } else { card.app });
     card.long = !n.brief;
     if let Some(face) = &n.face {
         (card.icon, card.logo, card.circle) = (card.logo.take(), Some(face.clone()), true);
@@ -760,6 +778,18 @@ impl Daemon {
 
     /// What a TV's remote asked for that's in the settings: the file gets it.
     fn do_what_the_tvs_asked(&mut self) {
+        // A signal picked from the Media Pimper card's View menu (feed/analog.rs), which the feeds have already.
+        if let Some(signal) = crate::feed::analog::take_asked() {
+            self.save_what_was_asked("Media Pimper", |config| config.pimper_signal = signal.to_string());
+        }
+        // Global illumination switched from Number One's card.
+        if crate::iss::take_gi_asked() {
+            self.save_what_was_asked("Number One", |config| {
+                let mut iss = config.iss.clone().unwrap_or_default();
+                iss.gi = !iss.gi;
+                config.iss = Some(iss);
+            });
+        }
         let asked = self.screens.take_asked();
         if asked == crate::tv::Asked::default() {
             return;
@@ -772,7 +802,7 @@ impl Daemon {
                 crate::tv::nuke_tv(config, name);
             }
             if let Some(video) = asked.video {
-                config.console_video = video.into();
+                config.pimpbox.get_or_insert_with(Default::default).video = video.into();
             }
         });
     }
@@ -894,8 +924,23 @@ impl Daemon {
         if self.screens.take_spared() {
             self.notices.raise(notices::console_spared());
         }
+        // ROCK in software, because the graphics card's OpenGL fell over as it started: each fall, and one from before, once.
+        if let Some(f) = self.screens.take_rock_software() {
+            self.notices.raise(notices::rock_software(&f));
+        }
+        if let Some((why, game)) = self.screens.take_attract_news() {
+            self.notices.raise(notices::attract_stopped(why == crate::cartridges::Going::Played, &game));
+        }
+        // The PIMPBOX's achievements unlocked: on one card with those on the last, if that's still to come on screen.
+        if let Some(card) = crate::achievements::card(self.notices.is_waiting(notices::ACHIEVEMENTS)) {
+            self.notices.raise(card);
+        }
         if let Some(level) = crate::iss::take_flushed() {
             self.notices.raise(notices::iss_flushed(level));
+        }
+        // Jetsung Wang's interview started on a TV, his jacket reflecting the missing texture: NOVIDEO nags.
+        if crate::money::take_interview_began() && crate::novideo::nag_due() {
+            self.notices.raise(notices::novideo_missing());
         }
         if let Some((level, by)) = crate::iss::take_went() {
             self.notices.raise(notices::iss_went(level, by));
@@ -1123,11 +1168,21 @@ impl Daemon {
             update::tidy();
         }
         // (Not while the config is a stand-in: the real one may well have the answer.)
+        // NOVIDEO's window, for everybody it hasn't asked, as soon as there's a TV on the taskbar (P&D's where the jacket is): not
+        // while the welcome's up, and a few seconds in. Somebody with no TV is asked once they've put one there.
+        if !self.novideo_looked && !self.stand_in && self.updates.since.elapsed() >= NOVIDEO_QUESTION_AFTER && self.screens.any() && !self.welcoming.load(Ordering::Acquire) {
+            self.novideo_looked = true;
+            if !crate::novideo::asked() && crate::novideo::missing() {
+                crate::novideo::open("as it hasn't asked yet");
+            }
+        }
         if self.config.update_check.is_none()
             && !self.stand_in
             && !self.updates.asked
             && self.updates.since.elapsed() >= UPDATE_QUESTION_AFTER
             && !self.welcoming.load(Ordering::Acquire)
+            // Not over NOVIDEO's window, nor while what it was asked to do is going on: one question at a time.
+            && !crate::novideo::busy()
             && let Some(t) = &self.tray
         {
             self.updates.asked = true;
@@ -1275,7 +1330,7 @@ impl Daemon {
             return;
         }
         let (mark, news) = (pms_tap::data_dir().join(WELCOMED), pms_tap::data_dir().join(NEWS_SEEN));
-        let seen: u32 = std::fs::read_to_string(&news).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(0);
+        let seen = news_seen();
         let first = !mark.exists() && config::untouched(&self.config);
         if !first && seen >= NEWS {
             let _ = std::fs::write(&mark, "");
@@ -1987,6 +2042,7 @@ impl Daemon {
                 // One of our own: a click explains (the explanation waits for its answer, so off the loop).
                 if Notices::is_ours(t.id) {
                     match self.notices.by_card(t.id).filter(|_| what == "open") {
+                        Some(Notice { opens: Some(target), .. }) if target == notices::NOVIDEO_OPEN => crate::novideo::open("from its notice"),
                         Some(Notice { opens: Some(target), .. }) => {
                             if let Err(e) = crate::toasts::open(target) {
                                 log(format!("notice: couldn't open its link: {e}"));
@@ -2083,7 +2139,14 @@ impl Daemon {
                 // What it's about, and not what it says: a favorite going live is news with a name in it, which the logs leave out.
                 log(format!("notice: {}", n.key));
                 // What PTV tells you has PTV's logo on it.
-                let logo = if n.ptv { tray::ptv_logo_file().ok().or_else(|| logo.clone()) } else { logo.clone() };
+                let logo = if n.ptv {
+                    tray::ptv_logo_file().ok().or_else(|| logo.clone())
+                } else if n.pimpbox() {
+                    // And what the PIMPBOX tells you, its mark.
+                    crate::cartridges::logo_file().ok().or_else(|| logo.clone())
+                } else {
+                    logo.clone()
+                };
                 f.queue.push_back(notice_card(id, &n, logo));
             }
         }
@@ -2398,6 +2461,7 @@ pub fn run(path: &Path) -> Result<(), String> {
         told_replaced: false,
         meter_failures: 0,
         welcoming: Arc::default(),
+        novideo_looked: false,
         next_shell_check: Instant::now() + SHELL_CHECK,
         notices: Notices::default(),
         samples: Vec::new(),
@@ -2438,7 +2502,8 @@ pub fn run(path: &Path) -> Result<(), String> {
     d.sync_tray();
     d.welcome();
     d.check_watchlist();
-    log(format!("PimpMyShell {} on {}", crate::version::CURRENT, system::windows_version()));
+    let built = crate::version::built().map_or_else(|| "at an unknown time".to_string(), |at| format!("{} UTC", crate::version::utc_text(at)));
+    log(format!("PimpMyShell {} (built {built}) on {}", crate::version::CURRENT, system::windows_version()));
     log(format!(
         "daemon up (pid {}): {}; backdrop {}; hot-mic {}; toasts {}; meters: {}",
         std::process::id(),
@@ -2451,6 +2516,8 @@ pub fn run(path: &Path) -> Result<(), String> {
 
     watch_display();
     crate::pressure::start();
+    // The room Jetsung's jacket reflects, as it was traced, and the settings listened to for NOVIDEO's window.
+    crate::novideo::start();
     // Containers left behind by copies of PimpMyShell that are gone, taken away once start-up's settled.
     crate::sandbox::sweep_later();
     let mut dark = false;
@@ -2505,7 +2572,16 @@ pub fn run(path: &Path) -> Result<(), String> {
                 log(if hidden { "the taskbar's covered: TVs and muted TwaTVs rest" } else { "the taskbar's in sight again" });
             }
             // PMS_BATTERY: as if on battery, for trying it on a PC that has none.
-            d.screens.update(&d.config, &d.path, active, on_battery() || std::env::var_os("PMS_BATTERY").is_some(), dark, crate::pressure::Pressure { hidden, ..crate::pressure::now() });
+            let battery = on_battery() || std::env::var_os("PMS_BATTERY").is_some();
+            d.screens.update(&d.config, &d.path, active, battery, dark, crate::pressure::Pressure { hidden, ..crate::pressure::now() });
+            // THC's weather: fetched only while there's a place for it and a TV on the taskbar that could show it (none while
+            // paused), and let go of once there's no place.
+            let sets = if active { d.config.meters.iter().filter(|m| m.style == config::Style::Screen && m.set.as_deref() != Some("twatch")).count() } else { 0 };
+            crate::weather::follow(&d.config, &d.path, sets, battery);
+            // Earth's clouds, for PTV's Earth: fetched only while there's a TV on the taskbar that could show it.
+            crate::iss::clouds::follow(sets, battery);
+            // The Media Pimper's signal, as the settings have it now.
+            crate::feed::analog::follow(&d.config);
             d.do_what_the_tvs_asked();
             d.do_what_the_sets_asked();
             d.look_after_explorer();
@@ -2740,8 +2816,9 @@ fn shell_light() -> bool {
 /// The cap while on battery power, unless `battery_fps` says otherwise.
 const BATTERY_FPS: u32 = 30;
 
-/// Windows has turned the display off (`watch_display`). Dimmed counts as on: it can still be seen.
-static DISPLAY_OFF: AtomicBool = AtomicBool::new(false);
+/// Windows has turned the display off (`watch_display`). Dimmed counts as on: it can still be seen. P&D holds its picture then
+/// (money::here).
+pub(crate) static DISPLAY_OFF: AtomicBool = AtomicBool::new(false);
 
 /// GUID_CONSOLE_DISPLAY_STATE, which says 0 for off, 1 for on and 2 for dimmed.
 const DISPLAY_STATE: windows_core::GUID = windows_core::GUID::from_u128(0x6fe69556_704a_47a0_8f24_c28d936fda47);
@@ -2950,7 +3027,7 @@ mod tests {
                 let card = Incoming::sample(kind, None);
                 assert_eq!(card_style(&cfg, &card), kind.style());
                 assert!(may_come(&card, &std::collections::HashMap::from([(String::new(), Instant::now())]), Some(Instant::now()), Instant::now()));
-                assert_eq!(front_ms(&cfg, &card, 1), cfg.duration_ms);
+                assert_eq!(front_ms(&cfg, &card, 1), cfg.ptv_ms(kind).unwrap_or(cfg.duration_ms));
             }
         }
         // One that isn't a sample: PTV's news on its own card, or gold, or as the rest; and anything else as the rest.
@@ -2959,6 +3036,36 @@ mod tests {
         assert_eq!((card_style(&Toasts::default(), &news), card_style(&all_gold, &news), card_style(&all_plain, &news)), ("ptv-fill", "pimped", ""));
         let mail = Incoming::test(2, "mail");
         assert_eq!((card_style(&Toasts::default(), &mail), card_style(&all_gold, &mail)), ("", "pimped"));
+    }
+
+    /// PTV's two cards stay as long as their settings say, the real news as its sample, however they're drawn: somebody's gone
+    /// as briefly as any news with more behind it, a flush its whole time. The rest keep the toasts' own times.
+    #[test]
+    fn ptvs_cards_stay_for_their_own_times() {
+        use crate::config::Toasts;
+        let d = Toasts::default();
+        assert_eq!((d.ptv_went_ms, d.ptv_flushed_ms), (7000, 50_000));
+        let mine = Toasts { ptv_went_ms: 12_000, ptv_flushed_ms: 90_000, ptv_style: "pimped".into(), ..Toasts::default() };
+        let went = notice_card(1, &notices::iss_went(43.0, 2.0), None);
+        let flushed = notice_card(2, &notices::iss_flushed(4.0), None);
+        for cfg in [d.clone(), mine.clone(), Toasts { ptv_style: "same".into(), ..mine.clone() }] {
+            assert_eq!(front_ms(&cfg, &went, 1), cfg.ptv_went_ms);
+            assert_eq!(front_ms(&cfg, &went, 3), cfg.ptv_went_ms.min(QUEUED_TOAST_MS));
+            assert_eq!(front_ms(&cfg, &flushed, 1), cfg.ptv_flushed_ms);
+            assert_eq!(front_ms(&cfg, &flushed, 3), cfg.ptv_flushed_ms, "a flush keeps its time with more behind it");
+            assert_eq!(front_ms(&cfg, &Incoming::sample(Sample::Went, None), 1), front_ms(&cfg, &went, 1));
+            assert_eq!(front_ms(&cfg, &Incoming::sample(Sample::Flushed, None), 1), front_ms(&cfg, &flushed, 1));
+        }
+        // Not PTV's: a card of ours that isn't news, news that isn't PTV's, and somebody else's that happens to name a scene.
+        assert_eq!(front_ms(&mine, &notice_card(3, &notices::console_spared(), None), 1), LONG_TOAST_MS);
+        assert_eq!(front_ms(&mine, &notice_card(4, &notices::favorite_live(&["crab".to_string()], None), None), 1), mine.duration_ms);
+        let mut stranger = Incoming::test(5, "mail");
+        stranger.scene = Some("ptv-drain");
+        assert_eq!(front_ms(&mine, &stranger, 1), mine.duration_ms);
+        // One that waits for an answer still stays until it's given.
+        let mut asking = notice_card(6, &notices::iss_flushed(4.0), None);
+        asking.sticky = true;
+        assert_eq!(front_ms(&mine, &asking, 1), 0);
     }
 
     /// The card that says a favorite's live shows the favorite's own picture, round, with our logo small beside the name; with

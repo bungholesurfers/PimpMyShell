@@ -31,8 +31,13 @@ pub fn name() -> &'static str {
 /// A picture, `across` by `down` pixels, that's to be seen `shape` times as wide as it's tall whatever shape its pixels
 /// are, as the mode shows it: stretched smoothly to be as big as fits in `out`, which is made the mode's size, in the middle
 /// of it, with black round it.
-pub fn compose(source: &[u32], (across, down): (usize, usize), shape: f32, out: &mut Vec<u32>) {
-    let (w, h) = mode();
+pub fn compose(source: &[u32], size: (usize, usize), shape: f32, out: &mut Vec<u32>) {
+    compose_to(source, size, shape, mode(), out);
+}
+
+/// The same, into a picture `w` by `h` whatever the mode: its own picture, for a capture of what it puts out, with what it says
+/// over it.
+pub fn compose_to(source: &[u32], (across, down): (usize, usize), shape: f32, (w, h): (usize, usize), out: &mut Vec<u32>) {
     let wide = ((h as f32 * shape).round() as usize).clamp(1, w);
     let tall = ((wide as f32 / shape).round() as usize).clamp(1, h);
     let (left, top) = ((w - wide) / 2, (h - tall) / 2);

@@ -2368,6 +2368,10 @@ pub unsafe extern "C" fn G_DoNewGame() {
     gameaction = ga_nothing;
 }
 
+/// PimpMyShell: how many games have been begun (`G_InitNew`: from the menu, by a demo, or by a cheat that warps) since the
+/// program started, for POOM to tell a new game from a level after the last or a game loaded (pms-poom's events.rs).
+pub static mut pms_new_games: u32 = 0;
+
 /// Initialise a new game with the given skill, episode and map.
 ///
 /// Clamps `skill` to `sk_nightmare`, normalises `episode`/`map` for the
@@ -2388,6 +2392,7 @@ pub unsafe extern "C" fn G_DoNewGame() {
 /// C callers.
 #[no_mangle]
 pub unsafe extern "C" fn G_InitNew(skill: skill_t, episode: c_int, map: c_int) {
+    pms_new_games = pms_new_games.wrapping_add(1);
     let mut skill = skill;
     let mut episode = episode;
     let mut map = map;

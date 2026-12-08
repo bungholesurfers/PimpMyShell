@@ -12,6 +12,7 @@ mod backdrop;
 mod commands;
 mod dwm;
 mod glow;
+mod later;
 mod layout;
 mod meters;
 mod remote;
@@ -31,6 +32,8 @@ mod said;
 mod server;
 mod stage;
 mod toast;
+mod pimper;
+mod motif;
 mod thumb;
 mod tooltip;
 pub mod vendors;
@@ -90,8 +93,12 @@ pub fn face(handle: &str) -> Option<PathBuf> {
     face_file(handle).filter(|file| file.is_file())
 }
 
-/// A line of tap.log, timed as daemon.log's are, so that the two can be read side by side.
+/// A line of tap.log, timed as daemon.log's are, so that the two can be read side by side. Not from a test: that would be a
+/// line in the log of the PimpMyShell that's really running.
 fn log(msg: impl AsRef<str>) {
+    if cfg!(test) {
+        return;
+    }
     logfile::append(logfile::Log::Tap, &format!("{} [pid {}] {}", logfile::stamp(), std::process::id(), msg.as_ref()));
 }
 
@@ -107,10 +114,7 @@ pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 pub(crate) fn guard(body: impl FnOnce() -> windows_core::Result<()>) -> windows_core::Result<()> {
     let at = std::panic::Location::caller();
     std::panic::catch_unwind(AssertUnwindSafe(body)).unwrap_or_else(|_| {
-        // Not from a test: that would be a line in the log of the PimpMyShell that's really running.
-        if !cfg!(test) {
-            log(format!("the handler at {}:{} panicked; Explorer carries on", at.file(), at.line()));
-        }
+        log(format!("the handler at {}:{} panicked; Explorer carries on", at.file(), at.line()));
         Ok(())
     })
 }

@@ -1,0 +1,34 @@
+The room Jetsung Wang's jacket reflects on P&D (pms/src/money/interview.rs's `sheen`): a cube map, path traced by pms-livinginabox
+(src/lib.rs says how) on the PC of whoever watches, by NOVIDEO's tracer (pms-novideo), of a Cornell box with the Utah teapot
+standing in it, and furnished. And its photograph, taken as Cornell's box has been shown since 1984 (its front wall off, from in
+front, looking straight in), P&D's RAY SEX ON, beside the same room drawn without tracing a ray (src/plain.rs), RAY SEX OFF
+(pms/src/money/raysex.rs).
+
+The Utah Teapot (teapot.pts, here):
+  Martin Newell's teapot, 1975, the University of Utah: its 28 bicubic Bezier patches, as Frank Crow posted them, from the
+  University of Utah's Alpha_1 model repository.
+  https://www-old.cs.utah.edu/gdc/projects/alpha1/help/man/html/model_repo/model_teapot/teapot.pts
+  Fetched 2026-12-05: 5,749 bytes, SHA-256 0d288de64f1afeb0ca9f6a3d7c5363db5a7f5dfd37276bc02e9286c2767a3ed8. Used as it is,
+  placed and scaled.
+
+The Cornell box:
+  after the Cornell Program of Computer Graphics' box (Goral, Torrance, Greenberg and Battaile, 1984, and the measured box that
+  followed): its size, its red and green walls and white ones, its light in the ceiling and its tall block, modeled anew here
+  from those published numbers (5.5 m each way, rounded; the walls' colors as renderers that copy it take them). Its short block
+  is the teapot's place. Its front, open in Cornell's for the camera to look in, is closed here with a white wall like the
+  others (and taken off again for the photograph); the room is wider and deeper than Cornell's (as high, its light, block and
+  teapot as big and as far from the walls they're near), and the cube map is taken from its middle.
+
+Turner Whitted's corner:
+  a glass ball and a mirror ball over red and yellow checks, after the layout of Whitted's 1980 picture ("An Improved
+  Illumination Model for Shaded Display"), modeled anew here: nothing of the picture is used.
+
+Lena, on all four walls, each under a brass picture light:
+  the USC-SIPI test image 4.2.04 (lena_std.tif), from Playboy's photograph of Lena Forsén, 1972. Not here, and not in
+  PimpMyShell: the daemon downloads it from the Internet Archive's copy of Carnegie Mellon's "The Lenna Story" when the user says
+  it may (pms/src/novideo.rs), checks its length and SHA-256 (src/lib.rs's LENA_*), and keeps it in the user's own data folder.
+  Shown 32 pixels across, her eyes barred.
+
+The rest is made here: the disco ball and its pin spots, the picture lights (after the brass ones galleries hang over paintings),
+and the TV in the corner showing PTV's bars (pms/src/tv.rs's). Until it's traced, the jacket reflects the checks a game shows where a
+texture's missing, magenta and black (`checkers`).

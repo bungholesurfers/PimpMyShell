@@ -1,7 +1,7 @@
 //! The player that fetches the stream itself and hands it to Windows' Media Engine, which decodes on our own Direct3D device:
 //! each frame goes from the decoder onto our target in one blit on that device, with nothing shared between devices and no
 //! texture made and done away with for every frame, which is what MediaPlayer's frame server does (winrt.rs) and what most of
-//! the kernel's time for a TwaTV went on (pms-notes, media-engine-spike-2026-11-26: System's time a quarter to a third of
+//! the kernel's time for a TwaTV went on (measured: System's time a quarter to a third of
 //! MediaPlayer's, the GPU's copy engine idle, with 8 sets at the same frames).
 //!
 //! Twitch sends a stream's segments as fragmented MP4 or as MPEG-TS (hls.rs). Fragmented MP4 goes through Media Source
@@ -481,7 +481,7 @@ unsafe fn engine(device: &ID3D11Device, said: &Arc<Said>, mp4: bool, codecs: &st
             None
         };
         // Not in real-time mode (MF_MEDIA_ENGINE_REAL_TIME_MODE, the low-latency one for calls): Twitch is seconds behind live
-        // anyway, and in it ten sets woke the player ~10% more often, and a stream kept falling behind (2026-11-28, pms-notes).
+        // anyway, and in it ten sets woke the player ~10% more often, and a stream kept falling behind.
         let engine = factory.CreateInstance(0, &attrs).map_err(w)?;
         engine.SetMuted(true).map_err(w)?;
         let source = match mse {

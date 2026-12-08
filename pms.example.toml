@@ -52,39 +52,40 @@ language = "auto"
 # rests, and Twatch TVs with their sound off stop; ones with sound go on playing it. Back the moment the taskbar is. On by default.
 # rest_when_covered = false
 
-# A TV arriving on channel 304, even by shuffling, switches its console on (the default). Off, channel 304 shows no signal until
-# you switch the console on yourself.
-# console_autostart = false
-
-# How big a picture the console puts out, which is what its window shows (as many times over as fits your screen): "480p"
-# (640 by 480, what nearly everything of its day used), "720p" or "1080i". A console that's on changes at once.
-# console_video = "480p"
-
-# When nobody's playing, the console shows real speedruns of its game from the Doom Speed Demo Archive (dsdarchive.com), in
-# place of the game's own demos: each checked here first, unseen, and shown only if it plays out as it did for its runner.
-# On by default; it goes online for them, as a download, as little and as seldom as [demos] says.
-# console_demos = false
-#
-# [demos]: how much the archive is asked of, and when. It's somebody else's site: the first look comes up to half an hour after
-# PimpMyShell starts, starting again isn't another look, and when the archive can't be reached or says no it's left alone for a
-# day, then a week, then a month at a time, whatever's set here.
-#
-#   [demos]
-#   when            = "console"   # only while the console's on (the default), or "always": whenever PimpMyShell runs
-#   every_hours     = 24          # hours from one look to the next, at least, 3 to 168
-#   at_once         = 4           # demos fetched and checked in a look, 1 to 20
-#   gap_seconds     = 5           # seconds from one download to the next, 3 to 60
-#   most            = 69          # demos fetched for a game in all, 1 to 200: after that, no more are
-#   list_days       = 7           # days from asking the archive what it has to asking again, 7 to 90 (twice as long each
-#                                 # time there's nothing new, up to eight times)
-#   fired_at_least  = 10          # only runs where the player fires at least this often are shown, 0 to 1000
-
 # A TV starting up (PimpMyShell starting, or a TV added) flips up through its channels, from tv_intro_from to tv_intro_to,
 # where Smart-o-Matic takes over: by default from Captain Midnight's 1295, round to the console on channel 304. Off, it comes on
-# where it was left, and as it was left. The channels: 2, 3, 4, 5, 37, 304 and 1295. (The console was on 6 until 0.1.8: a 6 here is read as 304.)
+# where it was left, and as it was left. The channels: 2, 3, 4, 5, 37, 304, 401 and 1295. (The console was on 6 until 0.1.8: a 6 here is read as 304.)
 # tv_intro      = false
 # tv_intro_from = 1295
 # tv_intro_to   = 304
+
+# [smart_o_matic]: a TV left to wander its channels stays on each for as long as it's worth, and a random while more, so that no
+# two sets keep step; and on the PIMPBOX's channel 304 it then stays until the race or demo on the screen is over, five minutes
+# more at the most. As it comes:
+#
+#   [smart_o_matic]
+#   wait_for_the_end = true                    # false: it leaves 304 when its time's up, in the middle of a race or not
+#   extra_percent    = 50                      # how much longer at random, up to, in percent of the channel's time: 0 to 200
+#   seconds = { 2 = 2, 3 = 22, 4 = 2, 5 = 69, 37 = 37, 304 = 67, 401 = 41, 1295 = 13 }
+#                                              # each channel's time, in seconds (1 to 3600), by its number; one that isn't
+#                                              # said here stays as long as it does above
+
+# THC, on channel 5, shows real weather once you've chosen a place for it on Settings > TV (until then it fetches nothing, and
+# shows its own forecast): Open-Meteo's, and in the US the National Weather Service's alerts and text forecast. The place lives in
+# a file of its own beside this one, pms-thc-place.toml (its name, coordinates and country, and nothing else), so that this file can
+# be shared without it. thc_units: "auto" (as Windows' region measures: °F and mph in the US, °C and km/h elsewhere), "imperial" or
+# "metric". Weather data by Open-Meteo.com, under CC BY 4.0.
+# thc_units = "auto"
+
+# The Media Pimper, the card beside a TV's remote, plays the channel as a PC's tuner card captured it. How the channel's picture
+# comes in: "subtle" (brightness and color sent apart, with a subtle touch of analog), "notch" (composite: the color
+# on NTSC's 3.58 MHz subcarrier, down a cable channel, and taken apart by a 1998 tuner card's notch filter, with its rainbows on fine
+# stripes and dots crawling along a color's edges), "notch_comb" (the same card with its 2-line chroma comb on: fewer rainbows, the
+# color smeared a line down), "old_tuner" (the usual: the same card behind an older tuner whose IF delay isn't corrected: the color lags the
+# brightness, to the right of its edges) or "comb" (composite, taken apart by an adaptive comb filter of the 2000s: sharper, with
+# dots hanging on a color's top and bottom edges instead). The card's View menu changes it too. The PIMPBOX's channel
+# comes in on its component cable whatever this says. Composite is drawn on the graphics card, or by the processor without one.
+# pimper_signal = "old_tuner"
 
 # A part of PimpMyShell found holding far more memory than it needs (gigabytes more than it ever has: a fault in it) is
 # restarted without asking. Off by default: a notification asks first, and offers to turn this on.
@@ -143,11 +144,51 @@ position  = "tray"    # where the "in use by" label goes: "tray", after the mete
 #                                              # come no more often than every quarter of an hour
 #   notify_flush = false                       # no notification when the station empties its urine tank (a drain from 30% or
 #                                              # more reaching its bottom); on unless you say, while Number One's switched on
-#   bumps        = "often"                     # PTV's idents and homages on the channel, a few seconds of 3D each: "often" (an ident
-#                                              # on the quarter hour, a homage on the hour, an ident when you're back after 10 minutes
-#                                              # away, a homage on a toilet when the station flushes, the showroom when it's first
-#                                              # tuned to; only while you'd see them: not on battery or while you're away), "hourly"
-#                                              # (the homage on the hour, and nothing else) or "off". `pms bump` plays one now
+#   bumps        = "often"                     # PTV's bumps, shows and ads on the channel: "often" (the whole clock, something every
+#                                              # five minutes or so: an ident on the quarter hour, a homage on the hour, the news, a
+#                                              # show, six ad breaks, an ident when you're back after 10 minutes away, a homage on a
+#                                              # toilet when the station flushes, the showroom when it's first tuned to; only while
+#                                              # you'd see them: not on battery or while you're away), "quarterly" (the homage on the
+#                                              # hour and an ident on each quarter, nothing else; "hourly" is read as this) or "off".
+#                                              # `pms bump` plays one now
+
+# [pimpbox]: the PIMPBOX, the console on TV channel 304, whatever game's in it. Each game's own settings are in a table of its own
+# ([poom], below; ROCK has none yet), their sandboxes in [sandbox] and the console's efficiency mode in [efficiency]. (Until 0.1.11,
+# autostart and video were console_autostart and console_video, up top: those are still read, as these.)
+#
+#   [pimpbox]
+#   autostart     = true                       # a TV arriving on channel 304, even by shuffling, switches the console on; false:
+#                                              # 304 shows no signal until you switch the console on yourself
+#   video         = "480p"                     # how big a picture the console puts out, which is what its window shows (as many
+#                                              # times over as fits your screen): "480p" (640 by 480, what nearly everything of
+#                                              # its day used), "720p" or "1080i". A console that's on changes at once
+#   attract       = true                       # ATTRACT on when PimpMyShell starts: while nobody's playing, the console goes from
+#                                              # game to game by itself, a round of each one's demos or races; playing, or
+#                                              # choosing a game, stops it, and its button beside the TV's remote starts it again
+#   attract_games = ["poom", "rock"]           # the games ATTRACT goes round, in this order (unticking one removes it); one that
+#                                              # isn't here yet (ROCK before its download) is passed by
+#   attract_round = { poom = 2, rock = 2 }     # what a round of each is: how many of POOM's demos (its speed demos, or the
+#                                              # game's own) and of ROCK's races ATTRACT shows before the next game, 1 to 20
+
+# [poom]: POOM, the PIMPBOX's Doom. When nobody's playing, it shows real speedruns of its game from the Doom Speed Demo Archive
+# (dsdarchive.com), in place of the game's own demos: each checked here first, unseen, and shown only if it plays out as it did
+# for its runner. On by default; it goes online for them, as a download, as little and as seldom as [poom.archive] says. That's
+# somebody else's site: the first look comes up to half an hour after PimpMyShell starts, starting again isn't another look, and
+# when the archive can't be reached or says no it's left alone for a day, then a week, then a month at a time, whatever's set
+# here. (Until 0.1.11, demos was console_demos, up top, and [poom.archive] was [demos]: those are still read, as these.)
+#
+#   [poom]
+#   demos           = true        # the speed demos; false: the game's own demos, and nothing's fetched for them
+#
+#   [poom.archive]
+#   when            = "console"   # only while the console's on (the default), or "always": whenever PimpMyShell runs
+#   every_hours     = 24          # hours from one look to the next, at least, 3 to 168
+#   at_once         = 4           # demos fetched and checked in a look, 1 to 20
+#   gap_seconds     = 5           # seconds from one download to the next, 3 to 60
+#   most            = 69          # demos fetched for a game in all, 1 to 200: after that, no more are
+#   list_days       = 7           # days from asking the archive what it has to asking again, 7 to 90 (twice as long each
+#                                 # time there's nothing new, up to eight times)
+#   fired_at_least  = 10          # only runs where the player fires at least this often are shown, 0 to 1000
 
 # [twatch]: a Twatch TV plays your favorite Twitch channels. It's off until there's a meter for it, which Settings > Twatch TV adds:
 #
@@ -179,6 +220,7 @@ position  = "tray"    # where the "in use by" label goes: "tray", after the mete
 #   proxy       = "socks5h://127.0.0.1:9050"   # socks5h looks names up at the proxy too; "user:password@" before the host if it wants them
 #   live_checks = true                         # Twatch TV: who's live, and pictures
 #   iss         = true                         # Number One: the ISS's telemetry, on TV channel 37
+#   weather     = true                         # THC's weather, on TV channel 5, and the settings' search for its place
 #   streams     = true                         # Twitch streams: Streamlink finding them (it's told --http-proxy) and the video
 #                                              # itself (PimpMyShell fetches it, not Windows), together, as the same somebody
 #   updates     = true                         # PimpMyShell's update checks and downloads
@@ -194,6 +236,18 @@ position  = "tray"    # where the "in use by" label goes: "tray", after the mete
 #   helpers = true                             # downloads, Streamlink, and the PIMPBOX's games and demos being looked over
 #   pimpbox = "closed"                         # the PIMPBOX and its game: "closed" (while its window is), "always" or "never"
 
+# [sandbox]: which helpers run in a sandbox of their own, a Windows AppContainer (Settings > Sandbox says what each is kept
+# from). Each is on unless you say; off, it runs as you do, with only its job, the usual mitigations and an environment of its own.
+#
+#   [sandbox]
+#   fetch      = true                          # pms-fetch.exe: pictures, playlists and downloads
+#   twatch     = true                          # Twatch TV's players
+#   streamlink = true                          # Streamlink
+#   poom       = true                          # POOM, the PIMPBOX's Doom: without windows or drawing at all
+#   rock       = true                          # ROCK, its racing game: with them, for OpenGL, in a container that isn't LPAC
+#   novideo    = true                          # NOVIDEO's tracers: the TIFF's reader without windows or drawing; the graphics
+                                               # card's, for its driver, in a container that isn't LPAC
+
 # [toasts]: show notifications inside the taskbar (the tray slides away meanwhile) instead of
 # as popups - modern toasts and old-style tray balloons alike. Native banners are switched off per app (every app
 # that can notify, ahead of its first toast) while the daemon runs and restored when it stops. Clicking a toast or
@@ -203,7 +257,7 @@ position  = "tray"    # where the "in use by" label goes: "tray", after the mete
 # enabled   = false   # off, its settings kept (what the notice about notification access's "Keep Windows notifications" sets)
 duration_ms = 7000    # each toast in front (one that comes forward again with more behind it: at most 4 s). Toasts that
                       # ask for duration="long" get at least 25 s, and alarms, calls and reminders with a button stay
-                      # until you answer them, as they do in Windows
+                      # until you answer them, as they do in Windows. PTV's two have times of their own (below)
 # position  = "clock"   # where cards stop: left of the "tray" (default), the "clock", "tv" (your first TV) or "mic" (the Hot Mic
                         # label). Those two, and what's right of them, stay in sight; one that isn't showing counts as
                         # the tray. On a full taskbar, cards cover the whole tray
@@ -214,6 +268,9 @@ duration_ms = 7000    # each toast in front (one that comes forward again with m
 # ptv_style = "same"   # what PTV tells you (Number One's news) comes on its own cards by default ("space": a window on
 #                      # space, with a yellow sea that rises when somebody's gone and drains when the tank's flushed);
 #                      # "same" has them as `style` has the rest, "pimped" gold whatever the rest are
+# ptv_went_ms = 7000      # PTV's "somebody went" in front, however it's drawn (default 7000; with more behind it: at most
+#                         # 4 s). On PTV's own card the sea rises over all of it. 1000 to 300000
+# ptv_flushed_ms = 50000  # PTV's "tank flushed" in front, with more behind it too (default 50000); the sea drains over it
 # source = "database"  # find arriving notifications in Windows' notification database alone, and ask nothing of Windows'
                        # notification service (default: "windows", which asks its listener when the database changes).
                        # For PCs where that service takes being asked badly. If an update changes the database's

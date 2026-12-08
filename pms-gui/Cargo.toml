@@ -28,7 +28,23 @@ windows = { version = "0.62.2", features = [
     "Win32_Graphics_DirectWrite",
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
+    # NOVIDEO's window (novideo.rs): its own Win32 window, drawn with Direct2D, its title bar dark, the mouse followed; and
+    # drawn into a WIC bitmap for its previews.
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Imaging",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_Input_KeyboardAndMouse",
 ] }
+
+[dev-dependencies]
+# NOVIDEO's window drawn to PNGs, to look at (novideo.rs's previews test).
+png = "0.18.1"
 
 [build-dependencies]
 pms-res = { path = "../pms-res" }
+
+[lints.rust]
+# Set by `cargo xtask pgo-instrument`: an instrumented build, whose NOVIDEO window doesn't take the foreground in the training.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(pms_pgo)"] }

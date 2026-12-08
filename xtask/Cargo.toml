@@ -6,8 +6,18 @@ license.workspace = true
 publish = false
 
 [dependencies]
+# The room's path tracer, and the cube maps' and BC1's code Earth's maps share with it.
+pms-livinginabox = { path = "../pms-livinginabox" }
 # For `cargo xtask lang`: how far along each language is.
 pms-lang = { path = "../pms-lang" }
+# For ROCK's build (rock.rs): what's fetched to build it is checked against the hashes it's pinned by. The daemon's version.
+sha2 = "=0.11.1"
+# For ROCK's patches (rock.rs): each file's Git blob id, before and after, which a patch's index lines name.
+sha1 = "0.11"
+# For `cargo xtask earth`: NASA's maps come as a PNG and JPEGs, and the daemon's are made of them (earth.rs). Only here: the
+# daemon reads what's made with no decoder at all.
+png = "0.18.1"
+zune-jpeg = "0.5.15"
 # For `cargo xtask ktime`: what the kernel counts for each processor, process and thread, and its own trace sessions; and for
 # `cargo xtask sweep`, whether Windows keeps last-access times.
 windows-core = "0.62.2"

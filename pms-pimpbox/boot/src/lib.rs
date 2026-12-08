@@ -1143,14 +1143,18 @@ pub mod gpu {
             // What was kept may not be what was compiled (cut short as it was written, or damaged since): if the card won't
             // have it, it's compiled afresh, and that's kept instead.
             let made = |vs: &[u8], ps: &[u8], corners: &mut Option<ID3D11VertexShader>, pixels: &mut Option<ID3D11PixelShader>| unsafe { device.CreateVertexShader(vs, None, Some(corners)).and_then(|()| device.CreatePixelShader(ps, None, Some(pixels))) };
+            // Made once: Direct3D writes over what an out-parameter held without letting go of it, and a shader left that way
+            // held the whole device, a driver's threads and memory and all, for good (13 threads and ~3 MB of the card's for
+            // every boot the console played).
             if took.is_none() && kept.is_some() && made(&vs, &ps, &mut corners, &mut pixels).is_err() {
+                (corners, pixels) = (None, None);
                 (vs, ps, took) = shaders(&source, kept, true)?;
             }
-            unsafe {
-                device.CreateVertexShader(&vs, None, Some(&mut corners))?;
-                device.CreatePixelShader(&ps, None, Some(&mut pixels))?;
-                device.CreateBuffer(&room, None, Some(&mut buffer))?;
+            if corners.is_none() || pixels.is_none() {
+                (corners, pixels) = (None, None);
+                made(&vs, &ps, &mut corners, &mut pixels)?;
             }
+            unsafe { device.CreateBuffer(&room, None, Some(&mut buffer))? };
             let tables = [
                 table(&device, boot.mark.w, boot.mark.h, DXGI_FORMAT_R32_FLOAT, &boot.mark.far)?,
                 table(&device, boot.word.w, boot.word.h, DXGI_FORMAT_R32_FLOAT, &boot.word.far)?,
@@ -1282,6 +1286,26 @@ pub mod gpu {
                 assert!(lit(&px) > 500, "something to see at {t}");
             }
             assert!(Boot::over(LENGTH) && !Boot::over(LENGTH - 0.1));
+        }
+
+        #[test]
+        fn a_card_let_go_of_is_gone_with_all_it_had() {
+            // The console plays it before every game, its shader taken from where it's kept: a shader made twice into the one
+            // out-parameter held the device for good, with a driver's threads and memory (611 threads after a day of ATTRACT).
+            let kept = std::env::temp_dir().join(format!("pimpbox-boot-let-go-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&kept);
+            for (time, size) in [("compiled", (W, H)), ("kept", (W, H)), ("kept, at another size too", (640, 480))] {
+                let (mut gpu, _) = Gpu::cached(Boot::new(), &kept).expect("a graphics card");
+                gpu.warm(&[(W, H), size]).expect("every part of it");
+                let mut px = vec![0; size.0 * size.1];
+                gpu.picture(BALL + 1.0, size, &mut px).expect("a frame");
+                let device = gpu.device().clone();
+                drop(gpu);
+                let raw = windows::core::Interface::into_raw(device);
+                let left = unsafe { ((**raw.cast::<*const windows::core::IUnknown_Vtbl>()).Release)(raw) };
+                assert_eq!(left, 0, "nothing holds the device once it's let go of ({time})");
+            }
+            let _ = std::fs::remove_dir_all(&kept);
         }
 
         #[test]

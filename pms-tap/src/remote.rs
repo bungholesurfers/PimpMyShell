@@ -82,6 +82,13 @@ struct Remote {
     /// has none: it would never be shown.
     iss: Option<Popup>,
     iss_lines: Vec<TextBlock>,
+    /// What's on Number One's card for trying it out (PTV's bumps on demand, the skate park's keys, a pee and a flush, the fake
+    /// Sun's), shown or hidden by its DEBOOG key.
+    iss_deboog: Option<StackPanel>,
+    /// What its two switches say they are: global illumination, and the fake Sun (from the set's `info`, its `iss_gi` and `iss_sun`).
+    iss_switches: Option<[TextBlock; 3]>,
+    /// THC's card, beside the remote while the set's on its channel (motif.rs). The one beside the console's display has none.
+    thc: Option<std::rc::Rc<crate::motif::Card>>,
     /// It's the one beside the console's display: where the console's tooltip goes, the other side of that.
     dock: Option<(f64, f64)>,
     /// Where the remote went, for the console's tooltip to go beside it: left, top, and the room there is across.
@@ -281,13 +288,12 @@ fn nuke_pressed(docked: bool) {
                 }
             }
         });
-        std::thread::spawn(move || {
-            std::thread::sleep(STAYS_SURE);
+        crate::later::after(STAYS_SURE, move || {
             crate::meters::on_ui(move || {
                 if ASKING.load(Ordering::Relaxed) == mine {
                     calm_down();
                 }
-            });
+            })
         });
         return;
     }
@@ -327,20 +333,16 @@ pub(crate) fn pressed_from(button: Button, docked: bool) {
         crate::screen::press(&source, button);
     }
     // What the press did comes back in the screen's status.
-    std::thread::spawn(|| {
-        std::thread::sleep(Duration::from_millis(120));
-        crate::meters::on_ui(refresh);
-    });
+    crate::later::after(Duration::from_millis(120), || crate::meters::on_ui(refresh));
 }
 
-fn tuned(channel: u32, docked: bool) {
+/// A channel asked for on one of the remotes (`docked`, the one beside the console's display), or something that goes as one: a
+/// pick from the PIMPBOX card's drop-downs (pms_screen::Pick).
+pub(crate) fn tuned(channel: u32, docked: bool) {
     if let Some(source) = set_of(docked) {
         crate::screen::tune(&source, channel);
     }
-    std::thread::spawn(|| {
-        std::thread::sleep(Duration::from_millis(120));
-        crate::meters::on_ui(refresh);
-    });
+    crate::later::after(Duration::from_millis(120), || crate::meters::on_ui(refresh));
 }
 
 fn row(items: &[&Border]) -> R<StackPanel> {
@@ -502,7 +504,8 @@ fn build_one(root: &XamlRoot, docked: bool) -> R<Remote> {
     popup.SetShouldConstrainToRootBounds(false).map_err(w)?;
     popup.SetXamlRoot(root).map_err(w)?;
     let console = crate::pimpbox::build(root, docked)?;
-    let (iss, iss_lines) = if docked { (None, Vec::new()) } else { iss_card(root, &mut said).map(|(p, l)| (Some(p), l))? };
+    let (iss, iss_lines, iss_deboog, iss_switches) = if docked { (None, Vec::new(), None, None) } else { iss_card(root, &mut said).map(|c| (Some(c.popup), c.lines, Some(c.deboog), Some(c.switches)))? };
+    let thc = if docked { None } else { Some(crate::motif::build(root)?) };
     Ok(Remote {
         popup,
         title,
@@ -516,6 +519,9 @@ fn build_one(root: &XamlRoot, docked: bool) -> R<Remote> {
         console,
         iss,
         iss_lines,
+        iss_deboog,
+        iss_switches,
+        thc,
         dock: None,
         placed: Cell::new((0.0, 0.0, 0.0)),
         lights,
@@ -530,9 +536,18 @@ const ISS_LINES: usize = 14;
 const ISS_TITLE: Color = rgb(0xF6, 0xD2, 0x2E);
 const ISS_TITLE_END: Color = rgb(0xC4, 0x78, 0x12);
 
+/// Number One's card as it's built: its popup, its lines, what its DEBOOG key shows, and what its switches say.
+struct IssCard {
+    popup: Popup,
+    lines: Vec<TextBlock>,
+    deboog: StackPanel,
+    switches: [TextBlock; 3],
+}
+
 /// Number One's card, beside the remote while the set's on its channel: the ISS's water, as the set says it in its `info`, a
-/// line each. Built once, with the remote, its lines all there and shown as they're wanted.
-fn iss_card(root: &XamlRoot, said: &mut Said) -> R<(Popup, Vec<TextBlock>)> {
+/// line each. Built once, with the remote, its lines all there and shown as they're wanted; under them, its key for global
+/// illumination, its DEBOOG key, and what that shows (the panel, hidden till then).
+fn iss_card(root: &XamlRoot, said: &mut Said) -> R<IssCard> {
     let title = label("NUMBER ONE", 10.0, DARK)?;
     title.SetFontWeight(windows::UI::Text::FontWeight { Weight: 700 }).map_err(w)?;
     let gradient = LinearGradientBrush::new().map_err(w)?;
@@ -560,11 +575,66 @@ fn iss_card(root: &XamlRoot, said: &mut Said) -> R<(Popup, Vec<TextBlock>)> {
         body.Children().map_err(w)?.Append(&ui(&line)?).map_err(w)?;
         lines.push(line);
     }
+    // Global illumination, on or off (a setting: the daemon saves it). What it says, it's told by the set (`show_iss`).
+    use pms_screen::SkyKey as Sky;
+    let (gi, gi_words) = key(t::GI_ON.t(), None, CONSOLE_WIDTH - 16.0, || tuned(Sky::Gi.tune(), false))?;
+    gi.SetMargin(thickness(0.0, 2.0, 3.0, 1.0)).map_err(w)?;
+    body.Children().map_err(w)?.Append(&ui(&gi)?).map_err(w)?;
+    // Under it, what's going on with the park's light and where it's worked out (the graphics card or the processor), as the set
+    // says it (`iss_gi_said`).
+    let gi_said = label("", 9.0, SHADE)?;
+    gi_said.SetTextWrapping(pms_xaml::TextWrapping::Wrap).map_err(w)?;
+    gi_said.SetMargin(thickness(1.0, 0.0, 3.0, 3.0)).map_err(w)?;
+    body.Children().map_err(w)?.Append(&ui(&gi_said)?).map_err(w)?;
+    // What's for trying it out, behind its DEBOOG key, hidden till that's pressed.
+    let (toggle, words) = key("", None, CONSOLE_WIDTH - 16.0, toggle_deboog)?;
+    said.keep(&words, t::DEBOOG)?;
+    toggle.SetMargin(thickness(0.0, 2.0, 3.0, 1.0)).map_err(w)?;
+    body.Children().map_err(w)?.Append(&ui(&toggle)?).map_err(w)?;
+    let deboog = crate::stage::stack_panel()?;
+    deboog.SetVisibility(pms_xaml::Visibility::Collapsed).map_err(w)?;
+    body.Children().map_err(w)?.Append(&ui(&deboog)?).map_err(w)?;
     // PTV's bumps, on demand: the next of them all.
     let (bump, words) = key("", None, CONSOLE_WIDTH - 16.0, || tuned(pms_screen::BUMP_ANY, false))?;
     said.keep(&words, t::PLAY_BUMP)?;
-    bump.SetMargin(thickness(0.0, 2.0, 3.0, 1.0)).map_err(w)?;
-    body.Children().map_err(w)?.Append(&ui(&bump)?).map_err(w)?;
+    deboog.Children().map_err(w)?.Append(&ui(&bump)?).map_err(w)?;
+    // The skate park's keys, three to a row (pms-screen's `Control`): what each does, the daemon's (iss/skate/control.rs).
+    use pms_screen::Control as C;
+    let third = ((CONSOLE_WIDTH - 16.0) / 3.0 - 3.0).floor();
+    for keys in [[(C::Camera, t::SKATE_CAMERA), (C::Free, t::SKATE_FREE), (C::Reset, t::SKATE_RESET)], [(C::FovIn, t::SKATE_FOV_IN), (C::FovOut, t::SKATE_FOV_OUT), (C::Fish, t::SKATE_FISH)], [(C::Pause, t::SKATE_PAUSE), (C::Line, t::SKATE_LINE), (C::Trick, t::SKATE_TRICK)]] {
+        let mut made = Vec::new();
+        for (control, text) in keys {
+            let (b, words) = key("", None, third, move || tuned(control.tune(), false))?;
+            said.keep(&words, text)?;
+            made.push(b);
+        }
+        let r = row(&made.iter().collect::<Vec<_>>())?;
+        deboog.Children().map_err(w)?.Append(&ui(&r)?).map_err(w)?;
+    }
+    // The tank, as if the station had just done it (the daemon's `iss::pretend`): somebody going, and a flush.
+    let half = ((CONSOLE_WIDTH - 16.0) / 2.0 - 3.0).floor();
+    let mut made = Vec::new();
+    for (what, text) in [(pms_screen::Pretend::Pee, t::PRETEND_PEE), (pms_screen::Pretend::Flush, t::PRETEND_FLUSH)] {
+        let (b, words) = key("", None, half, move || tuned(what.tune(), false))?;
+        said.keep(&words, text)?;
+        made.push(b);
+    }
+    let r = row(&made.iter().collect::<Vec<_>>())?;
+    deboog.Children().map_err(w)?.Append(&ui(&r)?).map_err(w)?;
+    // The fake Sun (moon.rs's): on or off, as the set says; a lunar hour back or on; slower, faster, stopped.
+    let (fake, sun_words) = key(t::FAKE_SUN_OFF.t(), None, CONSOLE_WIDTH - 16.0, || tuned(Sky::FakeSun.tune(), false))?;
+    deboog.Children().map_err(w)?.Append(&ui(&fake)?).map_err(w)?;
+    let third = ((CONSOLE_WIDTH - 16.0) / 3.0 - 3.0).floor();
+    for keys in [&[(Sky::Earlier, t::SUN_EARLIER, half), (Sky::Later, t::SUN_LATER, half)][..], &[(Sky::Slower, t::SUN_SLOWER, third), (Sky::Faster, t::SUN_FASTER, third), (Sky::Freeze, t::SUN_FREEZE, third)]] {
+        let mut made = Vec::new();
+        for (k, text, wide) in keys.iter().copied() {
+            let (b, words) = key("", None, wide, move || tuned(k.tune(), false))?;
+            said.keep(&words, text)?;
+            made.push(b);
+        }
+        let r = row(&made.iter().collect::<Vec<_>>())?;
+        deboog.Children().map_err(w)?.Append(&ui(&r)?).map_err(w)?;
+    }
     let window = crate::stage::stack_panel()?;
     window.Children().map_err(w)?.Append(&ui(&bar)?).map_err(w)?;
     window.Children().map_err(w)?.Append(&ui(&body)?).map_err(w)?;
@@ -576,13 +646,34 @@ fn iss_card(root: &XamlRoot, said: &mut Said) -> R<(Popup, Vec<TextBlock>)> {
     popup.SetChild(&el).map_err(w)?;
     popup.SetShouldConstrainToRootBounds(false).map_err(w)?;
     popup.SetXamlRoot(root).map_err(w)?;
-    Ok((popup, lines))
+    Ok(IssCard { popup, lines, deboog, switches: [gi_words, sun_words, gi_said] })
+}
+
+/// Number One's card's DEBOOG key: what's for trying it out shown, or hidden again; and the card put where it goes, as tall as
+/// it's become.
+fn toggle_deboog() {
+    REMOTE.with_borrow(|r| {
+        if let Some(panel) = r.as_ref().and_then(|r| r.iss_deboog.as_ref()) {
+            let shown = panel.Visibility().is_ok_and(|v| v == pms_xaml::Visibility::Visible);
+            let _ = panel.SetVisibility(if shown { pms_xaml::Visibility::Collapsed } else { pms_xaml::Visibility::Visible });
+        }
+    });
+    refresh();
 }
 
 /// Shows or hides Number One's card, beside the remote: while the set's on its channel, saying what its `info` says.
 fn show_iss(r: &Remote, s: &Status, info: &str) -> R<()> {
     let Some(card) = &r.iss else { return Ok(()) };
     let said: Vec<&str> = info.lines().filter_map(|l| l.strip_prefix("iss\t")).collect();
+    // Its switches, as the set says they are.
+    if let Some([gi, sun, gi_said]) = &r.iss_switches {
+        let on = |name: &str| info.lines().any(|l| l.strip_prefix(name).is_some_and(|v| v == "on"));
+        gi.SetText(&HSTRING::from(if on("iss_gi\t") { t::GI_ON.t() } else { t::GI_OFF.t() })).map_err(w)?;
+        sun.SetText(&HSTRING::from(if on("iss_sun\t") { t::FAKE_SUN_ON.t() } else { t::FAKE_SUN_OFF.t() })).map_err(w)?;
+        let said = info.lines().find_map(|l| l.strip_prefix("iss_gi_said\t")).unwrap_or("");
+        gi_said.SetText(&HSTRING::from(said)).map_err(w)?;
+        gi_said.SetVisibility(if said.is_empty() { pms_xaml::Visibility::Collapsed } else { pms_xaml::Visibility::Visible }).map_err(w)?;
+    }
     if r.dock.is_some() || !s.tv_on || s.channel != pms_screen::ISS_CHANNEL || said.is_empty() || !r.popup.IsOpen().unwrap_or(false) {
         return card.SetIsOpen(false).map_err(w);
     }
@@ -605,9 +696,7 @@ fn show_iss(r: &Remote, s: &Status, info: &str) -> R<()> {
     let tall = child.DesiredSize().map_err(w)?.Height as f64;
     // Where the console's card would be: beside the remote, its bottom with the remote's, to the right if there's room.
     let (left, bottom, room) = r.placed.get();
-    let right = left + WIDTH + CONSOLE_GAP;
-    let x = if right + CONSOLE_WIDTH + 4.0 <= room { right } else { (left - CONSOLE_GAP - CONSOLE_WIDTH).max(0.0) };
-    card.SetHorizontalOffset(x.floor()).map_err(w)?;
+    card.SetHorizontalOffset(beside(left, WIDTH, CONSOLE_WIDTH, room).floor()).map_err(w)?;
     card.SetVerticalOffset((bottom - tall).floor()).map_err(w)?;
     let was_open = card.IsOpen().unwrap_or(false);
     card.SetIsOpen(true).map_err(w)?;
@@ -615,6 +704,13 @@ fn show_iss(r: &Remote, s: &Status, info: &str) -> R<()> {
         float_popups();
     }
     Ok(())
+}
+
+/// Where across a card `wide` across goes beside a remote at `left`, `remote` across, with `room` across in all: to the right of it,
+/// if there's room, else to the left (the console's card, Number One's, THC's).
+pub(crate) fn beside(left: f64, remote: f64, wide: f64, room: f64) -> f64 {
+    let right = left + remote + CONSOLE_GAP;
+    if right + wide + 4.0 <= room { right } else { (left - CONSOLE_GAP - wide).max(0.0) }
 }
 
 /// What the console's tooltip says: the game, how the console is, and what to do. None: it isn't shown, as the set isn't showing
@@ -657,7 +753,12 @@ fn show_console(r: &Remote, s: &Status, info: &str) -> R<()> {
     // The speed demo the console's showing, while it's on and showing one.
     let showing = crate::pimpbox::Showing { demo: line("demo"), runner: line("runner"), about: line("demo_about") };
     let showing = (s.game_on && s.has_game && !showing.demo.is_empty()).then_some(&showing);
-    r.console.say(&game, &state, &help, video, showing, s.game_on && s.has_game)?;
+    r.console.say((line("program"), &game), &state, &help, video, showing, s.game_on && s.has_game)?;
+    // Its drop-downs: the programs, and the games of the one that's in.
+    r.console.choices(if s.has_game { line("programs") } else { "" }, if s.has_game { line("games") } else { "" })?;
+    r.console.attract(if s.has_game { line("attract") } else { "" })?;
+    // And a warning, while ROCK draws in software because the graphics card's OpenGL fell over.
+    r.console.warn(if s.has_game { line("rock_software") } else { "" })?;
     if let Some((x, y)) = r.dock {
         r.console.popup.SetHorizontalOffset(x.floor()).map_err(w)?;
         r.console.popup.SetVerticalOffset(y.floor()).map_err(w)?;
@@ -668,9 +769,7 @@ fn show_console(r: &Remote, s: &Status, info: &str) -> R<()> {
     let tall = child.DesiredSize().map_err(w)?.Height as f64;
     // Beside the remote, its bottom with the remote's: to the right if there's room, else to the left.
     let (left, bottom, room) = r.placed.get();
-    let right = left + WIDTH + CONSOLE_GAP;
-    let x = if right + CONSOLE_WIDTH + 4.0 <= room { right } else { (left - CONSOLE_GAP - CONSOLE_WIDTH).max(0.0) };
-    r.console.popup.SetHorizontalOffset(x.floor()).map_err(w)?;
+    r.console.popup.SetHorizontalOffset(beside(left, WIDTH, CONSOLE_WIDTH, room).floor()).map_err(w)?;
     r.console.popup.SetVerticalOffset((bottom - tall).floor()).map_err(w)?;
     let was_open = r.console.popup.IsOpen().unwrap_or(false);
     r.console.popup.SetIsOpen(true).map_err(w)?;
@@ -705,23 +804,25 @@ fn pointer_on_popup() -> bool {
 
 /// Watches the pointer for as long as a remote that's just opened stays up. A window that comes over it, like the settings it can
 /// open, takes the pointer with no word to it: it would stay up out of sight, believing it still has it, and hovering over the TV
-/// would do nothing. This is another thread, so it costs the taskbar nothing.
+/// would do nothing. On later.rs's thread, so it costs the taskbar nothing.
 pub(crate) fn watch_pointer() {
     let mine = WATCHING.fetch_add(1, Ordering::Relaxed) + 1;
-    std::thread::spawn(move || {
-        let mut misses = 0;
-        while WATCHING.load(Ordering::Relaxed) == mine {
-            std::thread::sleep(LOOK_EVERY);
-            misses = if pointer_on_popup() { 0 } else { misses + 1 };
-            if misses >= MISSES {
-                crate::meters::on_ui(|| {
-                    ON_REMOTE.set(false);
-                    if !ON_TILE.get() {
-                        close();
-                    }
-                });
-            }
+    let misses = std::sync::atomic::AtomicU32::new(0);
+    crate::later::every(LOOK_EVERY, move || {
+        if WATCHING.load(Ordering::Relaxed) != mine {
+            return false;
         }
+        let missed = if pointer_on_popup() { 0 } else { misses.load(Ordering::Relaxed) + 1 };
+        misses.store(missed, Ordering::Relaxed);
+        if missed >= MISSES {
+            crate::meters::on_ui(|| {
+                ON_REMOTE.set(false);
+                if !ON_TILE.get() {
+                    close();
+                }
+            });
+        }
+        true
     });
 }
 
@@ -823,17 +924,16 @@ fn our_popups() -> (Vec<windows::Win32::Foundation::HWND>, Vec<windows::Win32::F
 /// its to reuse, and the docked ones are made not to float). Soon after it's opened, and again a moment later: XAML shows a
 /// popup's window a little after it's told to open.
 pub(crate) fn float_popups() {
-    std::thread::spawn(|| {
-        for wait in [40, 250] {
-            std::thread::sleep(Duration::from_millis(wait));
+    for wait in [40, 40 + 250] {
+        crate::later::after(Duration::from_millis(wait), || {
             crate::meters::on_ui(|| {
                 use windows::Win32::UI::WindowsAndMessaging::{HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos};
                 for window in our_popups().0 {
                     let _ = unsafe { SetWindowPos(window, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
                 }
-            });
-        }
-    });
+            })
+        });
+    }
 }
 
 /// Puts the remote and the tooltip that are beside the console's display where the display is among the windows on the
@@ -908,13 +1008,10 @@ pub(crate) fn dock(source: &str, place: Option<[i32; 9]>) {
 }
 
 /// The docked remote's title bar flashes twice, green, as a window's does to say it wants you: the display beside it has just
-/// taken the keys and the mouse. On another thread, for the waits; each step on the UI thread.
+/// taken the keys and the mouse. The waits on later.rs's thread; each step on the UI thread.
 fn flash_docked() {
-    std::thread::spawn(|| {
-        for (i, green) in [true, false, true, false].into_iter().enumerate() {
-            if i > 0 {
-                std::thread::sleep(FLASH);
-            }
+    for (i, green) in [true, false, true, false].into_iter().enumerate() {
+        crate::later::after(FLASH * i as u32, move || {
             crate::meters::on_ui(move || {
                 DOCKED.with_borrow(|d| {
                     if let Some(d) = d {
@@ -924,9 +1021,9 @@ fn flash_docked() {
                         }
                     }
                 });
-            });
-        }
-    });
+            })
+        });
+    }
 }
 
 fn show_status(r: &Remote, s: Status) -> R<()> {
@@ -937,6 +1034,18 @@ fn show_status(r: &Remote, s: Status) -> R<()> {
     let info = crate::screen::info(&r.source).unwrap_or_default();
     show_console(r, &s, &info)?;
     show_iss(r, &s, &info)?;
+    if let Some(card) = &r.thc {
+        card.follow(&s, &info, r.dock.is_none() && r.popup.IsOpen().unwrap_or(false), r.placed.get(), WIDTH)?;
+    }
+    // The Media Pimper, beside it while the set's on, clear of the console's card, Number One's or THC's if one's up (pimper.rs).
+    // The one beside the console's display has none, and leaves it be.
+    if r.dock.is_none()
+        && let Ok(root) = r.popup.XamlRoot()
+    {
+        let cards = [Some((&r.console.popup, CONSOLE_WIDTH)), r.iss.as_ref().map(|p| (p, CONSOLE_WIDTH)), r.thc.as_ref().map(|c| (&c.popup, crate::motif::WIDTH))];
+        let beside = cards.into_iter().flatten().find(|(p, _)| p.IsOpen().unwrap_or(false)).and_then(|(p, wide)| p.HorizontalOffset().ok().map(|x| (x, wide)));
+        crate::pimper::follow(&root, &r.source, &s, &info, r.popup.IsOpen().unwrap_or(false), r.placed.get(), WIDTH, beside);
+    }
     let name = pms_screen::CHANNELS.iter().find(|c| c.0 == s.channel).map_or("", |c| c.1);
     for (number, line, words, pops) in &r.channels {
         let on = *number == s.channel && s.tv_on;
@@ -990,8 +1099,7 @@ pub(crate) fn over_tile(root: &XamlRoot, source: &str, left: f64, top: f64, widt
         if new {
             WAITING.set(Some((root.clone(), source.to_string(), left, top, width)));
             let mine = RESTING.fetch_add(1, Ordering::Relaxed) + 1;
-            std::thread::spawn(move || {
-                std::thread::sleep(REST);
+            crate::later::after(REST, move || {
                 crate::meters::on_ui(move || {
                     if RESTING.load(Ordering::Relaxed) == mine
                         && ON_TILE.get()
@@ -999,7 +1107,7 @@ pub(crate) fn over_tile(root: &XamlRoot, source: &str, left: f64, top: f64, widt
                     {
                         open(&root, &source, left, top, width);
                     }
-                });
+                })
             });
         }
         return;
@@ -1040,6 +1148,17 @@ fn open(root: &XamlRoot, source: &str, left: f64, top: f64, width: f64) {
     }
 }
 
+/// For trying it without the pointer (`pimpbox show`): the remote of the set called `source` opens as if the pointer had come to
+/// rest on the set, with the cards beside it that go with its channel, and stays until it's closed, or until the pointer's been
+/// on the set and left it. UI thread.
+pub(crate) fn show_by_hand(source: &str) -> R<()> {
+    let (root, left, top, width) = crate::tooltip::tile_of(source).ok_or_else(|| format!("no TV called `{source}` on the taskbar"))?;
+    CLICKED.set(false);
+    ON_TILE.set(true);
+    open(&root, source, left, top, width);
+    Ok(())
+}
+
 /// The pointer's left the TV.
 pub(crate) fn off_tile() {
     ON_TILE.set(false);
@@ -1051,39 +1170,43 @@ pub(crate) fn off_tile() {
 
 /// Gone in a moment, unless the pointer's got somewhere it counts by then.
 fn later() {
-    std::thread::spawn(|| {
-        std::thread::sleep(GRACE);
+    crate::later::after(GRACE, || {
         crate::meters::on_ui(|| {
             if !ON_TILE.get() && !ON_REMOTE.get() {
                 close();
             }
-        });
+        })
     });
 }
 
 /// Looks at the set again now and then, for as long as the remote that's just opened stays up.
 fn keep_fresh() {
     let mine = OPENED.fetch_add(1, Ordering::Relaxed) + 1;
-    std::thread::spawn(move || {
-        while OPENED.load(Ordering::Relaxed) == mine {
-            std::thread::sleep(REFRESH);
-            crate::meters::on_ui(move || {
-                if OPENED.load(Ordering::Relaxed) == mine {
-                    refresh();
-                }
-            });
+    crate::later::every(REFRESH, move || {
+        if OPENED.load(Ordering::Relaxed) != mine {
+            return false;
         }
+        crate::meters::on_ui(move || {
+            if OPENED.load(Ordering::Relaxed) == mine {
+                refresh();
+            }
+        });
+        true
     });
 }
 
 fn close_classic() {
     OPENED.fetch_add(1, Ordering::Relaxed);
+    crate::pimper::hide();
     REMOTE.with_borrow(|r| {
         if let Some(r) = r {
             let _ = r.popup.SetIsOpen(false);
             let _ = r.console.popup.SetIsOpen(false);
             if let Some(card) = &r.iss {
                 let _ = card.SetIsOpen(false);
+            }
+            if let Some(card) = &r.thc {
+                let _ = card.hide();
             }
         }
     });
@@ -1110,6 +1233,7 @@ pub(crate) fn close() {
 pub(crate) fn off() {
     close();
     crate::remote_modern::off();
+    crate::pimper::off();
     for remote in [&REMOTE, &DOCKED] {
         if let Some(r) = remote.with_borrow_mut(Option::take) {
             let _ = r.popup.SetIsOpen(false);
@@ -1120,6 +1244,43 @@ pub(crate) fn off() {
                 let _ = card.SetIsOpen(false);
                 crate::stage::unbuild_popup(card);
             }
+            if let Some(card) = &r.thc {
+                card.off();
+                crate::stage::unbuild_popup(&card.popup);
+            }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn thcs_card_goes_beside_the_remote_and_the_media_pimper_beside_it_clear_of_both() {
+        let (card, pimper) = (crate::motif::WIDTH, crate::pimper::WIDTH);
+        // Remotes all along a taskbar 1920 across, and one 1280 across.
+        for room in [1920.0, 1280.0] {
+            for left in (0..(room as usize - WIDTH as usize)).step_by(37).map(|l| l as f64) {
+                let x = beside(left, WIDTH, card, room);
+                // On the screen, and clear of the remote.
+                assert!(x >= 0.0 && x + card <= room, "{left} in {room}: at {x}");
+                assert!(x + card <= left || x >= left + WIDTH, "{left} in {room}: at {x}, over the remote");
+                // The Media Pimper, where there's room for it, clear of the remote and of the card; against the left edge only when
+                // there's nowhere else.
+                let p = crate::pimper::spot(left, WIDTH, pimper, room, Some((x, card)));
+                let clear = |a: f64, aw: f64, b: f64, bw: f64| a + aw <= b || a >= b + bw;
+                if p > 0.0 {
+                    assert!(clear(p, pimper, left, WIDTH) && clear(p, pimper, x, card), "{left} in {room}: card at {x}, the Media Pimper at {p}");
+                    assert!(p + pimper <= room);
+                }
+            }
+        }
+        // Room on the right: the card's straight beside the remote, its gap between, and the Media Pimper beside the card.
+        let x = beside(100.0, WIDTH, card, 1920.0);
+        assert_eq!(x, 100.0 + WIDTH + CONSOLE_GAP);
+        assert_eq!(crate::pimper::spot(100.0, WIDTH, pimper, 1920.0, Some((x, card))), x + card + 4.0);
+        // None: to its left.
+        assert_eq!(beside(1700.0, WIDTH, card, 1920.0), 1700.0 - CONSOLE_GAP - card);
     }
 }

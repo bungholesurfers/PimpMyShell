@@ -2274,10 +2274,9 @@ static PLACED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(
 fn zones_after_layout() {
     use std::sync::atomic::Ordering;
     let mine = PLACED.fetch_add(1, Ordering::Relaxed) + 1;
-    std::thread::spawn(move || {
-        // Soon after the next layout, and again once anything gliding into place has got there.
-        for wait in [80, 300 + GLIDE_MS as u64] {
-            std::thread::sleep(Duration::from_millis(wait));
+    // Soon after the next layout, and again once anything gliding into place has got there.
+    for wait in [80, 80 + 300 + GLIDE_MS as u64] {
+        crate::later::after(Duration::from_millis(wait), move || {
             if PLACED.load(Ordering::Relaxed) != mine {
                 return;
             }
@@ -2292,8 +2291,8 @@ fn zones_after_layout() {
                     }
                 });
             });
-        }
-    });
+        });
+    }
 }
 
 thread_local! {

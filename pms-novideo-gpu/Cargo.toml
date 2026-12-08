@@ -1,0 +1,24 @@
+[package]
+name = "pms-novideo-gpu"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "NOVIDEO's ray tracer on the graphics card: the room Jetsung Wang's jacket reflects, traced by its ray tracing cores where it has them"
+publish = false
+
+[[bin]]
+name = "pms-novideo-gpu"
+path = "src/main.rs"
+
+# The graphics card through wgpu, on Vulkan: its ray queries (ray tracing cores) where it has them, its compute where it hasn't.
+# It draws, so it can't run with win32k switched off as pms-novideo does: it's given Lena's pixels, never her file. Windows', for
+# where its threads run while the processor races it (cpu.rs).
+[dependencies]
+pms-livinginabox = { path = "../pms-livinginabox" }
+wgpu = { version = "31.0.1", default-features = false, features = ["vulkan", "wgsl", "std"] }
+pollster = "0.4"
+windows = { version = "0.62.2", features = ["Win32_System_SystemInformation", "Win32_System_Threading"] }
+
+# The shader read and checked as wgpu reads it, on any PC, with or without a graphics card (the tests).
+[dev-dependencies]
+naga = { version = "31.0.1", features = ["wgsl-in"] }

@@ -134,8 +134,30 @@ fn player_told(which: &str) {
     engine::FAILS.store(fails, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// In a build for PGO training, what's been recorded is written every few seconds, and counted afresh: the daemon may end
+/// this by killing it, and a killed process writes nothing. The training's profiles are merged as they're written (%m), so
+/// each write adds what ran since the one before, and the last, when it ends of itself, the rest.
+#[cfg(pms_pgo)]
+fn recording() {
+    unsafe extern "C" {
+        fn __llvm_profile_write_file() -> i32;
+        fn __llvm_profile_reset_counters();
+    }
+    std::thread::spawn(|| {
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(5));
+            unsafe {
+                __llvm_profile_write_file();
+                __llvm_profile_reset_counters();
+            }
+        }
+    });
+}
+
 fn main() {
     pms_screen::started();
+    #[cfg(pms_pgo)]
+    recording();
     if let Err(e) = run() {
         say(&format!("failed {e}"));
         std::process::exit(1);

@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PimpMyShell <pimpmyshell@invalid>
+Date: Sun, 29 Nov 2026 19:40:22 -0800
+Subject: [PATCH 4/5] PIMPBOX: silent, so no song is loaded
+
+The PIMPBOX plays no game's sound yet, and Pomme decompresses each song whole into memory when it starts. So PlaySong
+loads nothing, unless ROCK's started with --with-music (for when the console plays sound). The songs stay on disk, with
+the rest of the data.
+
+Only with PIMPBOX. This change, like the game, is under CC BY-NC-SA 4.0.
+---
+ Source/Headers/file.h |  1 +
+ Source/System/Sound.c | 12 ++++++++++++
+ 2 files changed, 13 insertions(+)
+
+diff --git a/Source/Headers/file.h b/Source/Headers/file.h
+index 728ff5b..02f0f05 100644
+--- a/Source/Headers/file.h
++++ b/Source/Headers/file.h
+@@ -118,6 +118,7 @@ typedef struct
+ 	int		attract;			// straight into the self-running demo, again and again, until a key
+ 	int		attractAtlantis;	// with Atlantis (submarines) among its tracks
+ 	unsigned seed;				// the random seed, if it's given one (else the clock's)
++	int		withMusic;			// PIMPBOX: the songs are loaded (silent, they're not)
+ } CommandLineOptions;
+ 
+ //=================================================
+diff --git a/Source/System/Sound.c b/Source/System/Sound.c
+index 537e45b..3b2a877 100644
+--- a/Source/System/Sound.c
++++ b/Source/System/Sound.c
+@@ -459,6 +459,18 @@ short	musicFileRefNum;
+ 	if (songNum == gCurrentSong)					// see if this is already playing
+ 		return;
+ 
++#if PIMPBOX
++		/* PIMPBOX: SILENT, SO NO SONG */
++		//
++		// Pomme decompresses each song whole into memory, and the PIMPBOX plays none of it: so it's not loaded at all.
++
++	if (!gCommandLine.withMusic)
++	{
++		gCurrentSong = songNum;
++		return;
++	}
++#endif
++
+ 
+ 		/* ZAP ANY EXISTING SONG */
+ 

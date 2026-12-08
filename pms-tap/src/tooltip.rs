@@ -160,7 +160,7 @@ thread_local! {
     static LAST_ERROR: RefCell<Option<String>> = const { RefCell::new(None) };
     /// Who's using it, above the built-in meters' tooltips (`meters toptips`).
     static TOPS_ON: Cell<bool> = const { Cell::new(false) };
-    /// A thread waits for a rest to be up: one at a time.
+    /// A wait for a rest to be up: one at a time.
     static RESTING: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -448,6 +448,16 @@ pub(crate) fn stop_looking() {
     }
 }
 
+/// Where the TV showing `source` is: the taskbar's root, and its cell's left, top and width (taskbar-window DIPs), as its remote
+/// would be put by it. For `pimper show`.
+pub(crate) fn tile_of(source: &str) -> Option<(pms_xaml::XamlRoot, f64, f64, f64)> {
+    TIPS.with_borrow(|s| {
+        let t = s.as_ref()?;
+        let z = t.zones.iter().find(|z| z.meter != usize::MAX && crate::meters::screen_source(z.meter).as_deref() == Some(source))?;
+        Some((t.popup.XamlRoot().ok()?, z.left, z.top, z.width))
+    })
+}
+
 fn hover(zone: usize, p: Point) {
     // A screen's tooltip is its remote.
     let tile = TIPS.with_borrow(|s| {
@@ -513,20 +523,19 @@ fn rest_on(target: Target) {
     }
 }
 
-/// A thread waits `d`, then sees whether the pointer's rested long enough. Only one waits at a time: one already waiting looks
-/// again when it wakes.
+/// Sees, in `d`, whether the pointer's rested long enough. Only one wait at a time: one already waiting looks again when it's up.
 fn wait_rest(d: Duration) {
     if RESTING.replace(true) {
         return;
     }
-    let spawned = std::thread::Builder::new().name("pms-rest".into()).spawn(move || {
-        std::thread::sleep(d);
+    let waiting = crate::later::after(d, || {
         crate::meters::on_ui(|| {
             RESTING.set(false);
             rested();
-        });
+        })
     });
-    if spawned.is_err() {
+    // No wait to be had: none's on, and the next rest of the pointer asks again.
+    if !waiting {
         RESTING.set(false);
     }
 }

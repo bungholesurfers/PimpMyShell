@@ -6,6 +6,8 @@
 //!   until it's on, or until you choose Windows' notifications (which turns `[toasts]` off: `enabled = false`).
 //! - pms.toml didn't load (at the start, or a save since): once for each such save.
 //! - Toasts couldn't start for another reason: once.
+//! - ROCK draws in software because the graphics card's OpenGL fell over as it started (`rock_software`): each time it falls
+//!   back, and once in a run of the daemon while that lasts, when ROCK first starts so.
 //!
 //! The rest has its own way: the watchdog giving up tells you with a Windows notification (the taskbar is stock by
 //! then), as software update does when a version is ready or didn't install.
@@ -58,6 +60,7 @@ pub struct Notice {
     /// While it lasts, it comes again this often; None: once.
     pub again: Option<Duration>,
     /// Up for the toasts' usual time (`[toasts] duration_ms`), not Windows' long one: news with nothing to do about it.
+    /// PTV's two (`scene`) have times of their own instead (`ptv_went_ms`, `ptv_flushed_ms`: daemon.rs's `front_ms`).
     pub brief: bool,
 }
 
@@ -116,6 +119,155 @@ pub fn console_spared() -> Notice {
     }
 }
 
+/// What the news of ATTRACT stopping is known by. A key that starts `pimpbox ` is the PIMPBOX's (`Notice::pimpbox`).
+pub const ATTRACT_STOPPED: &str = "pimpbox attract";
+
+impl Notice {
+    /// It's the PIMPBOX telling you (ATTRACT's stopped), not PimpMyShell: its card has the PIMPBOX's name and mark on it, as
+    /// PTV's has PTV's. By its key, `pimpbox ...`.
+    pub fn pimpbox(&self) -> bool {
+        self.key.starts_with("pimpbox ")
+    }
+}
+
+/// ATTRACT has stopped going round the PIMPBOX's games, as somebody played (`played`) or picked a game: the console says so over
+/// its picture, and this in the taskbar. `game` is what's in the console now, which stays. Only its key brings ATTRACT back, which
+/// the explanation says.
+pub fn attract_stopped(played: bool, game: &str) -> Notice {
+    let body = if played { t::ATTRACT_PLAYED.with(&[("game", &game)]) } else { t::ATTRACT_PICKED.with(&[("game", &game)]) };
+    Notice {
+        key: ATTRACT_STOPPED,
+        title: t::ATTRACT_TITLE.t().into(),
+        body,
+        heading: t::ATTRACT_HEADING.t().into(),
+        detail: t::ATTRACT_DETAIL.t().into(),
+        fix: None,
+        keep_native: false,
+        also: None,
+        ptv: false,
+        scene: None,
+        face: None,
+        opens: None,
+        reveal: None,
+        hint: t::ATTRACT_HINT.t().into(),
+        again: None,
+        brief: true,
+    }
+}
+
+/// What the news of ROCK drawing in software is known by: the PIMPBOX's, by its key. A newer fall takes the place of an older.
+pub const ROCK_SOFTWARE: &str = "pimpbox rock software";
+/// Where having ROCK try the graphics card again is the fix.
+const ROCK_TRY_CARD: &str = "pms:rock-try-card";
+
+/// A time in seconds since 1970, as Windows says it where you are (with the date, if it isn't today).
+fn when(at: std::time::SystemTime) -> String {
+    crate::local_time(at.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()))
+}
+
+/// ROCK draws in software because the graphics card's OpenGL fell over as it started (rock::fallback): until the console starts
+/// again, after one fall, or for a week, after two within one. A click explains, with a button that has the next start try the
+/// card, and one to the settings, on ROCK's page; where it fell over in its sandbox, it says switching that off may help.
+pub fn rock_software(f: &crate::rock::Fallback) -> Notice {
+    let (since, until) = (when(f.since), when(f.until));
+    let words: [(&str, &dyn std::fmt::Display); 2] = [("since", &since), ("until", &until)];
+    let (body, detail) = if f.once { (t::ROCK_SOFTWARE_ONCE_BODY, t::ROCK_SOFTWARE_ONCE_DETAIL) } else { (t::ROCK_SOFTWARE_WEEK_BODY, t::ROCK_SOFTWARE_WEEK_DETAIL) };
+    let mut detail = detail.with(&words);
+    if f.sandboxed {
+        detail.push_str("\n\n");
+        detail.push_str(t::ROCK_SOFTWARE_SANDBOXED.t());
+    }
+    Notice {
+        key: ROCK_SOFTWARE,
+        title: t::ROCK_SOFTWARE_TITLE.t().into(),
+        body: body.with(&words),
+        heading: t::ROCK_SOFTWARE_HEADING.t().into(),
+        detail,
+        fix: Some((t::ROCK_TRY_CARD.t(), ROCK_TRY_CARD.into())),
+        keep_native: false,
+        also: Some((t::OPEN_SETTINGS.t(), format!("{SETTINGS_ON}rock"))),
+        ptv: false,
+        scene: None,
+        face: None,
+        opens: None,
+        reveal: None,
+        hint: t::ROCK_SOFTWARE_HINT.t().into(),
+        again: None,
+        brief: false,
+    }
+}
+
+/// What NOVIDEO's nag is known by, and what a click on it opens: NOVIDEO's window (the daemon opens it, novideo.rs).
+pub const NOVIDEO: &str = "novideo missing";
+pub const NOVIDEO_OPEN: &str = "pms:novideo";
+
+/// Jetsung Wang's interview has started on a TV, and his jacket reflects the missing texture (novideo.rs): each time it starts,
+/// while it does. A click brings NOVIDEO's window back.
+pub fn novideo_missing() -> Notice {
+    Notice {
+        key: NOVIDEO,
+        title: t::NOVIDEO_TITLE.t().into(),
+        body: t::NOVIDEO_BODY.t().into(),
+        heading: t::NOVIDEO_TITLE.t().into(),
+        detail: t::NOVIDEO_BODY.t().into(),
+        fix: None,
+        keep_native: false,
+        also: None,
+        ptv: false,
+        scene: None,
+        face: None,
+        opens: Some(NOVIDEO_OPEN.into()),
+        reveal: None,
+        hint: t::NOVIDEO_HINT.t().into(),
+        again: None,
+        brief: false,
+    }
+}
+
+/// What the news of the PIMPBOX's achievements is known by: the PIMPBOX's, by its key.
+pub const ACHIEVEMENTS: &str = "pimpbox achievements";
+
+/// Achievements of the PIMPBOX's unlocked (achievements.rs): one, its points, name and what it asked; or several, their names and
+/// their points in all. The console says each over its picture too. A click explains, and opens the settings where they're listed:
+/// the game's page, if they're all one game's, else the PIMPBOX's.
+pub fn achievements(unlocked: &[&crate::achievements::Def]) -> Notice {
+    use crate::lang::achievements as a;
+    let points: u32 = unlocked.iter().map(|d| d.points).sum();
+    let (title, body) = match unlocked {
+        [one] => (a::CARD_ONE.t().to_string(), a::CARD_ONE_BODY.with(&[("points", &one.points), ("name", &one.name.t()), ("about", &one.about.t())])),
+        _ => {
+            let names: Vec<&str> = unlocked.iter().map(|d| d.name.t()).collect();
+            let names = match names.split_last() {
+                Some((last, rest)) if !rest.is_empty() => a::CARD_AND.with(&[("list", &rest.join(", ")), ("last", last)]),
+                _ => names.concat(),
+            };
+            (a::CARD_MORE.with(&[("n", &unlocked.len())]), a::CARD_MORE_BODY.with(&[("names", &names), ("points", &crate::achievements::amount(points))]))
+        }
+    };
+    let page = match unlocked.first().map(|d| d.game) {
+        Some(game) if game != crate::achievements::Game::Pimpbox && unlocked.iter().all(|d| d.game == game) => game.key(),
+        _ => "pimpbox",
+    };
+    Notice {
+        key: ACHIEVEMENTS,
+        title,
+        body,
+        heading: a::CARD_HEADING.t().into(),
+        detail: a::CARD_DETAIL.t().into(),
+        fix: Some((a::CARD_SEE.t(), format!("{SETTINGS_ON}{page}"))),
+        keep_native: false,
+        also: None,
+        ptv: false,
+        scene: None,
+        face: None,
+        opens: None,
+        reveal: None,
+        hint: a::CARD_HINT.t().into(),
+        again: None,
+        brief: true,
+    }
+}
+
 /// The ISS has emptied its urine tank, down to `level` percent: Number One saw it (channel 37), and you asked to be told.
 /// Somebody on the station's gone: the tank's up `by`, to `level`.
 pub fn iss_went(level: f32, by: f32) -> Notice {
@@ -163,7 +315,8 @@ pub fn iss_flushed(level: f32) -> Notice {
 }
 
 /// A sample card, for seeing how a kind of card looks without waiting for one (the settings' Test buttons, `pms card`): the
-/// daemon shows it as it does any other card (`daemon::sample_card` asks it to), for as long as the settings give notifications.
+/// daemon shows it as it does any other card (`daemon::sample_card` asks it to), for as long as the settings give notifications
+/// (PTV's for as long as they give PTV's news of its kind).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Sample {
     /// The plain card.
@@ -628,6 +781,15 @@ pub fn accepts_shareware_license() -> bool {
     crate::tray::explain(t::SHAREWARE_HEADING.t(), &reflowed(crate::wads::SHAREWARE_LICENSE), &[t::SHAREWARE_AGREE.t()]).is_some()
 }
 
+/// ROCK's data's licence, Creative Commons' BY-NC-SA 4.0, under what its port's README says of whose it is and where it's from,
+/// and whether it's agreed to. Nothing is fetched otherwise. Both in English, as they're written, whatever language the rest is
+/// in; the licence as plain text, without the marks its file has for headings and bold, which change no word of it.
+pub fn accepts_rock_license() -> bool {
+    let plain: String = crate::rock::LICENSE.replace("**", "").lines().map(|l| l.trim_start_matches('#').trim_start()).collect::<Vec<_>>().join("\n");
+    let text = format!("{}\n\n{}\n\n{}", crate::rock::LEGAL, crate::rock::PORT, reflowed(&plain));
+    crate::tray::explain(t::ROCK_HEADING.t(), &text, &[t::ROCK_AGREE.t()]).is_some()
+}
+
 /// `text` with each paragraph on one line, for a window to wrap: a text wrapped for a terminal, as a license is, breaks raggedly
 /// in a window of any other width. Every word stays, and so do the paragraphs, as runs of non-blank lines.
 fn reflowed(text: &str) -> String {
@@ -851,6 +1013,12 @@ pub fn explain(n: &Notice) {
             if target == REPORT {
                 return crate::tray::queue(crate::tray::Command::SaveReport);
             }
+            if target == ROCK_TRY_CARD {
+                if let Err(why) = crate::rock::try_the_card_again() {
+                    crate::tray::explain(t::ROCK_TRY_FAILED.t(), &why, &[]);
+                }
+                return;
+            }
             if target == TWATCH_SETTINGS {
                 return crate::tray::open_settings_on("twatch");
             }
@@ -972,10 +1140,59 @@ mod tests {
         assert_eq!(n.again, None, "and it's said once");
     }
 
+    /// ROCK in software is the PIMPBOX's news, and a problem: it says since when, until the console starts again or until when,
+    /// the sandbox where that's where it fell over, and offers the card again and the settings on ROCK's page.
+    #[test]
+    fn rock_in_software_is_a_problem_with_the_card_a_button_away() {
+        let at = |unix: u64| std::time::UNIX_EPOCH + std::time::Duration::from_secs(unix);
+        // A fall three days ago, its week ending in four: as one really is while it's said, and neither ever today (a time today is
+        // said without its date, which the other's could have in it).
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        let since = now - 3 * 24 * 3600;
+        let until = since + 7 * 24 * 3600;
+        let once = crate::rock::Fallback { since: at(since), until: at(until), once: true, sandboxed: false, why: "an access violation".into() };
+        let week = crate::rock::Fallback { once: false, sandboxed: true, ..once.clone() };
+        let (a, b) = (rock_software(&once), rock_software(&week));
+        for n in [&a, &b] {
+            assert!(n.pimpbox() && !n.brief && n.again.is_none());
+            assert!(!n.title.is_empty() && !n.body.contains('{') && !n.detail.contains('{') && !n.detail.contains("access violation"), "{}", n.detail);
+            assert!(n.detail.contains(&crate::local_time(since)), "{}", n.detail);
+            assert_eq!(n.fix.as_ref().map(|f| f.1.as_str()), Some(ROCK_TRY_CARD));
+            assert_eq!(n.also.as_ref().map(|f| f.1.as_str()), Some("pms:settings:rock"));
+        }
+        assert!(!a.body.contains(&crate::local_time(until)) && b.body.contains(&crate::local_time(until)), "a week's says till when");
+        assert!(!a.detail.contains(t::ROCK_SOFTWARE_SANDBOXED.t()) && b.detail.ends_with(t::ROCK_SOFTWARE_SANDBOXED.t()));
+        // The second fall takes the place of the first.
+        let mut notices = Notices::default();
+        notices.raise(a);
+        notices.raise(b.clone());
+        assert_eq!(notices.due(Instant::now()).iter().map(|(_, n)| n.detail.clone()).collect::<Vec<_>>(), [b.detail]);
+    }
+
     #[test]
     fn a_favorite_going_live_is_up_for_the_usual_time_and_a_problem_for_the_long_one() {
         assert!(favorite_live(&["one".into()], None).brief);
         assert!(!console_spared().brief && !notification_access().brief);
+    }
+
+    #[test]
+    fn attract_stopping_is_the_pimpboxs_news_and_says_what_stays_in() {
+        let (played, picked) = (attract_stopped(true, "ROCK"), attract_stopped(false, "Doom II"));
+        assert!(played.pimpbox() && picked.pimpbox() && played.brief && !played.ptv);
+        assert!(played.body.contains("ROCK") && picked.body.contains("Doom II") && played.body != picked.body, "{} / {}", played.body, picked.body);
+        assert!(!played.detail.is_empty() && played.opens.is_none(), "a click explains how it comes back");
+        assert!(!console_spared().pimpbox() && !favorite_live(&["one".into()], None).pimpbox());
+    }
+
+    #[test]
+    fn achievements_are_the_pimpboxs_news_one_or_more() {
+        use crate::achievements::find;
+        let one = achievements(&[find("poom.taskbar_violence").unwrap()]);
+        assert!(one.pimpbox() && one.brief && one.body.contains("$10") && one.body.contains(find("poom.taskbar_violence").unwrap().name.t()), "{}", one.body);
+        assert_eq!(one.fix.as_ref().map(|f| f.1.as_str()), Some("pms:settings:poom"), "its game's page");
+        let more = achievements(&[find("rock.commute").unwrap(), find("rock.bronze").unwrap(), find("pimpbox.night_shift").unwrap()]);
+        assert!(more.title.contains('3') && more.body.contains("$40") && more.body.matches(", ").count() == 1, "{} / {}", more.title, more.body);
+        assert_eq!(more.fix.as_ref().map(|f| f.1.as_str()), Some("pms:settings:pimpbox"));
     }
 
     #[test]

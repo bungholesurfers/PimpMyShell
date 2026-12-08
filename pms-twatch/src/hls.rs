@@ -5,7 +5,7 @@
 //! Twitch sends two kinds: segments of MPEG-TS (version 3), or fragmented MP4 (version 6, with an init segment named by
 //! `EXT-X-MAP` that each rendition has its own of).
 //!
-//! Ads are stitched into the playlist in the stream's place (captures of them: pms-notes, twitch-ads-2026-11-26). A break
+//! Ads are stitched into the playlist in the stream's place, as captures of them show. A break
 //! is announced by an `EXT-X-DATERANGE` of class `twitch-stitched-ad`, one for each ad in it; its segments are titled
 //! `Amazon|...` rather than `live`, have times of their own (so `EXT-X-DISCONTINUITY` before each ad and before the stream
 //! comes back) and can be a fraction of a second long. A stream that starts with one has nothing but the ad's segments in

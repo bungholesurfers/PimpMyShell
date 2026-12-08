@@ -1,22 +1,29 @@
 # What PGO training (cargo xtask pgo) runs PimpMyShell with: the defaults, plus everything they leave off or rarely show, so
-# that the profile covers what people use. Nothing the daemon does here goes on the network: no update checks, no Twatch TV
-# (no favorites), no speed demos, and Number One reads a file the training writes (PMS_ISS_SOURCE) instead of NASA's
-# telemetry. The one thing fetched is Freedoom, by pgo_poke, the way your own settings fetch it.
+# that the profile covers what people use. Nothing the daemon does here goes on the network: no update checks, no speed demos,
+# Number One reads a file the training writes (PMS_ISS_SOURCE) instead of NASA's telemetry, and Twatch TV's one favorite is the
+# training's own, live on a stand-in stream from this PC (PMS_TWATCH_SOURCE, PMS_TWATCH_LIVE). The one thing fetched is Freedoom,
+# by pgo_poke, the way your own settings fetch it.
 config_version = 2
 
 update_check = false
-console_autostart = true
 tv_intro = true
-# On by default, and they'd go online: the console plays the demos its game has instead.
-console_demos = false
+
+[pimpbox]
+autostart = true
+
+# On by default, and they'd go online: POOM plays the demos its game has instead.
+[poom]
+demos = false
 
 # The helpers out of their sandboxes, for the training alone: a sandboxed one can't write what it recorded into
-# target\pgo-profiles, so POOM, pms-fetch and Twatch TV's player would go untrained. (People have them sandboxed.)
+# target\pgo-profiles, so POOM, pms-fetch, Twatch TV's player and NOVIDEO's tracers would go untrained. (People have them
+# sandboxed.)
 [sandbox]
 fetch = false
 twatch = false
 streamlink = false
 poom = false
+novideo = false
 
 [backdrop]
 tint  = "#7F060606"
@@ -79,3 +86,14 @@ style = "screen"
 [[meter]]
 label = "TV 3"
 style = "screen"
+
+# Twatch TV, playing the stand-in stream the whole time. Nothing's fetched from Twitch for it: not its favorite's picture, and
+# not a still in place of video.
+[[meter]]
+label = "Twatch TV"
+style = "screen"
+set = "twatch"
+
+[twatch]
+faces = false
+pictures = "never"

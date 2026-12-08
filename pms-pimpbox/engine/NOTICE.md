@@ -38,6 +38,14 @@ Changed on 2026-11-18:
   another took them from 2 to 1 to 0, and a demon with 0-tic states looped forever. `G_SetFastMonsters` now remembers whether
   the tables are halved and does nothing when asked for what's already so; `G_InitNew` asks for `fastparm || nightmare`.
 
+Changed on 2026-11-30, for the PIMPBOX's achievements (pms-poom's events.rs, which says what happens in a game somebody's playing):
+
+- `doom/p_inter.rs`: `P_KillMobj` notes each monster killed that counts towards the level's kills, its type and what killed it
+  (the weapon of the player who did, another monster, or nothing), in a ring of the last 64 (`pms_kills`, `pms_kills_n`).
+- `doom/m_cheat.rs`: `cht_CheckCheat` counts the cheats entered whole, and keeps the last (`PMS_CHEATS`, `PMS_LAST_CHEAT`).
+- `doom/g_game.rs`: `G_InitNew` counts the games begun (`pms_new_games`).
+- Nothing the engine does is changed by them: they're only counted, for POOM to read between tics.
+
 Copyright of what this descends from:
 
 - The Doom source code: Copyright (C) 1993-1996 id Software, Inc., released under the GPL.

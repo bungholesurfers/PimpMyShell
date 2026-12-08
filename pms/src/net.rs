@@ -29,6 +29,11 @@ pub enum Use {
     Downloads,
     /// Number One's telemetry from the ISS, on TV channel 37: NASA's ISSLive!, by way of Lightstreamer.
     Iss,
+    /// THC's weather, on TV channel 5, once a place is chosen for it: Open-Meteo's forecast (and its geocoder, for the settings'
+    /// search), and in the US the National Weather Service's alerts and text forecast (weather/).
+    Weather,
+    /// Earth's clouds, over PTV's Earth: NOAA's world picture of them in infrared, by way of nowCOAST (iss/clouds.rs).
+    Clouds,
 }
 
 /// The proxy, and what it's for: as the settings last said.
@@ -82,6 +87,8 @@ fn proxy_in(n: &crate::config::Network, what: Use) -> Option<String> {
     let on = match what {
         Use::Live => n.live_checks,
         Use::Iss => n.iss,
+        Use::Weather => n.weather,
+        Use::Clouds => n.clouds,
         Use::Streams | Use::Video => n.streams,
         Use::Updates => n.updates,
         Use::Downloads => n.downloads,
@@ -289,6 +296,8 @@ fn key(what: Use) -> &'static str {
         Use::Updates => "updates",
         Use::Downloads => "downloads",
         Use::Iss => "iss",
+        Use::Weather => "weather",
+        Use::Clouds => "clouds",
     }
 }
 
@@ -332,6 +341,8 @@ pub fn try_out(what: Use) -> Result<String, String> {
         Use::Updates => ("GitHub", crate::update::STABLE_URL),
         Use::Downloads => ("GitHub", "https://api.github.com/"),
         Use::Iss => (t::TRY_ISS.t(), crate::iss::tlcp::SERVER),
+        Use::Weather => ("Open-Meteo", "https://api.open-meteo.com/"),
+        Use::Clouds => ("NOAA nowCOAST", "https://nowcoast.noaa.gov/"),
     };
     // Any answer at all is the way working: what it says doesn't matter here.
     crate::fetch::fetch(what, crate::fetch::Kind::Head, url, Duration::from_secs(20), 0, 0).map_err(|e| t::TRY_FAILED.with(&[("error", &e)]))?;
@@ -344,10 +355,12 @@ pub const PLAYER_AGENT: &str = pms_screen::PLAYER_AGENT;
 
 /// Everything PimpMyShell and the programs it runs use the network for, for the settings to say: what it is, what it's part of
 /// (the uses of one part go together), and all of where it goes, and when. Their words are in lang/ (`[net]`).
-pub const USES: [(Use, t::Id, t::Id, t::Id); 5] = [
+pub const USES: [(Use, t::Id, t::Id, t::Id); 7] = [
     (Use::Live, t::LIVE, t::PART_TWATCH, t::LIVE_ABOUT),
     (Use::Streams, t::STREAMS, t::PART_TWATCH, t::STREAMS_ABOUT),
     (Use::Iss, t::ISS, t::PART_TV, t::ISS_ABOUT),
+    (Use::Weather, t::WEATHER, t::PART_TV, t::WEATHER_ABOUT),
+    (Use::Clouds, t::CLOUDS, t::PART_TV, t::CLOUDS_ABOUT),
     (Use::Updates, t::UPDATES, t::PART_PIMPMYSHELL, t::UPDATES_ABOUT),
     (Use::Downloads, t::DOWNLOADS, t::PART_DOWNLOADS, t::DOWNLOADS_ABOUT),
 ];

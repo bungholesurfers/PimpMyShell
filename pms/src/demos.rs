@@ -1,10 +1,10 @@
-//! Speed demos for the console's title loop (`console_demos` in the settings): real runs from the Doom Speed Demo Archive
+//! Speed demos for POOM's title loop (`[poom] demos` in the settings): real runs from the Doom Speed Demo Archive
 //! (https://dsdarchive.com), recorded on the game the console plays (for the shareware episode, on the full game, whose maps
 //! it shares), each played here first, unseen, and kept only if it plays out here as it did there: leaving its level at the
 //! very tic the archive says it did. One that doesn't (the map's a little different here, or it leans on another engine's
 //! ways) has gone out of step, and is never shown.
 //!
-//! How much the archive's asked of, and when, is the settings' (`[demos]`: whenever PimpMyShell runs or only while the console's
+//! How much the archive's asked of, and when, is the settings' (`[poom.archive]`: whenever PimpMyShell runs or only while the console's
 //! on; hours between looks; demos per look; seconds between downloads; demos per game in all; days between asking for the
 //! list), all through pms-fetch (as a download: through the proxy, if downloads go through it). Each demo's zip is fetched
 //! once, and unzipped there; it's checked by `pms-poom --check`, in the game's sandbox if it has one, which takes about a
@@ -384,7 +384,7 @@ static WANTED: AtomicBool = AtomicBool::new(false);
 /// How often the player has to fire in a demo for it to be shown, as the settings last said.
 static FIRED_AT_LEAST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
-/// Keeps the demos up to date while the settings want them (`console_demos`): a go now and then, on a thread of its own, to ask
+/// Keeps the demos up to date while the settings want them (`[poom] demos`): a go now and then, on a thread of its own, to ask
 /// the archive what's new and fetch and check what's not been yet, as often and as much as the settings say (`[demos]`), and
 /// only while the console's on (`console_on`) unless they say always. Costs nothing when it isn't time.
 ///
@@ -392,7 +392,7 @@ static FIRED_AT_LEAST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU
 /// a run comes a while after it starts, by chance (`FIRST`); when the last go was is kept (`Game::went`), so that starting again
 /// isn't another; and what fails there is left alone for longer each time (`wait_after`), never asked again and again.
 pub fn keep_up(config: &crate::config::Config, console_on: bool) {
-    let on = config.console_demos;
+    let on = config.poom().demos;
     let how = config.demos();
     WANTED.store(on, Ordering::Relaxed);
     // Switched on or off, or how much shooting it takes changed (or this is the first look): the console's list says so at once.

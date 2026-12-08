@@ -546,14 +546,14 @@ pub(crate) fn bitmap(bytes: &[u8]) -> R<BitmapImage> {
     Ok(b)
 }
 
-/// Fills `brush` with the picture at `path`, scaled for a `width`×`height`-pixel frame (thumb.rs), on a thread of its
-/// own; the picture shows once it's ready, and the brush is kept for cards that show the same picture (`key`). One WIC can't
+/// Fills `brush` with the picture at `path`, scaled for a `width`×`height`-pixel frame (thumb.rs), on later.rs's thread for pictures;
+/// the picture shows once it's ready, and the brush is kept for cards that show the same picture (`key`). One WIC can't
 /// scale goes in as it is, for the brush to scale. Meanwhile the brush waits in FILLING (a weak reference to it won't do: its
 /// peer goes as soon as nothing of ours holds it, and the reference with it, though the Border still shows the brush).
 fn fill_later(brush: ImageBrush, path: String, width: u32, height: u32, fit: Fit, key: Option<PictureKey>) {
     let ticket = NEXT_FILL.replace(NEXT_FILL.get().wrapping_add(1));
     FILLING.with_borrow_mut(|f| f.push((ticket, brush)));
-    std::thread::spawn(move || {
+    let filling = crate::later::picture(move || {
         let scaled = crate::thumb::png(&path, width, height, fit);
         crate::meters::on_ui(move || {
             let Some(brush) = FILLING.with_borrow_mut(|f| f.iter().position(|(t, _)| *t == ticket).map(|i| f.remove(i).1)) else { return };
@@ -578,6 +578,10 @@ fn fill_later(brush: ImageBrush, path: String, width: u32, height: u32, fit: Fit
             }
         });
     });
+    // No thread to make it on: the brush isn't held for a picture that won't come.
+    if !filling {
+        FILLING.with_borrow_mut(|f| f.retain(|(t, _)| *t != ticket));
+    }
 }
 
 /// How many pictures made for cards are kept for the next card that shows the same one.

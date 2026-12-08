@@ -1,5 +1,6 @@
-//! What fetches for it: HTTPS only (but for a build made to try it against a stand-in on this PC, `plain-http`), nobody's
-//! certificates but its own (WebPKI's), and through the proxy when it's given one, never around it.
+//! What fetches for it: HTTPS only (but for a build made to try it against a stand-in on this PC, `plain-http`, and an
+//! instrumented one, PGO training's, which plays a stand-in on this PC and fetches plain HTTP from nowhere else: `allowed`),
+//! nobody's certificates but its own (WebPKI's), and through the proxy when it's given one, never around it.
 
 use std::time::{Duration, Instant};
 
@@ -23,7 +24,7 @@ pub(crate) fn direct() -> ureq::Agent {
 fn agent(proxy: Option<ureq::Proxy>) -> ureq::Agent {
     let tls = ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::WebPki).build();
     ureq::Agent::config_builder()
-        .https_only(!cfg!(feature = "plain-http"))
+        .https_only(!cfg!(feature = "plain-http") && !cfg!(pms_pgo))
         .tls_config(tls)
         .proxy(proxy)
         // Said in the settings, on the Network page: one place has it.
@@ -36,9 +37,19 @@ fn agent(proxy: Option<ureq::Proxy>) -> ureq::Agent {
         .into()
 }
 
+/// Whether `url` may be fetched: in an instrumented build, which takes plain HTTP for the training's stand-in stream, plain HTTP
+/// only from this PC. (Any other build has HTTPS alone from the agent itself.)
+pub(crate) fn allowed(url: &str) -> R<()> {
+    if cfg!(pms_pgo) && !cfg!(feature = "plain-http") && !url.starts_with("https://") && !url.starts_with("http://127.0.0.1:") {
+        return Err("not HTTPS, and not from this PC".into());
+    }
+    Ok(())
+}
+
 /// What `url` has, at most `limit` bytes, and how long it took to come: an answer that isn't a success is an error, which
 /// says its status.
 pub(crate) fn get(agent: &ureq::Agent, url: &str, limit: u64) -> R<(Vec<u8>, Duration)> {
+    allowed(url)?;
     let began = Instant::now();
     let response = agent.get(url).call().map_err(|e| e.to_string())?;
     let status = response.status().as_u16();

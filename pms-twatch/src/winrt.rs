@@ -102,6 +102,7 @@ impl IHttpFilter_Impl for ByProxy_Impl {
 fn answer(agent: &ureq::Agent, request: &HttpRequestMessage) -> R<HttpResponseMessage> {
     let method = request.Method().map_err(w)?.Method().map_err(w)?.to_string();
     let url = request.RequestUri().map_err(w)?.AbsoluteUri().map_err(w)?.to_string();
+    crate::net::allowed(&url)?;
     let mut sent = match method.as_str() {
         "GET" => agent.get(&url),
         "HEAD" => agent.head(&url),

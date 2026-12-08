@@ -8,6 +8,9 @@ license.workspace = true
 pms-tap = { path = "../pms-tap" }
 pms-lang = { path = "../pms-lang" }
 pms-spawn = { path = "../pms-spawn" }
+# The room Jetsung Wang's jacket reflects: only its missing-texture checks and its file's layout here. It's traced by
+# pms-novideo's tracer, never in the daemon (novideo.rs).
+pms-livinginabox = { path = "../pms-livinginabox" }
 windows-core = "0.62.2"
 windows = { version = "0.62.2", features = [
     "ApplicationModel",
@@ -27,6 +30,8 @@ windows = { version = "0.62.2", features = [
     "Win32_Graphics_Direct3D",
     "Win32_Graphics_Direct3D11",
     "Win32_Graphics_DirectComposition",
+    # The feeds' letters, in Windows' own faces (feed/fonts.rs).
+    "Win32_Graphics_DirectWrite",
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",

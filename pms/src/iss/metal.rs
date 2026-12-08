@@ -11,17 +11,19 @@ use std::f32::consts::PI;
 use std::sync::LazyLock;
 
 use super::bumps::{Rows, Sc, halved, solid};
-use super::news::{Beat, Look, PEE, Paint, Pose, RED, Show, WHITE, band, chrome_text, host, still, text_width};
+use super::news::{Beat, Hair, Look, PEE, Paint, Pose, RED, Show, WHITE, band, chrome_text, host, still, text_width};
 use super::solid::{Cam, Ctx, Frame, Mesh, Rgb, Side, add, all, color, cube, ease, mix, noise, one, place, textured, turn};
 use super::{Bump, DISTILLING, Now};
 use crate::lang::ptv_news as t;
 
 const STEEL: Rgb = [168, 174, 190];
-const LEATHER: Rgb = [34, 32, 38];
+pub(super) const LEATHER: Rgb = [34, 32, 38];
+/// Her boots.
+pub(super) const BOOTS: Rgb = [16, 14, 18];
 const STAGE: Rgb = [24, 22, 26];
 
 /// PJ Riki Tinkle.
-const RIKI: Look = Look { skin: [214, 164, 122], hair: [22, 18, 24], long: true, jacket: LEATHER, shirt: [120, 120, 130], rolled: false };
+pub(super) const RIKI: Look = Look { skin: [214, 164, 122], hair: [22, 18, 24], style: Hair::Long, jacket: LEATHER, shirt: [120, 120, 130], rolled: false };
 
 /// A beat of the show.
 enum What {
@@ -32,7 +34,22 @@ enum What {
     Host { bang: bool, horns: bool, pyro: bool, lines: [String; 2] },
     /// The band: the processor, its drum turning or not, with a caption.
     Band { lines: [String; 2] },
+    /// The pit: in the crowd, hand-held, a toilet crowd-surfed over their heads.
+    Pit { lines: [String; 2] },
+    /// The shred: her air guitar, the drum turning faster, the shred-o-meter filling to the tank's level.
+    Shred { lines: [String; 2] },
+    /// The world premiere video: her on the black throne in the wind, pyro, the camera going round her; and its credit.
+    Video { credit: [String; 3] },
 }
+
+/// The show's new beats, one dealt into each: the pit, or the shred.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Extra {
+    Pit,
+    Shred,
+}
+
+const EXTRAS: [Extra; 2] = [Extra::Pit, Extra::Shred];
 
 struct Metal {
     /// How full the tank is, 0 to 1: the flames' tips go from red (empty) to pee (full).
@@ -55,7 +72,7 @@ fn flame(k: f32, tank: f32, n: i64) -> Rgb {
 }
 
 /// A flame jet from `at`, `power` of its height (0 to 1), its flicker frame `f`.
-fn jet(fr: &mut Frame, cam: &Cam, at: [f32; 3], power: f32, f: i64, which: i64, tank: f32) {
+pub(super) fn jet(fr: &mut Frame, cam: &Cam, at: [f32; 3], power: f32, f: i64, which: i64, tank: f32) {
     if power <= 0.02 {
         return;
     }
@@ -78,7 +95,7 @@ fn wall(fr: &mut Frame, cam: &Cam, power: f32, f: i64, tank: f32) {
     }
 }
 
-fn grille(_: &Ctx, _: [i32; 2], u: f32, v: f32, _o: [f32; 3]) -> Rgb {
+pub(super) fn grille(_: &Ctx, _: [i32; 2], u: f32, v: f32, _o: [f32; 3]) -> Rgb {
     // Two speakers, one over the other.
     let (fu, fv) = (u - 0.5, (v * 2.0).rem_euclid(1.0) - 0.5);
     let r = fu * fu + fv * fv;
@@ -93,7 +110,7 @@ fn grille(_: &Ctx, _: [i32; 2], u: f32, v: f32, _o: [f32; 3]) -> Rgb {
     }
 }
 
-fn stage_top(_: &Ctx, _: [i32; 2], _u: f32, _v: f32, o: [f32; 3]) -> Rgb {
+pub(super) fn stage_top(_: &Ctx, _: [i32; 2], _u: f32, _v: f32, o: [f32; 3]) -> Rgb {
     if ((o[0] / 0.4).floor() as i64 + (o[2] / 0.4).floor() as i64) % 2 != 0 { [40, 10, 12] } else { [16, 14, 18] }
 }
 
@@ -110,7 +127,7 @@ static STAGE_SET: LazyLock<Mesh> = LazyLock::new(|| {
     set
 });
 
-fn facet(c: &Ctx, param: [i32; 2], u: f32, v: f32, _o: [f32; 3]) -> Rgb {
+pub(super) fn facet(c: &Ctx, param: [i32; 2], u: f32, v: f32, _o: [f32; 3]) -> Rgb {
     if param[0] % 2 == 1 {
         // A window on the pee, boiling.
         if (0.08..0.92).contains(&u) && (0.15..0.85).contains(&v) {
@@ -124,7 +141,7 @@ fn facet(c: &Ctx, param: [i32; 2], u: f32, v: f32, _o: [f32; 3]) -> Rgb {
 
 /// DISTILLATOR: the urine processor, as the band. A drum turning on its axis (the distillation assembly, as it really is) with
 /// windows on the pee, a tank beside it, pipes, and its light; turned `angle`.
-fn distillator(angle: f32, light: Rgb) -> Mesh {
+pub(super) fn distillator(angle: f32, light: Rgb) -> Mesh {
     let mut m = cube([-1.0, 0.0, -0.5], [1.0, 0.36, 0.5], all(color([70, 72, 84])), false);
     let (r, len) = (0.55f32, 1.3f32);
     let width = 2.0 * r * (PI / 12.0).tan();
@@ -151,13 +168,9 @@ fn host_cam(sc: &Sc) -> Cam {
 }
 
 /// Behind the host, a glow of stage light, so they stand out black against it: red, or the strobe's brighter red.
-fn glow(sc: &Sc, strobe: bool) -> impl Fn(usize, usize) -> Rgb {
-    let (cx, cy, r) = (sc.rw as f32 / 2.0, sc.rh as f32 * 0.32, sc.rh as f32 * 0.75);
+fn glow(sc: &Sc, strobe: bool) -> super::bumps::Paint {
     let middle = if strobe { [210, 30, 40] } else { [120, 26, 70] };
-    move |x, y| {
-        let d = (x as f32 - cx).hypot((y as f32 - cy) * 1.2) / r;
-        mix(middle, [6, 3, 8], d)
-    }
+    super::bumps::Paint::Glow { rw: sc.rw, rh: sc.rh, c1: middle, c2: [6, 3, 8] }
 }
 
 impl Metal {
@@ -227,6 +240,115 @@ impl Metal {
     }
 }
 
+/// The crowd's suits, a color each, as a festival's.
+const CROWD: [Rgb; 6] = [[230, 230, 236], [60, 60, 70], [200, 40, 50], [40, 90, 200], [236, 200, 50], [130, 60, 170]];
+
+impl Metal {
+    /// The pit, frame `f` at 6 a second: twelve small astronauts bouncing, each to a beat of its own, a toilet passed over their
+    /// heads with one of them on it; hand-held in among them, through a wide lens, the stage glowing beyond.
+    fn pit(&self, sc: &Sc, f: i64) -> Rows {
+        let t = f as f32 / 6.0;
+        let w = super::reel::handheld(t, 1.4);
+        let bob = 0.05 * (t * PI * 3.0).sin().abs();
+        let cam = sc.cam(add([0.1, 0.5 + bob, -4.4], super::solid::mul(w, 2.0)), [0.0, 0.62, 0.0], 55.0);
+        let mut fr = sc.frame(glow(sc, f % 6 < 2));
+        let mut mesh = STAGE_SET.clone();
+        mesh.extend(place(&host(&RIKI, &Pose { nod: -0.4, swing: -0.6, arms: [(2.85, 0.3, 0.1); 2], horns: [true; 2], ..Pose::default() }), [1.0; 3], [0.0; 3], [0.0, 0.42, 0.0]));
+        for i in 0..12i64 {
+            let (col, row) = (i % 4, i / 4);
+            let x = -1.35 + col as f32 * 0.9 + (noise(&[i, 81]) as f32 / 255.0 - 0.5) * 0.4 + row as f32 * 0.3;
+            let z = -1.5 - row as f32 * 0.6;
+            let phase = noise(&[i, 82]) as f32 / 255.0 * 2.0 * PI;
+            let up = 0.18 * (t * PI * 2.0 + phase).sin().abs();
+            let arms = if noise(&[i, 83]) > 128 { [(2.9, 0.3), (2.9, 0.3)] } else { [(2.7, 0.5), (0.4, 0.2)] };
+            // Most to the stage; one in three turned round to us, moshing.
+            let turned = noise(&[i, 86]) < 85;
+            let yaw = if turned { 0.0 } else { PI } + (noise(&[i, 84]) as f32 / 255.0 - 0.5) * 0.9;
+            let fan = super::bumps::astronaut([0.0; 3], &super::bumps::Pose { yaw, arms, prop: super::bumps::Prop::None, nod: if turned { -0.1 } else { 0.2 }, ..super::bumps::Pose::default() });
+            let suit = color(CROWD[(noise(&[i, 85]) as usize) % CROWD.len()]);
+            mesh.extend(place(&super::throne::suited(fan, suit), [0.55; 3], [0.0; 3], [x, up - 0.25, z]));
+        }
+        // The toilet, passed over their heads from left to right, one of them sat on it, arms up.
+        let k = t / 3.0;
+        let tilt = 0.25 * (t * 5.0).sin();
+        let mut surf = super::throne::commode(&super::throne::Kit::plain(color([236, 238, 244])));
+        surf.extend(super::bumps::astronaut([0.0, -0.29, -0.18], &super::bumps::Pose { sit: true, arms: [(2.9, 0.3), (2.9, 0.3)], prop: super::bumps::Prop::None, nod: 0.25, ..super::bumps::Pose::default() }));
+        mesh.extend(place(&surf, [0.5; 3], [tilt * 0.4, 0.3, tilt], [-1.5 + 3.0 * k, 0.88 + 0.05 * (t * 9.0).sin(), -2.2]));
+        fr.draw(&mesh, &cam, 0.5, &Metal::ctx(f));
+        super::reel::fisheye(&mut fr, 0.4);
+        halved(&fr, sc)
+    }
+
+    /// The shred, frame `f` at 6 a second: her air guitar, the strumming arm down and up; the band behind her, its drum going
+    /// round fast; and the shred-o-meter filling to the tank's level.
+    fn shred(&self, sc: &Sc, f: i64) -> Rows {
+        let cam = sc.cam([0.3, 1.25, -3.7], [0.0, 1.0, 0.0], 40.0);
+        let mut fr = sc.frame(glow(sc, f % 4 == 0));
+        let strum = f % 2 == 0;
+        let pose = Pose { nod: if strum { -0.3 } else { -0.15 }, swing: if strum { -0.5 } else { 0.2 }, tilt: 0.15, arms: [(1.25, 0.85, 0.35), (0.85, -0.25, if strum { 1.9 } else { 1.2 })], ..Pose::default() };
+        let mut mesh = STAGE_SET.clone();
+        mesh.extend(place(&distillator(f as f32 * PI / 3.0, self.light), [0.55; 3], [0.0, 0.3, 0.0], [-1.05, 0.0, 0.7]));
+        mesh.extend(place(&host(&RIKI, &pose), [1.0; 3], [0.0, -0.2, 0.0], [0.15, 0.42, 0.0]));
+        fr.draw(&mesh, &cam, 0.55, &Metal::ctx(f));
+        let mut rows = halved(&fr, sc);
+        // The meter: up the right of the picture, red at its top, filling to the tank's level.
+        let (ox, oy) = super::news::origin(sc);
+        let d = sc.dot;
+        let (x0, top, foot) = (ox + (56.0 * sc.s) as i64, oy + (6.0 * sc.s) as i64, oy + (30.0 * sc.s) as i64);
+        let full = (self.tank * ease(f as f32 / 8.0)).clamp(0.0, 1.0);
+        for y in top - d..foot + d {
+            for x in x0 - d..x0 + 4 * d + d {
+                rows.set(x, y, super::news::INK);
+            }
+        }
+        let lit = foot - ((foot - top) as f32 * full) as i64;
+        for y in top..foot {
+            let k = (foot - y) as f32 / (foot - top) as f32;
+            let col = if y < lit { [40, 30, 36] } else if k > 0.8 { RED } else if k > 0.5 { PEE } else { [60, 220, 90] };
+            for x in x0..x0 + 4 * d {
+                rows.set(x, y, if (y - top) % (2 * d) < d / 2 + 1 && y >= lit { super::solid::shade(col, 0.7) } else { col });
+            }
+        }
+        rows
+    }
+
+    /// The world premiere video, frame `f` at 8 a second: her on the black throne in a wind machine, hair blowing, pyro either
+    /// side, the camera a third of the way round her through a wide lens, at a Dutch angle; and its credit, bottom left.
+    fn video(&self, sc: &Sc, credit: &[String; 3], f: i64) -> Rows {
+        let t = f as f32 / 8.0;
+        let center = [0.0, 0.85, 0.2];
+        let eye = super::reel::orbit(center, 3.0, 0.6 - 0.25 * (t / 6.0), -1.05 + 2.1 * t / 6.0);
+        let cam = sc.cam(eye, center, 66.0).rolled(0.3);
+        let mut fr = sc.frame(glow(sc, f % 5 == 0));
+        let red = [196, 26, 38];
+        let black = color([46, 40, 58]);
+        let throne = place(&super::throne::commode(&super::throne::Kit { body: black, seat: color(red), rim: red, handle: [150, 150, 162], ..super::throne::Kit::plain(black) }), [1.0; 3], [0.0; 3], [0.0, 0.0, 0.2]);
+        let wind = (t * 9.0).sin();
+        let pose = Pose { nod: 0.1, tilt: 0.05 * wind, swing: -1.3 + 0.35 * wind, talk: f % 3 == 0, arms: [(2.85, 0.35, 0.1), (0.9, 0.3, 0.6)], horns: [true, false] };
+        let mut mesh = STAGE_SET.clone();
+        mesh.extend(throne);
+        mesh.extend(place(&host(&RIKI, &pose), [1.0; 3], [0.0; 3], [0.0, 0.47, 0.08]));
+        mesh.extend(place(&super::news::legs(LEATHER, BOOTS, [(PI / 2.0, -PI / 2.0), (PI / 2.0 - 0.2, -PI / 2.0 + 0.1)]), [1.0; 3], [0.0; 3], [0.0, 0.47, 0.08]));
+        fr.draw(&mesh, &cam, 0.55, &Metal::ctx(f));
+        for (i, x) in [-0.95f32, 0.95].into_iter().enumerate() {
+            let p = (f % 8) as f32 / 8.0;
+            jet(&mut fr, &cam, [x, 0.0, 0.3], 0.35 + 0.35 * (1.0 - p), f, i as i64, self.tank);
+        }
+        super::reel::fisheye(&mut fr, 0.3);
+        let mut rows = halved(&fr, sc);
+        if (0.8..4.0).contains(&t) {
+            // Over the bug's corner, where the graphics go (title safe, on the feed), at the graphics package's size.
+            let d = sc.t;
+            let (left, _, _, foot) = super::bumps::graphics(rows.w, rows.h);
+            let foot = foot - 9 * d;
+            for (i, line) in credit.iter().enumerate() {
+                rows.text(line, foot - 5 * d - (2 - i as i64) * 7 * d, WHITE, d, Some(left + 2 * d), Some(super::news::INK));
+            }
+        }
+        rows
+    }
+}
+
 /// Lightning, top to bottom: a jag of it, where frame `f` has it.
 fn bolt(rows: &mut Rows, sc: &Sc, f: i64) {
     let d = sc.dot;
@@ -272,12 +394,23 @@ impl Paint<What> for Metal {
                 band(&mut rows, sc, lines, PEE);
                 rows
             }
+            What::Pit { lines } => {
+                let mut rows = self.pit(sc, f);
+                band(&mut rows, sc, lines, PEE);
+                rows
+            }
+            What::Shred { lines } => {
+                let mut rows = self.shred(sc, f);
+                band(&mut rows, sc, lines, PEE);
+                rows
+            }
+            What::Video { credit } => self.video(sc, credit, f),
         }
     }
 }
 
 /// The processor's song, and its light: what it's doing.
-fn song(processor: Option<u32>) -> (&'static str, Rgb) {
+pub(super) fn song(processor: Option<u32>) -> (&'static str, Rgb) {
     match processor {
         Some(DISTILLING) => (t::SONG_DISTILLING.t(), [60, 230, 90]),
         Some(32) => (t::SONG_STANDBY.t(), [255, 170, 30]),
@@ -290,8 +423,9 @@ fn song(processor: Option<u32>) -> (&'static str, Rgb) {
     }
 }
 
-/// The show, as `level` (or none known) and `processor` make it: its beats, and when it ends.
-fn beats(level: Option<f32>, processor: Option<u32>) -> (Vec<Beat<What>>, i64) {
+/// The show, as `level` (or none known) and `processor` make it, with its new beat (`extra`) after the horns and, if it's the
+/// night for it, the world premiere of the band's video after its song: its beats, and when it ends.
+fn beats(level: Option<f32>, processor: Option<u32>, extra: Option<Extra>, premiere: bool) -> (Vec<Beat<What>>, i64) {
     let lines = |a: &str, b: &str| [a.to_string(), b.to_string()];
     let on_stage = |bang: bool, horns: bool, pyro: bool, lines: [String; 2]| What::Host { bang, horns, pyro, lines };
     let distilling = processor == Some(DISTILLING);
@@ -303,27 +437,57 @@ fn beats(level: Option<f32>, processor: Option<u32>) -> (Vec<Beat<What>>, i64) {
         _ => t::BRUTAL.t(),
     };
     let verdict = level.map_or_else(|| "??".to_string(), |l| t::VERDICT.with(&[("level", &l)]));
-    let beats = vec![
+    let mut beats = vec![
         Beat { at: 0, fps: 10, frames: 6, what: What::Open { lightning: true } },
         Beat { at: 600, fps: 8, frames: 20, what: What::Open { lightning: false } },
         Beat { at: 3200, fps: 5, frames: 2, what: on_stage(false, false, false, lines(t::HOST.t(), t::LIVE.t())) },
         Beat { at: 5700, fps: 6, frames: 16, what: on_stage(true, false, false, lines(t::READY_1.t(), t::READY_2.t())) },
         Beat { at: 8700, fps: 12, frames: 12, what: on_stage(false, true, true, lines(t::HORNS_1.t(), t::HORNS_2.t())) },
-        Beat { at: 11_200, fps: 5, frames: if distilling { 15 } else { 1 }, what: What::Band { lines: lines(t::BAND.t(), if distilling { t::DISTORTION_ON.t() } else { t::DISTORTION_OFF.t() }) } },
-        Beat { at: 14_200, fps: 5, frames: if distilling { 12 } else { 1 }, what: What::Band { lines: lines(t::PLAYING.t(), tune) } },
-        Beat { at: 16_700, fps: 12, frames: 12, what: on_stage(false, true, true, lines(&verdict, word)) },
-        Beat { at: 18_900, fps: 6, frames: 6, what: on_stage(true, false, false, lines(t::METAL_BYE_1.t(), t::METAL_BYE_2.t())) },
-        still(20_400, What::Close),
     ];
-    (beats, 21_400)
+    let mut at = 11_200;
+    match extra {
+        Some(Extra::Pit) => {
+            beats.push(Beat { at, fps: 6, frames: 18, what: What::Pit { lines: lines(t::MOSH_1.t(), t::MOSH_2.t()) } });
+            at += 3000;
+        }
+        Some(Extra::Shred) => {
+            let shred = level.map_or_else(|| "??".to_string(), |l| t::SHRED_2.with(&[("level", &l)]));
+            beats.push(Beat { at, fps: 6, frames: 12, what: What::Shred { lines: lines(t::SHRED_1.t(), &shred) } });
+            at += 2200;
+        }
+        None => {}
+    }
+    beats.push(Beat { at, fps: 5, frames: if distilling { 15 } else { 1 }, what: What::Band { lines: lines(t::BAND.t(), if distilling { t::DISTORTION_ON.t() } else { t::DISTORTION_OFF.t() }) } });
+    at += 3000;
+    beats.push(Beat { at, fps: 5, frames: if distilling { 12 } else { 1 }, what: What::Band { lines: lines(t::PLAYING.t(), tune) } });
+    at += 2500;
+    if premiere {
+        let credit = [t::BAND.t().to_string(), tune.to_string(), crate::lang::ptv::ROTATION_LABEL.t().to_string()];
+        beats.push(Beat { at, fps: 8, frames: 48, what: What::Video { credit } });
+        at += 6000;
+    }
+    beats.push(Beat { at, fps: 12, frames: 12, what: on_stage(false, true, true, lines(&verdict, word)) });
+    at += 2200;
+    beats.push(Beat { at, fps: 6, frames: 6, what: on_stage(true, false, false, lines(t::METAL_BYE_1.t(), t::METAL_BYE_2.t())) });
+    at += 1500;
+    beats.push(still(at, What::Close));
+    (beats, at + 1000)
 }
 
-/// HEADBLADDERS BALL, as `now` has it.
+/// When YOU ARE WATCHING comes along the top, ms in.
+const WATCHING_FROM: i64 = 5_700;
+
+/// HEADBLADDERS BALL, as `now` has it: the pit or the shred dealt round by the night, and one late night in two the world premiere
+/// of the band's video.
 pub(crate) fn metal(now: &Now) -> Box<dyn Bump> {
     let r = now.reading.as_ref().filter(|_| now.failures < 3);
     let (level, processor) = (r.and_then(|r| r.urine), r.and_then(|r| r.processor));
-    let (beats, end) = beats(level, processor);
-    Box::new(Show::new(beats, end, Metal { tank: super::tank_of(now), distilling: processor == Some(DISTILLING), light: song(processor).1 }))
+    let when = super::When::now();
+    let late = !(super::LATE_TO..super::LATE_FROM).contains(&when.hour);
+    let extra = EXTRAS[super::deal_of(EXTRAS.len(), when.day, when.hour, 30)];
+    let (beats, end) = beats(level, processor, Some(extra), late && super::hash(&[when.day, when.hour, 31]).is_multiple_of(2));
+    // YOU ARE WATCHING along the top, its band having the bottom: from the headbanging, once the logo's said what it is.
+    Box::new(Show::new(beats, end, Metal { tank: super::tank_of(now), distilling: processor == Some(DISTILLING), light: song(processor).1 }).watching(WATCHING_FROM, crate::lang::ptv::SHOW_METAL))
 }
 
 #[cfg(test)]
@@ -340,15 +504,70 @@ mod tests {
 
     #[test]
     fn it_ends_and_pays_for_motion_only() {
+        // The pit or the shred, and the premiere, are dealt by the hour: one that doesn't change while the test runs.
+        crate::iss::TEST_NOW.with(|t| t.set(Some(crate::iss::When { day: 20_000, hour: 23, second: 25 * 60, often: 0, seen: true, back: (0, 0), now_ms: 0 })));
         for processor in [DISTILLING, 32] {
             let (drawn, ms, _) = run(playing(61.0, processor).as_mut(), 85, 48);
-            assert!((20_000..22_000).contains(&ms), "{ms}");
-            assert!(drawn < 140, "{drawn} pictures");
+            // 21 s, and the pit or the shred, and now and then the premiere.
+            assert!((20_000..31_000).contains(&ms), "{ms}");
+            assert!(drawn < 210, "{drawn} pictures");
         }
         // Not distilling, the drum holds still: fewer pictures.
         let (still, _, _) = run(playing(61.0, 32).as_mut(), 85, 48);
         let (turning, _, _) = run(playing(61.0, DISTILLING).as_mut(), 85, 48);
         assert!(still + 20 <= turning, "{still} {turning}");
+    }
+
+    fn show(processor: u32, extra: Option<Extra>, premiere: bool) -> Show<What, Metal> {
+        let (b, end) = beats(Some(61.0), Some(processor), extra, premiere);
+        Show::new(b, end, Metal { tank: 0.61, distilling: processor == DISTILLING, light: song(Some(processor)).1 })
+    }
+
+    #[test]
+    fn its_new_beats_pay_for_their_motion() {
+        let (plain, plain_ms, _) = run(&mut show(32, None, false), 85, 48);
+        for (extra, most) in [(Extra::Pit, 18), (Extra::Shred, 12)] {
+            let (drawn, ms, pictures) = run(&mut show(32, Some(extra), false), 85, 48);
+            assert!(drawn <= plain + most && drawn > plain, "{extra:?}: {drawn} against {plain}");
+            println!("{extra:?}: {drawn} pictures in {ms} ms, against {plain} in {plain_ms} ms");
+            assert!(ms > plain_ms && ms < plain_ms + 3500, "{extra:?}: {ms}");
+            assert!(pictures.iter().all(|p| p.len() == 85 * 48 * 4));
+        }
+        // The premiere: 48 pictures in 6 s, the credit over it.
+        let (drawn, ms, _) = run(&mut show(32, Some(Extra::Pit), true), 85, 48);
+        let (without, ms_without, _) = run(&mut show(32, Some(Extra::Pit), false), 85, 48);
+        assert!(drawn <= without + 48 && drawn > without + 30, "{drawn} against {without}");
+        println!("the premiere: {drawn} pictures in {ms} ms, against {without}");
+        assert!((ms - ms_without - 6000).abs() < 40 && ms < 31_000, "{ms}");
+        // At every size, each new beat.
+        for (w, h) in [(64, 48), (107, 60), (170, 96), (3, 2)] {
+            let (_, _, pictures) = run(&mut show(DISTILLING, Some(Extra::Shred), true), w, h);
+            assert!(pictures.iter().all(|p| p.len() == w * h * 4));
+            let (_, _, pictures) = run(&mut show(DISTILLING, Some(Extra::Pit), false), w, h);
+            assert!(pictures.iter().all(|p| p.len() == w * h * 4));
+        }
+    }
+
+    #[test]
+    fn the_shred_o_meter_reads_the_tank() {
+        // Its column, up the right of the 4:3 middle: from 66 to 70, and 6 to 30 down, at 85 by 48.
+        let meter = |tank: f32| Metal { tank, distilling: false, light: song(Some(32)).1 }.shred(&Sc::new(85, 48), 11).px.chunks(85).skip(6).take(24).flat_map(|row| row[66..70].to_vec()).collect::<Vec<Rgb>>();
+        let green = |p: &[Rgb]| p.iter().filter(|c| **c == [60, 220, 90]).count();
+        let red = |p: &[Rgb]| p.iter().filter(|c| **c == RED).count();
+        assert!(green(&meter(0.45)) > 10 && red(&meter(0.45)) == 0, "half full: green, and not up to the red");
+        assert!(red(&meter(0.95)) > red(&meter(0.45)));
+    }
+
+    #[test]
+    fn you_are_watching_comes_along_the_top_over_the_headbanging() {
+        for processor in [DISTILLING, 32] {
+            let (b, end) = beats(Some(61.0), Some(processor), Some(Extra::Pit), true);
+            let (b2, _) = beats(Some(61.0), Some(processor), Some(Extra::Pit), true);
+            let metal = || Metal { tank: 0.61, distilling: processor == DISTILLING, light: song(Some(processor)).1 };
+            let (with, without, below) = crate::iss::news::tests::side_by_side(&mut Show::new(b, end, metal()).watching(WATCHING_FROM, crate::lang::ptv::SHOW_METAL), &mut Show::new(b2, end, metal()), (85, 48), 9);
+            assert!(!below, "along the top only");
+            assert!(with > without && with <= without + 14, "{with} against {without}");
+        }
     }
 
     #[test]
@@ -370,7 +589,7 @@ mod tests {
         assert_eq!(song(Some(32)).0, t::SONG_STANDBY.t());
         assert_eq!(song(None).0, t::SONG_UNKNOWN.t());
         let said = |level: f32| {
-            let (beats, _) = beats(Some(level), Some(32));
+            let (beats, _) = beats(Some(level), Some(32), None, false);
             beats
                 .iter()
                 .filter_map(|b| match &b.what {

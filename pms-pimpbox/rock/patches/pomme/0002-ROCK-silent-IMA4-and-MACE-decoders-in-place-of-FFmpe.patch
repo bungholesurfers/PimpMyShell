@@ -1,0 +1,82 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PimpMyShell <pimpmyshell@invalid>
+Date: Sun, 29 Nov 2026 19:42:39 -0800
+Subject: [PATCH 2/2] ROCK: silent IMA4 and MACE decoders, in place of
+ FFmpeg's, with POMME_SILENT_DECODERS
+
+ROCK, the PIMPBOX's Cro-Mag Rally, plays no sound (the PIMPBOX has no way to yet), but the game still loads its sound
+effects, most of them IMA4. With POMME_SILENT_DECODERS, IMA4 and MACE "decode" to silence as long as the real sound
+(SoundFormats/SilentDecoders.cpp), and IMA4.cpp and MACE.cpp, which are derived from FFmpeg's and under the LGPL 2.1,
+aren't built: so nothing under the LGPL is in ROCK. A build that plays sound wants the real ones back.
+
+Added for ROCK; this change is under CC BY-NC-SA 4.0, as the rest of ROCK's are (Pomme itself is MIT).
+---
+ CMakeLists.txt                      |  8 +++++--
+ src/SoundFormats/SilentDecoders.cpp | 35 +++++++++++++++++++++++++++++
+ 2 files changed, 41 insertions(+), 2 deletions(-)
+ create mode 100644 src/SoundFormats/SilentDecoders.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index c4dc301..8c7231d 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -44,12 +44,16 @@ set(POMME_SOURCES
+ if (NOT(POMME_NO_SOUND_FORMATS))
+ 	list(APPEND POMME_SOURCES
+ 		${POMME_SRCDIR}/SoundFormats/AIFF.cpp
+-		${POMME_SRCDIR}/SoundFormats/IMA4.cpp
+-		${POMME_SRCDIR}/SoundFormats/MACE.cpp
+ 		${POMME_SRCDIR}/SoundFormats/Midi.cpp
+ 		${POMME_SRCDIR}/SoundFormats/SoundFormats.cpp
+ 		${POMME_SRCDIR}/SoundFormats/xlaw.cpp
+ 	)
++	# For a build that never plays a sound: IMA4 and MACE decode to silence, and FFmpeg's decoders (LGPL) aren't built.
++	if (POMME_SILENT_DECODERS)
++		list(APPEND POMME_SOURCES ${POMME_SRCDIR}/SoundFormats/SilentDecoders.cpp)
++	else()
++		list(APPEND POMME_SOURCES ${POMME_SRCDIR}/SoundFormats/IMA4.cpp ${POMME_SRCDIR}/SoundFormats/MACE.cpp)
++	endif()
+ else()
+ 	add_compile_definitions(POMME_NO_SOUND_FORMATS)
+ endif()
+diff --git a/src/SoundFormats/SilentDecoders.cpp b/src/SoundFormats/SilentDecoders.cpp
+new file mode 100644
+index 0000000..a1723e6
+--- /dev/null
++++ b/src/SoundFormats/SilentDecoders.cpp
+@@ -0,0 +1,35 @@
++// In place of IMA4.cpp and MACE.cpp, whose decoders are derived from FFmpeg's (LGPL 2.1), for a build that never plays a
++// sound (POMME_SILENT_DECODERS): each "decodes" to silence, as long as the real one's sound would be, by the packet sizes
++// its codec says (PommeSound.h). A game loads its sounds as ever, and none of FFmpeg's code is in it.
++//
++// Added for ROCK, the PIMPBOX's Cro-Mag Rally, which is silent. Under CC BY-NC-SA 4.0, as the rest of ROCK's changes are
++// (Pomme itself is MIT).
++
++#include "PommeSound.h"
++
++#include <cstring>
++#include <stdexcept>
++
++// `input`, whole packets of each of `nChannels` channels, as 16-bit silence in `output`, which is to be just its length.
++static void Silence(Pomme::Sound::Codec& codec, const int nChannels, const std::span<const char> input, const std::span<char> output)
++{
++	const size_t packet = size_t(codec.BytesPerPacket()) * size_t(nChannels > 0 ? nChannels : 1);
++	if (nChannels < 1 || input.size() % packet != 0)
++		throw std::invalid_argument("odd input buffer size");
++
++	const size_t samples = input.size() / packet * size_t(codec.SamplesPerPacket());		// each channel's
++	if (output.size() != samples * size_t(nChannels) * 2)
++		throw std::invalid_argument("incorrect output size");
++
++	std::memset(output.data(), 0, output.size());
++}
++
++void Pomme::Sound::IMA4::Decode(const int nChannels, const std::span<const char> input, const std::span<char> output)
++{
++	Silence(*this, nChannels, input, output);
++}
++
++void Pomme::Sound::MACE::Decode(const int nChannels, const std::span<const char> input, const std::span<char> output)
++{
++	Silence(*this, nChannels, input, output);
++}

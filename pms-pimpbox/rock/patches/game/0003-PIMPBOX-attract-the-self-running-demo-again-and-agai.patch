@@ -1,0 +1,139 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PimpMyShell <pimpmyshell@invalid>
+Date: Sun, 29 Nov 2026 19:40:12 -0800
+Subject: [PATCH 3/5] PIMPBOX: --attract, the self-running demo again and again
+
+With --attract (which ROCK's start, PimpBox/Boot.cpp, takes), the game goes straight from loading into the self-running
+demo the main menu starts after 20 idle seconds: no title, no menu, and another demo after each, until a key ends one
+(UserWantsOut, as upstream's demo has it). Then it's the main menu.
+
+- The demo picks from all eight race tracks (nine with --atlantis), all ten cars and all six skins, whatever the save
+  says (a fresh install would have it pick from three tracks and six cars).
+- After each, it says "attract: shown <n>" (", and a key ended it" when one did): for the PIMPBOX, on stderr as
+  "pms-rock: attract: shown <n>".
+- --seed gives the random seed, so that two starts in the same second differ (it was the clock's seconds).
+
+This change, like the game, is under CC BY-NC-SA 4.0.
+---
+ Source/Headers/file.h |  3 +++
+ Source/System/Main.c  | 52 ++++++++++++++++++++++++++++++++++++++++---
+ 2 files changed, 52 insertions(+), 3 deletions(-)
+
+diff --git a/Source/Headers/file.h b/Source/Headers/file.h
+index fa06c26..728ff5b 100644
+--- a/Source/Headers/file.h
++++ b/Source/Headers/file.h
+@@ -115,6 +115,9 @@ typedef struct
+ 	int		vsync;
+ 	int		bootToTrack;
+ 	int		car;
++	int		attract;			// straight into the self-running demo, again and again, until a key
++	int		attractAtlantis;	// with Atlantis (submarines) among its tracks
++	unsigned seed;				// the random seed, if it's given one (else the clock's)
+ } CommandLineOptions;
+ 
+ //=================================================
+diff --git a/Source/System/Main.c b/Source/System/Main.c
+index ceec5dc..e1cbfd4 100644
+--- a/Source/System/Main.c
++++ b/Source/System/Main.c
+@@ -89,6 +89,7 @@ short				gNumRetriesRemaining;
+ 
+ Boolean				gIsSelfRunningDemo = false;
+ float				gSelfRunningDemoTimer;
++static Boolean		gSelfRunningDemoInterrupted = false;		// a key ended the last one
+ 
+ 
+ //======================================================================================
+@@ -263,7 +264,11 @@ static Boolean PlayGame_Practice(void)
+ 
+ select_track:
+ 
+-	if (gIsSelfRunningDemo)									// auto-pick if SRD
++	if (gIsSelfRunningDemo && gCommandLine.attract)			// attract: any race track, whatever the save says
++	{
++		gTrackNum = RandomRange(0, gCommandLine.attractAtlantis ? TRACK_NUM_ATLANTIS : TRACK_NUM_ATLANTIS - 1);
++	}
++	else if (gIsSelfRunningDemo)							// auto-pick if SRD
+ 	{
+ 		switch (GetNumAgesCompleted())
+ 		{
+@@ -316,6 +321,12 @@ select_sex:
+ 					gPlayerInfo[0].vehicleType = RandomRange(0, 9);
+ 					break;
+ 		}
++		if (gCommandLine.attract)							// attract: any car and any skin, whatever the save says
++		{
++			gPlayerInfo[0].vehicleType = RandomRange(0, 9);
++			gPlayerInfo[0].skin = RandomRange(0, NUM_CAVEMAN_SKINS - 1);
++			SDL_Log("attract: track %d, car %d, %s, skin %d", gTrackNum, gPlayerInfo[0].vehicleType, gPlayerInfo[0].sex ? "grag" : "brog", gPlayerInfo[0].skin);
++		}
+ 		gAutoPilot = true;									// set auto-pilot so computer will play for us in SRD mode
+ 		gSelfRunningDemoTimer = 50.0f;						// set duration of SRD
+ 	}
+@@ -1088,7 +1099,10 @@ static void PlayArea(void)
+ 		if (gIsSelfRunningDemo)
+ 		{
+ 			if (UserWantsOut())											// stop SRD if any key is pressed
++			{
++				gSelfRunningDemoInterrupted = true;						// and say so
+ 				break;
++			}
+ 
+ 			gSelfRunningDemoTimer -= gFramesPerSecondFrac;
+ 			if (gSelfRunningDemoTimer <= 0.0f)							// or stop of timer runs out
+@@ -1656,7 +1670,7 @@ void GameMain(void)
+ 	{
+ 		unsigned long someLong;
+ 		GetDateTime(&someLong);		// init random seed
+-		SetMyRandomSeed(someLong);
++		SetMyRandomSeed(gCommandLine.seed ? gCommandLine.seed : someLong);	// or the one it's given
+ 	}
+ 
+ //	HideCursor();
+@@ -1681,12 +1695,44 @@ void GameMain(void)
+ 
+ 	DoWarmUpScreen();
+ 	PreloadGameArt();
++
++		/* ATTRACT: THE SELF-RUNNING DEMO, AGAIN AND AGAIN */
++		//
++		// As the main menu starts it after 20 idle seconds, but straight away, with no title and no menu between, and
++		// on any track, car and skin. A key ends it (UserWantsOut, as upstream's does), and then it's the main menu.
++
++	if (gCommandLine.attract)
++	{
++		for (unsigned long shown = 1; ; shown++)
++		{
++			gIsSelfRunningDemo = true;
++			gIsNetworkHost = false;
++			gIsNetworkClient = false;
++			gNetGameInProgress = false;
++			gNumLocalPlayers = 1;
++			gNumRealPlayers = 1;
++			gGameMode = GAME_MODE_PRACTICE;
++			gSelfRunningDemoInterrupted = false;
++
++			PlayGame();
++
++			Boolean interrupted = gSelfRunningDemoInterrupted;
++#if PIMPBOX
++			PimpBox_Say("attract: shown %lu%s", shown, interrupted ? ", and a key ended it" : "");
++#else
++			SDL_Log("attract: shown %lu%s", shown, interrupted ? ", and a key ended it" : "");
++#endif
++			if (interrupted)
++				break;
++		}
++	}
++
+ 	PlaySong(SONG_THEME, true);
+ 
+ 
+ 		/* SHOW TITLE SCREEN */
+ 
+-	if (gDebugMode == 0)		// in debug mode, skip title
++	if (gDebugMode == 0 && !gCommandLine.attract)		// in debug mode, skip title; and after the attract, the menu
+ 	{
+ 		DoTitleScreen();
+ 	}

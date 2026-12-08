@@ -6,10 +6,12 @@
 //! It's told on stdin, a line at a time; first `agent <the user agent>`, and `brokered` if its connections through the proxy
 //! are to come from the daemon (broker.rs: in its sandbox, it has no network of its own), then for each fetch:
 //!
-//!   <id> <head|get|start|post|jpeg|picture|download|lmp> <seconds it may take> <redirects> <most bytes> <proxy, or -> <url>
+//!   <id> <head|get|start|post|jpeg|picture|download|lmp|stream> <seconds it may take> <redirects> <most bytes> <proxy, or -> <url>
 //!
 //! (a `post`'s body is what's after the url's `#`, sent as plain text; a `start` is a `get` that reads no more than the first
-//! `most bytes` of what's there, however much there is, and lets the rest go; a `picture` is a `jpeg` that may be a PNG too)
+//! `most bytes` of what's there, however much there is, and lets the rest go; a `picture` is a `jpeg` that may be a PNG too; a
+//! `stream` is a `download` handed over as it comes, from as far into the file as the number after the url's `#` says, if the
+//! server will)
 //!
 //! and answers each on stdout, as it's done, with a line and then that many bytes:
 //!
@@ -17,8 +19,14 @@
 //!
 //! (for `jpeg` and `picture`, the picture as 8-bit RGB, width by height; for `lmp`, a zip's one demo, unzipped; width and height are 0 for
 //! anything but a picture), or `<id> failed <why>`. A
-//! `download` says how far it's got as it goes, `<id> progress <bytes>`, every quarter of a megabyte. A redirect it wasn't to
-//! follow (more than it was allowed) comes back as its status, with where it goes to as the bytes. When
+//! `download` says how far it's got as it goes, `<id> progress <bytes>`, every quarter of a megabyte. A `stream` that's 200 or
+//! 206 says first where its bytes start in the whole file, `<id> from <offset>` (0 for a server that sends all of it), then hands
+//! them over a quarter of a megabyte at a time, `<id> chunk <bytes that follow>` and the bytes, and ends with its answer with none
+//! (`<id> <HTTP status> 0 0 0`). A redirect it wasn't to follow (more than it was allowed) comes back as its status, with where it
+//! goes to as the bytes.
+//!
+//! `cancel <id>` says whoever asked for that fetch has given up on it: a `download` or a `stream` stops at its next piece, and is
+//! `<id> failed given up on`, rather than go on fetching what nobody wants (a stream may take an hour). When
 //! stdin closes, it ends. Brokered, it also asks for sockets on stdout, and is answered on stdin (broker.rs).
 //!
 //! `pms-fetch.exe relay` is something else: the relay in a sandboxed helper's container (relay.rs).
@@ -29,6 +37,7 @@ mod broker;
 mod relay;
 
 use std::io::{BufRead, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -72,18 +81,41 @@ fn main() {
             broker::answered(rest);
             continue;
         }
+        if let Some(id) = line.strip_prefix("cancel ") {
+            give_up(id.trim());
+            continue;
+        }
         let (out, how) = (out.clone(), how.clone());
+        // Known as going before the next line's read, which may be the one that gives up on it.
+        let given_up = going(line.split(' ').next().unwrap_or("0"));
         // Each on a thread of its own: one that's slow holds up nobody else's.
         std::thread::spawn(move || {
             let mut words = line.splitn(7, ' ');
             let id = words.next().unwrap_or("0").to_string();
+            let wanted = || if given_up.load(Ordering::Relaxed) { Err(GIVEN_UP.to_string()) } else { Ok(()) };
             let progress = |got: u64| {
+                wanted()?;
                 if let Ok(mut out) = out.lock() {
                     let _ = writeln!(out, "{id} progress {got}");
                     let _ = out.flush();
                 }
+                Ok(())
             };
-            let said = match asked(&mut words, &how, &progress) {
+            // A stream's: where it starts, and each piece as it comes.
+            let streamed = |piece: Piece| {
+                wanted()?;
+                if let Ok(mut out) = out.lock() {
+                    let _ = match piece {
+                        Piece::From(at) => writeln!(out, "{id} from {at}"),
+                        Piece::Bytes(bytes) => writeln!(out, "{id} chunk {}", bytes.len()).and_then(|()| out.write_all(bytes)),
+                    };
+                    let _ = out.flush();
+                }
+                Ok(())
+            };
+            let answer = asked(&mut words, &how, &progress, &streamed);
+            gone(&given_up);
+            let said = match answer {
                 Ok(got) => {
                     let mut said = format!("{id} {} {} {} {}\n", got.status, got.body.len(), got.size.0, got.size.1).into_bytes();
                     said.extend_from_slice(&got.body);
@@ -99,6 +131,31 @@ fn main() {
     }
 }
 
+/// The fetches going, each by its id, with whether whoever asked for it has given up on it (`cancel <id>`).
+static GOING: Mutex<Vec<(String, Arc<AtomicBool>)>> = Mutex::new(Vec::new());
+
+/// What a fetch that's been given up on fails with.
+const GIVEN_UP: &str = "given up on";
+
+/// The fetch `id`'s going: whether it's been given up on, from now till it's `gone`.
+fn going(id: &str) -> Arc<AtomicBool> {
+    let given_up = Arc::new(AtomicBool::new(false));
+    GOING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((id.to_string(), given_up.clone()));
+    given_up
+}
+
+/// The fetch `id` has been given up on, if it's still going.
+fn give_up(id: &str) {
+    for (_, given_up) in GOING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().filter(|(going, _)| going == id) {
+        given_up.store(true, Ordering::Relaxed);
+    }
+}
+
+/// The fetch that `going` said this of is over.
+fn gone(given_up: &Arc<AtomicBool>) {
+    GOING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|(_, g)| !Arc::ptr_eq(g, given_up));
+}
+
 /// How it fetches: as whom, and whether connections through the proxy come from the daemon (and if they do, where to ask).
 #[derive(Clone)]
 struct How {
@@ -106,8 +163,15 @@ struct How {
     brokered: Option<Arc<Mutex<std::io::Stdout>>>,
 }
 
-/// Does what the rest of a line asks.
-fn asked<'a>(words: &mut impl Iterator<Item = &'a str>, how: &How, progress: &dyn Fn(u64)) -> Result<Got, String> {
+/// What a stream hands over as it comes.
+enum Piece<'a> {
+    /// Where in the whole file its bytes start.
+    From(u64),
+    Bytes(&'a [u8]),
+}
+
+/// Does what the rest of a line asks. `progress` and `streamed` failing (it's been given up on) end it there.
+fn asked<'a>(words: &mut impl Iterator<Item = &'a str>, how: &How, progress: &dyn Fn(u64) -> Result<(), String>, streamed: &dyn Fn(Piece) -> Result<(), String>) -> Result<Got, String> {
     let (Some(kind), Some(patience), Some(redirects), Some(most), Some(proxy), Some(url)) = (words.next(), words.next(), words.next(), words.next(), words.next(), words.next()) else {
         return Err("a line it doesn't understand".into());
     };
@@ -125,6 +189,13 @@ fn asked<'a>(words: &mut impl Iterator<Item = &'a str>, how: &How, progress: &dy
             let (address, body) = url.split_once('#').unwrap_or((url, ""));
             agent.post(address).header("Content-Type", "text/plain").config().max_redirects(redirects).timeout_connect(connect).timeout_global(Some(patience)).build().send(body)
         }
+        // From partway, if it's asked to: what's after the `#`, which is never sent.
+        "stream" => {
+            let (address, from) = stream_from(url)?;
+            let request = agent.get(address);
+            let request = if from > 0 { request.header("Range", format!("bytes={from}-")) } else { request };
+            request.config().max_redirects(redirects).timeout_connect(connect).timeout_global(Some(patience)).build().call()
+        }
         other => return Err(format!("{other}: not something it does")),
     }
     .map_err(|e| e.to_string())?;
@@ -139,6 +210,16 @@ fn asked<'a>(words: &mut impl Iterator<Item = &'a str>, how: &How, progress: &dy
     }
     if kind == "download" {
         return Ok(Got { status, body: downloaded(response.into_body().into_reader(), most, progress)?, size: (0, 0) });
+    }
+    // Handed over as it comes: where it starts, which is where it was asked to only if the server says it is (206), and then
+    // the bytes. None of one that's neither.
+    if kind == "stream" {
+        if status == 200 || status == 206 {
+            let from = if status == 206 { range_start(response.headers().get("content-range").and_then(|r| r.to_str().ok())).unwrap_or(stream_from(url)?.1) } else { 0 };
+            streamed(Piece::From(from))?;
+            pieces(response.into_body().into_reader(), most, &|bytes| streamed(Piece::Bytes(bytes)))?;
+        }
+        return Ok(Got { status, body: Vec::new(), size: (0, 0) });
     }
     // Only how it starts: the rest isn't read, and its connection is let go with it.
     if kind == "start" {
@@ -204,8 +285,8 @@ fn agent(how: &How, proxy: Option<&str>) -> Result<ureq::Agent, String> {
     Ok(agent)
 }
 
-/// What `reader` has, `most` bytes at most, saying how much has come every quarter of a megabyte.
-fn downloaded(mut reader: impl std::io::Read, most: u64, progress: &dyn Fn(u64)) -> Result<Vec<u8>, String> {
+/// What `reader` has, `most` bytes at most, saying how much has come every quarter of a megabyte (which failing ends it).
+fn downloaded(mut reader: impl std::io::Read, most: u64, progress: &dyn Fn(u64) -> Result<(), String>) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
     let mut chunk = vec![0; 256 * 1024];
     loop {
@@ -217,7 +298,38 @@ fn downloaded(mut reader: impl std::io::Read, most: u64, progress: &dyn Fn(u64))
         if bytes.len() as u64 > most {
             return Err("it's bigger than it should be".into());
         }
-        progress(bytes.len() as u64);
+        progress(bytes.len() as u64)?;
+    }
+}
+
+/// A stream's address, and how far into the file it's to start: the number after its `#`, if there is one.
+fn stream_from(url: &str) -> Result<(&str, u64), String> {
+    match url.split_once('#') {
+        Some((address, from)) => Ok((address, from.parse().map_err(|_| "where to start from")?)),
+        None => Ok((url, 0)),
+    }
+}
+
+/// Where a 206's bytes start, as its Content-Range says (`bytes 1234-5678/9999`).
+fn range_start(header: Option<&str>) -> Option<u64> {
+    header?.trim().strip_prefix("bytes ")?.split('-').next()?.trim().parse().ok()
+}
+
+/// What `reader` has, `most` bytes at most, handed to `to` a quarter of a megabyte at a time as it comes (which failing ends
+/// it), and not kept. Nothing past the most is handed over: the piece that goes past it isn't.
+fn pieces(mut reader: impl std::io::Read, most: u64, to: &dyn Fn(&[u8]) -> Result<(), String>) -> Result<(), String> {
+    let mut chunk = vec![0; 256 * 1024];
+    let mut got = 0u64;
+    loop {
+        let n = reader.read(&mut chunk).map_err(|e| e.to_string())?;
+        if n == 0 {
+            return Ok(());
+        }
+        got += n as u64;
+        if got > most {
+            return Err("it's bigger than it should be".into());
+        }
+        to(&chunk[..n])?;
     }
 }
 
@@ -422,16 +534,71 @@ mod tests {
     #[test]
     fn a_line_it_doesnt_understand_is_said_to_be() {
         let how = How { user_agent: "test".into(), brokered: None };
-        assert!(asked(&mut "get 10".split(' '), &how, &|_| {}).is_err());
-        assert!(asked(&mut "post 10 0 100 - https://example.invalid/".split(' '), &how, &|_| {}).is_err());
+        assert!(asked(&mut "get 10".split(' '), &how, &|_| Ok(()), &|_| Ok(())).is_err());
+        assert!(asked(&mut "post 10 0 100 - https://example.invalid/".split(' '), &how, &|_| Ok(()), &|_| Ok(())).is_err());
+        assert!(asked(&mut "stream 10 0 100 - https://example.invalid/#half".split(' '), &how, &|_| Ok(()), &|_| Ok(())).is_err_and(|e| e.contains("start from")));
+    }
+
+    #[test]
+    fn a_stream_starts_where_its_asked_to_and_comes_in_pieces() {
+        assert_eq!(stream_from("https://example.invalid/a.zip").unwrap(), ("https://example.invalid/a.zip", 0));
+        assert_eq!(stream_from("https://example.invalid/a.zip#1234").unwrap(), ("https://example.invalid/a.zip", 1234));
+        assert_eq!(range_start(Some("bytes 1234-131554620/131554621")), Some(1234));
+        assert_eq!(range_start(Some("bytes */131554621")), None);
+        assert_eq!(range_start(None), None);
+        let got = std::cell::RefCell::new(Vec::new());
+        let data: Vec<u8> = (0..600_000u32).map(|i| i as u8).collect();
+        let take = |b: &[u8]| {
+            got.borrow_mut().push(b.len());
+            Ok(())
+        };
+        pieces(&data[..], 600_000, &take).unwrap();
+        assert_eq!(got.borrow().iter().sum::<usize>(), 600_000);
+        assert!(got.borrow().iter().all(|n| *n <= 256 * 1024), "a quarter of a megabyte at most: {:?}", got.borrow());
+        // One more than it may be: it fails, and what it handed over is no more than the most (as fetch.rs, which goes by the
+        // same most, takes it: anything past it would be the helper's not listened to any more, for every fetch).
+        got.borrow_mut().clear();
+        assert!(pieces(&data[..], 599_999, &take).is_err());
+        assert!(got.borrow().iter().sum::<usize>() <= 599_999, "{:?}", got.borrow());
+    }
+
+    /// A fetch given up on (`cancel <id>`) stops at its next piece; another isn't, and one that's over is no longer going.
+    #[test]
+    fn a_fetch_given_up_on_stops_at_its_next_piece() {
+        let (mine, other) = (going("41"), going("42"));
+        let data = vec![1u8; 600_000];
+        let pieces_of = |given_up: &AtomicBool| {
+            let got = std::cell::Cell::new(0);
+            let said = pieces(&data[..], 600_000, &|b| {
+                if given_up.load(Ordering::Relaxed) {
+                    return Err(GIVEN_UP.to_string());
+                }
+                got.set(got.get() + b.len());
+                give_up("41");
+                Ok(())
+            });
+            (said, got.get())
+        };
+        let (said, got) = pieces_of(&mine);
+        assert_eq!((said, got), (Err(GIVEN_UP.to_string()), 256 * 1024), "the first piece, and no more");
+        assert!(!other.load(Ordering::Relaxed));
+        gone(&mine);
+        gone(&other);
+        assert!(!GOING.lock().unwrap().iter().any(|(id, _)| id == "41" || id == "42"));
+        give_up("41");
     }
 
     #[test]
     fn a_download_stops_at_the_most_and_says_how_far_it_got() {
         let said = std::cell::Cell::new(0);
-        assert_eq!(downloaded(&[7u8; 1000][..], 1000, &|got| said.set(got)).unwrap().len(), 1000);
+        let told = |got| {
+            said.set(got);
+            Ok(())
+        };
+        assert_eq!(downloaded(&[7u8; 1000][..], 1000, &told).unwrap().len(), 1000);
         assert_eq!(said.get(), 1000);
-        assert!(downloaded(&[7u8; 1001][..], 1000, &|_| {}).is_err());
+        assert!(downloaded(&[7u8; 1001][..], 1000, &|_| Ok(())).is_err());
+        assert!(downloaded(&[7u8; 1000][..], 1000, &|_| Err(GIVEN_UP.to_string())).is_err_and(|e| e == GIVEN_UP), "given up on");
     }
 
     /// A zip of the files given, deflated.

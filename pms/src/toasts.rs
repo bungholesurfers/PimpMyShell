@@ -152,11 +152,18 @@ impl Incoming {
     }
 
     /// A sample card of `kind` (the settings' Test buttons): a card of our own, so that a click on it opens nothing and it never
-    /// waits its turn, with PTV's name on PTV's; up for the toasts' usual time (`[toasts] duration_ms`).
+    /// waits its turn, with PTV's name on PTV's; up for the toasts' usual time (`[toasts] duration_ms`), PTV's for the real
+    /// news's (`ptv_went_ms`, `ptv_flushed_ms`).
     pub fn sample(kind: Sample, logo: Option<PathBuf>) -> Incoming {
         let (title, body) = kind.words();
         let app = if kind.ptv() { "PTV".into() } else { "PimpMyShell".to_string() };
         Incoming { app, long: false, ptv: kind.ptv(), sample: Some(kind), ..Incoming::own(kind.id(), &title, &body, logo) }
+    }
+
+    /// Which of PTV's two cards this is, sample or real (by the card of PTV's own it comes on): None for any other.
+    pub fn ptv_kind(&self) -> Option<Sample> {
+        let of_scene = || Sample::ALL.into_iter().find(|kind| kind.ptv() && self.scene == Some(kind.style()));
+        self.sample.filter(|kind| kind.ptv()).or_else(|| of_scene().filter(|_| self.ptv))
     }
 
     /// A notification from `aumid`, for tests: nothing on it but that.

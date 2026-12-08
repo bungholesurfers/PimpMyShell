@@ -220,7 +220,7 @@ fn record(ledger: &mut Ledger, now: u64) {
 
 /// The target folders: the one this xtask was built in (`target/release/xtask.exe`, by `cargo xtask`, so wherever
 /// CARGO_TARGET_DIR or the config put it), the workspace's own target, where xtask puts the PIMPBOX's and PGO's, and the target
-/// folders in those. Only what has Cargo's CACHEDIR.TAG.
+/// folders in those. Only what has Cargo's CACHEDIR.TAG, or, for the first two, a profile's folder in it.
 fn target_dirs() -> Vec<PathBuf> {
     let mut tops: Vec<PathBuf> = Vec::new();
     if let Ok(exe) = std::env::current_exe()
@@ -233,8 +233,11 @@ fn target_dirs() -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = Vec::new();
     for top in tops {
         let inner: Vec<PathBuf> = entries(&top).filter(|e| e.dir).map(|e| e.path).collect();
-        for dir in std::iter::once(top).chain(inner) {
-            if cargos(&dir) && !dirs.iter().any(|d| key(d) == key(&dir)) {
+        for (n, dir) in std::iter::once(top).chain(inner).enumerate() {
+            // Cargo tags only a folder it makes: one that another tool made first (rust-analyzer's check, after a clean) is
+            // still Cargo's when a profile's folder is in it.
+            let theirs = cargos(&dir) || (n == 0 && entries(&dir).any(|e| e.dir && e.path.join(".fingerprint").is_dir()));
+            if theirs && !dirs.iter().any(|d| key(d) == key(&dir)) {
                 dirs.push(dir);
             }
         }

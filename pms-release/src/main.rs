@@ -1,4 +1,4 @@
-//! pms-release: makes the updater's release key, and writes and signs each release's manifest (`signing.rs`).
+//! pms-release: makes the updater's release key, and writes and signs each release's manifest (pms/src/signing.rs).
 //!
 //!   pms-release keygen SECRET_FILE
 //!       Makes a new Ed25519 key: writes its SECRET half, in hex, to SECRET_FILE and prints its PUBLIC half, for
@@ -16,7 +16,15 @@
 //!       the signature against signing.rs's PUBLIC_KEYS, so a key the app doesn't know fails the release.
 
 use ed25519_dalek::SigningKey;
-use pms::{signing, version};
+
+// The updater's own code for what it checks, compiled in here rather than had from the pms crate: building this builds
+// nothing else of PimpMyShell's, and nothing of anybody else's but the crates in its Cargo.toml. So the job that signs a
+// release with its key (release.yml's sign) runs none of the build code the rest of the build does.
+#[path = "../../pms/src/signing.rs"]
+mod signing;
+#[allow(dead_code)]
+#[path = "../../pms/src/version.rs"]
+mod version;
 
 const USAGE: &str = "usage:
   pms-release keygen SECRET_FILE                  make a new release key (never overwrites a file)

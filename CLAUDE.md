@@ -71,6 +71,9 @@ inside: ARCHITECTURE.md. This file is the rules that aren't obvious from either.
   process that draws it (screen.rs's `take_surface`). Measure the taskbar thread (the one owning `Shell_TrayWnd`) with
   `QueryThreadCycleTime`.
 - A Direct3D device of our own in Explorer costs it ~10 MB and 8 threads, and some of it stays after: don't make one there.
+- Don't start a thread in Explorer to wait or to work: every thread started there costs it for good (NVIDIA's graphics driver
+  keeps 184 bytes of Explorer's heap for each one). Wait with `crate::later::after` or `every`, and read or scale pictures with
+  `later::picture`. `cargo xtask check` fails on a new one.
 
 ## Telling whether something leaks in Explorer
 
@@ -101,6 +104,8 @@ inside: ARCHITECTURE.md. This file is the rules that aren't obvious from either.
   can't unload; a restart on the same build reuses the copy there. After a day of rebuilds, restart Explorer.
 - Explorer is restarted only through PimpMyShell's own restart, which refuses while a folder window or a file copy is
   open.
+- A test window or helper never takes the foreground: start it hidden, or shown without activation, and look at it with
+  `PrintWindow`. Windows' taskbar crashes Explorer when it loses focus while a Win+number thumbnail flyout is closing.
 
 ## Files and git
 
