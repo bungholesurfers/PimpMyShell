@@ -71,7 +71,8 @@ const AFTER_THE_BALLS: &str = "    // {solids after the balls}\n";
 /// made them half as quick); with the cores, everything solid is one query.
 pub fn source(query: bool, constants: &str) -> String {
     let (enable, pot, before, after) = if query { ("enable wgpu_ray_query;\n", POT_BY_QUERY, "", SOLIDS_AFTER) } else { ("", POT_BY_TREE, SOLIDS_BY_SHAPES, POT_AFTER) };
-    let shader = SHADER.replace(BEFORE_THE_BALLS, before).replace(AFTER_THE_BALLS, after);
+    // Its lines as Git on Windows checks them out end in \r\n: the markers are found in it with \n's.
+    let shader = SHADER.replace("\r\n", "\n").replace(BEFORE_THE_BALLS, before).replace(AFTER_THE_BALLS, after);
     format!("{enable}{constants}\n{pot}\n{shader}")
 }
 
@@ -355,7 +356,9 @@ mod tests {
         // Each way, `meet` has its solids, and no marker's left.
         for query in [true, false] {
             let all = source(query, &s.constants);
-            assert!(!all.contains("{solids") && SHADER.contains(BEFORE_THE_BALLS) && SHADER.contains(AFTER_THE_BALLS));
+            let lf = SHADER.replace("\r\n", "\n");
+            assert!(!all.contains("{solids") && lf.contains(BEFORE_THE_BALLS) && lf.contains(AFTER_THE_BALLS));
+            assert!(all.replace("\r\n", "\n").contains(if query { SOLIDS_AFTER } else { POT_AFTER }), "what goes past the balls is in");
             assert_eq!(all.contains("let solid = solids("), query);
         }
         assert!(!source(false, &s.constants).contains("enable"));
