@@ -565,6 +565,8 @@ mod tests {
         if let Err(why) = parsed(LEVEL) {
             panic!("{why}");
         }
+        // As it's written here, whatever its lines end in where it's checked out: Windows' ends would leave the edits below unmatched.
+        let level = LEVEL.replace("\r\n", "\n");
         let many = format!("rails = [\n{}", "    [\"bar\", [0.0, 0.5, -20.0], [4.0, 0.5, -20.0]],\n".repeat(MOST));
         let wrong = [
             ("hill = [[39.0, 22.0], 7.0, 8.0, 8.0, 3.0, 12.0]", "hill = [[39.0, 22.0], 7.0, 8.0, 8.0, 3.0, -12.0]", "hill"),
@@ -587,8 +589,8 @@ mod tests {
             ("rails = [\n", &many, "rails"),
         ];
         for (was, to, said) in wrong {
-            assert!(LEVEL.contains(was), "{was}");
-            match parsed(&LEVEL.replacen(was, to, 1)) {
+            assert!(level.contains(was), "{was}");
+            match parsed(&level.replacen(was, to, 1)) {
                 Ok(_) => panic!("taken: {to}"),
                 Err(why) => assert!(why.contains(said), "{to}: {why}"),
             }
