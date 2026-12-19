@@ -25,17 +25,17 @@
 //! - *The layout* is in Windows' public symbols (`_PROCESS_ENERGY_VALUES`, `_THREAD_ENERGY_VALUES` in ntkrnlmp.pdb) and in
 //!   System Informer's headers (phnt, ntexapi.h). Those headers' comments say the table is by quality of service and by user
 //!   or kernel mode: that isn't what the kernel does.
-//! - *What the kernel does* was read in its code, ntoskrnl.exe 10.0.26100.9974 (Windows 11 build 26300, 2026-11). Where a
+//! - *What the kernel does* was read in its code, Windows 11's ntoskrnl.exe. Where a
 //!   thread's cycles are added to its total (`KiEndThreadCycleAccumulation` and its like), they're added to
 //!   `Cycles[PoGetFrequencyBucket()][Prcb->PowerState.ArchitecturalEfficiencyClass != 0]`: that class is the byte
 //!   `GetLogicalProcessorInformationEx` reports. And where no processor has a class but 0 (`KiEfficiencyClassSystem` is 0),
 //!   every cycle goes in column 0, and those of a thread whose quality of service is low, eco or utility, which is what
 //!   efficiency mode makes it, go in column 1 as well. It's all nothing where `EnergyEstimationEnabled` (under the registry's
 //!   `Control\Power`) is 0.
-//! - *What was run*, on that build, on a PC whose cores are all alike (a virtual machine): for every process asked, column 0
+//! - *What was run*, on a PC whose cores are all alike: for every process asked, column 0
 //!   came to the process's cycle time to the cycle, and column 1 to less; and what a thread burnt went in column 0 alone, or
-//!   in both once it was put in efficiency mode, to the cycle each time (the tests here do that again). On a PC with both
-//!   kinds of core nothing was run: there was none to run it on. And no other build's kernel was read.
+//!   in both once it was put in efficiency mode, to the cycle each time (the tests here do that again). Nothing was run on a PC
+//!   with both kinds of core, and only one build's kernel was read.
 //!
 //! So on a PC with both kinds nothing's believed until the PC itself has shown it (`prove`): a thread of ours, kept to an E
 //! core for a few milliseconds and then to a P core, has to turn up in the column that's said to be that kind's, each time.

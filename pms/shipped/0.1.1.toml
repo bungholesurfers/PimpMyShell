@@ -20,7 +20,7 @@ meter_height = "tall"
 theme = "auto"
 
 # Frame-rate cap for the long-running animations (the hot-mic alert): fewer frames, less work for
-# the compositor (on a 240 Hz display, 60 fps took its GPU time for the alert down by ~40%, 30 by ~65%).
+# the compositor (on a fast display, 60 fps took its GPU time for the alert down by ~40%, 30 by ~65%).
 # max_fps applies always (unset: none, the display's full rate); battery_fps while the PC runs on its
 # battery (unset: 30; 0: none). The lower one wins.
 # max_fps     = 60

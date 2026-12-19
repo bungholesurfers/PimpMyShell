@@ -12,7 +12,7 @@
 use std::f32::consts::TAU;
 
 use super::super::bumps::GOLD;
-use super::super::solid::{Ctx, Face, Mesh, Rgb, V3, all, clamp01, color, cube, mix, shade, textured};
+use pms_draw::solid::{Ctx, Face, Mesh, Rgb, V3, all, clamp01, color, cube, mix, shade, textured};
 
 const LINEN: Rgb = [240, 240, 244];
 const INK: Rgb = [224, 48, 36];
@@ -235,8 +235,8 @@ pub(in super::super) fn worm(c: &Ctx, param: [i32; 2], u: f32, v: f32, _o: V3) -
 #[cfg(test)]
 mod tests {
     use super::super::super::bumps::{Sc, graphics_within, halved};
-    use super::super::super::gpu::{Renderer, drawing_with};
-    use super::super::super::solid::Cam;
+    use super::super::super::gpu::{drawing_with, renderer_on};
+    use pms_draw::solid::Cam;
     use super::*;
 
     const NIGHT: Rgb = [6, 6, 16];
@@ -365,7 +365,7 @@ mod tests {
 
     /// The camera from his spot, on a picture of `sc`'s size.
     fn camera(sc: &Sc) -> Cam {
-        super::super::camera(sc, [0.0; 3])
+        super::super::cam::View::home().cam(sc)
     }
 
     /// The flag alone against the night, as the program's camera has it from his spot at `t` seconds: on a set `w` by `h`, or
@@ -456,8 +456,8 @@ mod tests {
     /// PTV's other pictures are held to. And the graphics card drew every one: the cloth's texture has its twin.
     #[test]
     fn the_graphics_card_draws_the_flag_as_solid_does() {
-        let Ok(warp) = crate::straight::warp() else { return };
-        let mut gpu = Some(Box::new(Renderer::on(warp)));
+        let Ok(warp) = pms_draw::straight::warp() else { return };
+        let mut gpu = Some(Box::new(renderer_on(warp)));
         assert!(gpu.as_ref().is_some_and(|g| g.is_ready()), "the shaders compiled");
         let mut drawn = 0;
         for (w, h, fine) in [(640usize, 480usize, true), (320, 240, false), (128, 96, false)] {
@@ -547,7 +547,7 @@ mod tests {
     /// The skater's picture at `ms`, `w` by `h`: a set's, or the feed's (`fine`), before the signal.
     fn program(ms: i64, w: usize, h: usize, fine: bool) -> Vec<Rgb> {
         let sc = Sc::new(w, h);
-        let draw = || super::super::draw(&sc, &super::super::playing(ms)).px;
+        let draw = || super::super::draw(&sc, &super::super::tests::playing(ms)).px;
         if fine { super::super::super::fine::drawing(Some((85, 48)), || graphics_within(80, draw)) } else { draw() }
     }
 
@@ -575,8 +575,8 @@ mod tests {
         println!("the cloth's box (left, top, right, bottom) on the feed, on a set 64 by 48, and on one 128 by 96: {boxes:?}");
         let solid = program(ms, w, h, true);
         save("feed-solid", stacked(&[cut(&solid, w, round, 1), cut(&solid, w, round, 2)]));
-        if let Ok(warp) = crate::straight::warp() {
-            let mut gpu = Some(Box::new(Renderer::on(warp)));
+        if let Ok(warp) = pms_draw::straight::warp() {
+            let mut gpu = Some(Box::new(renderer_on(warp)));
             let on = drawing_with(&mut gpu, || program(ms, w, h, true));
             let counts = gpu.as_ref().map(|g| g.counts());
             println!("the program's picture on the feed: the graphics card drew {counts:?} (drawn, left to solid)");

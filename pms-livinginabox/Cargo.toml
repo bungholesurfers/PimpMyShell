@@ -8,3 +8,6 @@ publish = false
 
 [lib]
 path = "src/lib.rs"
+
+[dev-dependencies]
+png = "0.18.1"

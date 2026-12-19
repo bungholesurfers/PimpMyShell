@@ -62,7 +62,7 @@ pub enum Wad {
 }
 
 fn local() -> PathBuf {
-    PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("PimpMyShell")
+    pms_tap::data_dir()
 }
 
 /// Where games of every kind go, each in a folder of its own.

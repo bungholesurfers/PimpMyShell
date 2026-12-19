@@ -311,9 +311,9 @@ fn ptv_contact_sheets() {
     pin();
     hear();
     let mut gpu = std::env::var_os("PMS_PTV_GPU").map(|_| {
-        let mut r = Box::new(super::gpu::Renderer::default());
+        let mut r = Box::new(super::gpu::renderer());
         if !r.warm() {
-            r = Box::new(super::gpu::Renderer::on(crate::straight::warp().expect("WARP")));
+            r = Box::new(super::gpu::renderer_on(pms_draw::straight::warp().expect("WARP")));
         }
         r
     });
@@ -375,12 +375,12 @@ fn ptv_contact_sheets() {
 
 /// What the drawing for the feed costs the feeds' thread, each thing as it was (the set's drawing at the feed's size, which
 /// is what the feed drew) and as it is now: this thread's cycles (`QueryThreadCycleTime`), the best of a few. Built optimized:
-/// `cargo test --release -p pms --lib -- --ignored what_round_four_costs --nocapture --test-threads=1`.
+/// `cargo test --release -p pms --lib -- --ignored what_the_feeds_drawing_costs --nocapture --test-threads=1`.
 #[test]
 #[ignore = "measures"]
-fn what_round_four_costs() {
+fn what_the_feeds_drawing_costs() {
     use super::bumps::{Rows, Sc};
-    use super::solid::Background;
+    use pms_draw::solid::Background;
     let cycles = super::gpu::cycles;
     // The best of five, in M cycles.
     let best = |f: &mut dyn FnMut()| (0..5).map(|_| {
@@ -395,7 +395,7 @@ fn what_round_four_costs() {
     let rows = || Rows { px: vec![[60, 70, 90]; SCREEN_W * SCREEN_H], w: SCREEN_W as i64, h: SCREEN_H as i64 };
     // The sky, as solid paints it at twice the feed's size when the graphics card can't (its picture on the card: the graphics card's).
     let cam = sc.cam([0.0, 0.4, -3.0], [0.0, -0.2, 0.0], 50.0);
-    let earth = Some(super::solid::norm([0.1, -0.9, 0.38]));
+    let earth = Some(pms_draw::solid::norm([0.1, -0.9, 0.38]));
     let mut out = Vec::new();
     let was = best(&mut || {
         out.clear();
@@ -472,9 +472,9 @@ fn ptv_cuts() {
     hear();
     let now = now_at(57.0);
     let mut gpu = std::env::var_os("PMS_PTV_GPU").map(|_| {
-        let mut r = Box::new(super::gpu::Renderer::default());
+        let mut r = Box::new(super::gpu::renderer());
         if !r.warm() {
-            r = Box::new(super::gpu::Renderer::on(crate::straight::warp().expect("WARP")));
+            r = Box::new(super::gpu::renderer_on(pms_draw::straight::warp().expect("WARP")));
         }
         r
     });
@@ -572,10 +572,10 @@ fn ptv_cuts() {
 
 /// What the motion graphics cost the thread that draws them, a picture each, at the card's size (fine) and a set's: this
 /// thread's cycles (`QueryThreadCycleTime`), the best of five. Built optimized:
-/// `cargo test --release -p pms --lib -- --ignored what_round_six_costs --nocapture --test-threads=1`.
+/// `cargo test --release -p pms --lib -- --ignored what_the_motion_graphics_cost --nocapture --test-threads=1`.
 #[test]
 #[ignore = "measures"]
-fn what_round_six_costs() {
+fn what_the_motion_graphics_cost() {
     let cycles = super::gpu::cycles;
     let best = |f: &mut dyn FnMut()| (0..5).map(|_| {
         let c = cycles();

@@ -309,7 +309,7 @@ fn visual_studio() -> Result<VisualStudio> {
         .ok_or_else(|| no_visual_studio("vswhere finds no Visual Studio with the C++ tools for x64"))?;
     let version = ask(&["-path", &path.to_string_lossy(), "-property", "installationVersion"]).unwrap_or_default();
     let major: u32 = version.split('.').next().and_then(|m| m.parse().ok()).ok_or_else(|| no_visual_studio(&format!("{} says no version", path.display())))?;
-    // CMake's generator for each: GitHub's runners have 2022's, and this PC 2026's.
+    // CMake's generator for each Visual Studio: GitHub's runners have 2022's.
     let generator = match major {
         17 => "Visual Studio 17 2022",
         18 => "Visual Studio 18 2026",

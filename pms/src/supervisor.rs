@@ -1,6 +1,6 @@
 //! `pmsd.exe` keeps the daemon going: started without `--worker`, it's a small supervisor that starts `pmsd.exe --worker`, the
-//! daemon itself, and waits on it. Windows' own restart after a crash (RegisterApplicationRestart) was tried first, and on this
-//! Windows (26300) it didn't start a crashed pmsd again, after a panic or an access violation: so this does it.
+//! daemon itself, and waits on it. Windows' own restart after a crash (RegisterApplicationRestart) was tried first, and it
+//! didn't start a crashed pmsd again, after a panic or an access violation: so this does it.
 //!
 //! - The daemon ends with 0 (Exit, `pms daemon stop`, the installer, a daemon already running): the supervisor ends too.
 //! - With 1, which is what Task Manager's End task and taskkill leave: ended on purpose, so it's left ended, as the watchdog does for

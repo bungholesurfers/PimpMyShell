@@ -395,8 +395,8 @@ impl Command {
 
 /// Held while a helper's being started, from the moment its pipes' ends are made until they're closed here: they're
 /// inheritable meanwhile, as the handle list wants. A process started some other way (std::process::Command), which inherits
-/// every inheritable handle there is, would get them too, and hold a helper's pipe open after the helper had ended (seen
-/// 2026-11-25: with one started every 100 ms or so, every helper's output pipe stayed open after it, until that process ended).
+/// every inheritable handle there is, would get them too, and hold a helper's pipe open after the helper had ended
+/// (with one started every 100 ms or so, every helper's output pipe stayed open after it, until that process ended).
 /// So everything in PimpMyShell that starts a process some other way does it through `apart`.
 static HANDING_OVER: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -424,6 +424,27 @@ impl Shared {
     }
 }
 
+/// Puts a copy of `handle`, this process's, in `process` (one this process started, so that it may), with the same rights: the number
+/// it has it by there. For handing a helper what it can't make or open itself, sandboxed: the screen it draws on, the console's
+/// process. Closed there with whatever takes it up.
+pub fn hand_to(process: RawHandle, handle: usize) -> Result<usize, String> {
+    let mut theirs = null_mut();
+    if unsafe { DuplicateHandle(GetCurrentProcess(), handle as Handle, process as Handle, &mut theirs, 0, 0, DUPLICATE_SAME_ACCESS) } == 0 {
+        return Err(format!("handing a handle over: {}", std::io::Error::last_os_error()));
+    }
+    Ok(theirs as usize)
+}
+
+/// Hands `handle`, which is process `from`'s, to process `to`, for it to use as its own: the number it has it by there. For one
+/// helper's surface that another shows, neither of which can reach the other's process.
+pub fn pass(from: RawHandle, handle: usize, to: RawHandle) -> Result<usize, String> {
+    let mut theirs = null_mut();
+    if unsafe { DuplicateHandle(from as Handle, handle as Handle, to as Handle, &mut theirs, 0, 0, DUPLICATE_SAME_ACCESS) } == 0 {
+        return Err(format!("passing a handle on: {}", std::io::Error::last_os_error()));
+    }
+    Ok(theirs as usize)
+}
+
 /// A helper that's been started. Dropped, it's ended, with everything in its job (unless it was started not to be).
 pub struct Child {
     process: Owned,
@@ -435,8 +456,24 @@ pub struct Child {
 }
 
 impl Child {
+    /// One that another process started and handed over (`hand_to`): its process, its job and what it writes on its stderr, by
+    /// the numbers this process has them by. Taken as the one that started it has it: ended when this is dropped, if its job ends
+    /// with its last handle, which may be this one.
+    ///
+    /// # Safety
+    /// Each number is a handle of this process's, of what it says it is, that nothing else will close.
+    pub unsafe fn adopt(process: usize, job: usize, pid: u32, stderr: Option<usize>) -> Child {
+        let stderr = stderr.map(|h| unsafe { File::from_raw_handle(h as RawHandle) });
+        Child { process: Owned(process as Handle), job: Owned(job as Handle), pid, stdin: None, stdout: None, stderr }
+    }
+
     pub fn id(&self) -> u32 {
         self.pid
+    }
+
+    /// Its job, for handing over with it (`hand_to`): valid for as long as this is.
+    pub fn job(&self) -> RawHandle {
+        self.job.0
     }
 
     /// Its process, for asking about (how much memory, its token): valid for as long as this is.
@@ -887,7 +924,7 @@ mod tests {
         let (open, helpers, theirs) = held_open(true, 3);
         assert!(helpers > 5 && theirs > 10, "{helpers} helpers, {theirs} others");
         assert_eq!(open, 0, "{open} of {helpers} helpers' pipes stayed open after them");
-        // And the same, not `apart`, does get them (5 of 5 here, 2026-11-25): else this would measure nothing.
+        // And the same, not `apart`, does get them: else this would measure nothing.
         let (open, helpers, _) = held_open(false, 3);
         assert!(open > 0, "none of {helpers} helpers' pipes stayed open, even without `apart`");
     }

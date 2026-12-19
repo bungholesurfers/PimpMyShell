@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use super::super::solid::Rgb;
+use pms_draw::solid::Rgb;
 
 /// The palette's last place is what's see-through.
 const CLEAR: u8 = 255;

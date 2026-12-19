@@ -8,7 +8,7 @@ float3 norm3(float3 a) {
 }
 
 // Space through a camera (PaintR, PaintU and PaintA: which ways its picture's across, up and ahead, with its width, height and
-// how far the picture is from it in its pixels): stars (unless PaintI.z), and Earth over them (earth.hlsl's, if PaintI.w).
+// how far the picture is from it in its pixels): stars (unless PaintI.z).
 float3 sky_at(float fx, float fy) {
     float rw = PaintR.w, rh = PaintU.w, big_f = PaintA.w;
     float across = (fx + 0.5 - rw / 2.0) / big_f;
@@ -26,15 +26,11 @@ float3 sky_at(float fx, float fy) {
     }
     if (PaintI.z != 0)
         n = 0;
-    float3 out_c = n > 252 ? float3(230, 230, 245) : (n > 249 ? float3(110, 112, 140) : float3(4, 6, 16));
-    // (To the nearest whole number, as solid has it.)
-    if (PaintI.w != 0)
-        out_c = floor(clamp(earth_over(out_c, earth_way(fx, fy), 1.0 / big_f, 2.0) + 0.5, 0.0, 255.0));
-    return out_c;
+    return n > 252 ? float3(230, 230, 245) : (n > 249 ? float3(110, 112, 140) : float3(4, 6, 16));
 }
 
-// The sky as the feed draws it (bumps.rs's `FineSky`, to the same arithmetic): soft stars in their cells of a cube's faces, and
-// Earth over them (earth.hlsl's, if PaintI.w); no stars, if PaintI.z.
+// The sky as the feed draws it (bumps.rs's `FineSky`, to the same arithmetic): soft stars in their cells of a cube's faces; none, if
+// PaintI.z.
 float3 fine_sky_at(float fx, float fy) {
     float rw = PaintR.w, rh = PaintU.w, big_f = PaintA.w;
     float across = (fx + 0.5 - rw / 2.0) / big_f;
@@ -68,9 +64,22 @@ float3 fine_sky_at(float fx, float fy) {
         float k = exp(-dot(gap, gap) / (r * r)) * (bright ? 1.0 : 0.65) * (0.65 + 0.35 * (noise4(face, iu, iv, 64) / 255.0));
         c = c + ((bright ? float3(236, 238, 252) : float3(176, 182, 214)) - c) * k;
     }
+    return c;
+}
+
+// Either (the feed's, if PaintI.y), and Earth over it (earth.hlsl's, if PaintI.w): asked for here alone, as the compiler writes Earth
+// out again, and takes a second over it, everywhere it's asked for.
+float3 space_at(float fx, float fy) {
+    bool fine = PaintI.y != 0;
+    float3 c;
+    if (fine)
+        c = fine_sky_at(fx, fy);
+    else
+        c = sky_at(fx, fy);
     if (PaintI.w != 0)
-        c = earth_over(c, earth_way(fx, fy), px, 2.0);
-    return floor(clamp(c + 0.5, 0.0, 255.0));
+        c = earth_over(c, earth_way(fx, fy), 1.0 / PaintA.w, 2.0);
+    // (To the nearest whole number, as solid has it.)
+    return fine || PaintI.w != 0 ? floor(clamp(c + 0.5, 0.0, 255.0)) : c;
 }
 
 // bumps.rs's `striped`: how much of the span from a to b is in a stripe, the stripes from each whole number to `duty` past it.
@@ -186,7 +195,7 @@ float3 backdrop(int2 p) {
         return ((int)((a / (2.0 * 3.14159265)) * PaintF.y + 100.0) & 1) != 0 ? unpacked((uint)PaintI.y) : unpacked((uint)PaintI.z);
     }
     case 4:
-        return PaintI.y != 0 ? fine_sky_at(fx, fy) : sky_at(fx, fy);
+        return space_at(fx, fy);
     case 5:
         return PaintI.y != 0 ? fine_synthwave_at(fx, fy) : synthwave_at(fx, fy);
     case 6:

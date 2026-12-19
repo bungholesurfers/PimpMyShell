@@ -33,8 +33,8 @@ it needs the real thing to be there.
 
 - **A 64-bit Intel or AMD PC.** Not Windows on Arm yet: Explorer there can't load the part of PimpMyShell that goes
   inside it, so the installer says no instead of installing something that would do nothing.
-- **One screen** is what it's been tried on. With several, it dresses one taskbar, and we haven't yet been able to
-  check that it's always the main screen's. If it picks the wrong one for you, [tell us][issues].
+- **Several screens:** it dresses one taskbar, and we haven't yet been able to check that it's always the main
+  screen's. If it picks the wrong one for you, [tell us][issues].
 - **Taskbar replacements** can't work with it: ExplorerPatcher or StartAllBack with their classic taskbar on, Start11's
   taskbar, or a bar of its own like RetroBar, Cairo or Seelen UI. There's nothing to hook, and nothing we can do about
   that. PimpMyShell tells you so once and lays low. Switch back to the Windows 11 taskbar and it picks up by itself.
@@ -103,7 +103,7 @@ changes where it starts and stops, or turns that off.
 | 2 | The test card |
 | 3 | The crab, bouncing around and changing color, as a DVD player's logo does when it's left alone |
 | 4 | Static |
-| 5 | THC, The Hustle Channel: local weather of the sort cable boxes had, off a PimpCast box that crashes now and then. Your own weather once you've chosen your place, below; until then, it's always going to rain |
+| 5 | THC, The Hustle Channel: local weather around the clock, after Weatherscan (The Weather Channel's local forecasts, looped all day by an IntelliStar at the cable company), off a PimpCast box that crashes now and then. Your own weather once you've chosen your place, below; until then, it's always going to rain |
 | 37 | Number One: the International Space Station's urine tank, live, below |
 | 304 | The PIMPBOX: a game console plugged into your TVs. POOM (room) plays Doom's games on it, and ROCK, Cro-Mag Rally's port, races on it |
 | 401 | P&D, Pump & Dump: business news of the 2000s, only crazier, and its show BAD MONEY, whose host is wrong on purpose. Below |
@@ -168,18 +168,28 @@ Channel 37 is the ISS's urine tank. An astronaut skates a park on the moon, a fl
 over him as the station sees it from where it is right now, lit by the real sun, its cities lit at night, a ring world of
 Halo's size hanging over Illinois. The tank's number is big in the corner over a sight glass that fills with it: amber when it's nearly full, a mug of FRESH BREW while the urine
 processor is distilling it, grey with LOS while the station's between ground stations (TECHNICAL DIFFICULTIES first, then how
-long it's been gone, and a tin can on a string), and he answers a rise and a flush. Most of the time he does tricks on the
-spot, each named as he does it, with points; now and then he skates a line through the park, and now and then he bails; every
-few hours a ship comes for a sample of the tank. PTV's shows open with a title card of their own and carry a TV rating, as a
+long it's been gone, and a tin can on a string), and he answers a rise and a flush. It's a skating game playing itself, the kind
+there was in 2001: two minutes against the clock in a park of ramps, bowls, ledges and rails, a combo of tricks named and counted as
+he strings it together and lost when he bails; then he rolls home to goof off on the spot, or gets off his board for a drink at the
+kiosk, and goes again. Others skate the park with him, and they do run into each other. Every few hours a ship comes for a sample of the tank. PTV's shows open with a title card of their own and carry a TV rating, as a
 network's did, and whatever PTV plays hands back to the skater with a sweep of the channel's colours. Click the picture for the station's other water, the waste water and the drinking water, five
 seconds each. The remote has the rest beside it: what the processor's doing and for how long, and when it last heard.
 
 The park is in a town on the moon: a road with its shops and its traffic, cars on wheels and flying ones crossing the sky at
 every height, the space agencies' buildings (parodies, JPEEL's among them), screens the size of skyscrapers across the city, and
-people about. The sun moves over it as it really does, so a night there lasts two weeks: the floodlights, the streetlights and
-the windows come on at dusk, his helmet's lamps come on in the dark corners, and the light of the lamps and the sun bounces off
-the park as it would. That's worked out on your graphics card (on the processor if it can't be), a few seconds after the TV comes
-on and again as the light moves, and kept for the next start. The remote says what it's doing, and has a key to switch it off.
+people about. The sun moves over it as it really does, so a night there lasts two weeks; the floodlights, the streetlights and
+the windows are never off, his helmet's lamps come on in the dark corners, and the light of the lamps, the sun and whatever glows
+(the windows, the signs) bounces off the park as it would. Everybody on a board casts a shadow, from the sun and from each lamp
+near enough to show one. That's worked out on your graphics card (on the processor if it can't be), a few seconds after the TV comes
+on and again as the light moves, and kept for the next start, with a meter up under the clock while it's at it. The remote says what it's doing, and has a key to switch it off.
+
+The town's yours to change. Beside your settings, in `%APPDATA%\PimpMyShell\ptv`, are four pairs of files: the far city, the
+park's floodlights, the traffic, and the skate park's level, where everything in it is and how big. `city.defaults.toml` and the
+others like it are PimpMyShell's own, with every setting there is and a word on each; they're written again whenever they're not
+what this version has built in, so don't edit them. `city.toml` and the others like it are yours: what you put there is used in
+place of the same setting in the defaults, and PimpMyShell never writes them once they're there. A change shows a few seconds
+after it's saved (after a change to the park or the level, once its light's worked out again). One that can't be used is left out,
+its defaults taken, and the log says why.
 
 The numbers are NASA's own ISSLive! telemetry, by way of [Lightstreamer](https://lightstreamer.com/), and the idea is [pISSStream](https://github.com/Jaennaet/pISSStream)'s, by Jaennaet
 (none of its code). It's on unless you switch it off in Settings > TV; it goes online for them, in the background, through the
@@ -248,7 +258,7 @@ wall, the squeeze toys and his pompadour, filmed from five cameras round the set
 A Twatch TV is a 16:9 flat-screen set that keeps an eye on your favorite Twitch channels, in the order you put them, and plays the
 best one that's live as live video in the taskbar. It's off until you turn it on in Settings > Twatch TV, and there's no sign-in,
 API key or client ID. Pointing at the set brings up its remote: what's on and how well it's playing, power, sound (off to begin
-with), channel up and down, and your favorites, live ones lit. Clicking the picture opens the channel.
+with), channel up and down, and your favorites, live ones lit. Its Twitch page key opens the channel in your browser.
 
 - Your favorites live beside your settings, in `pms-twatch-watchlist.txt`: one channel per line, best first, as names, @names or
   twitch.tv links, with `#` for comments. A line that can't be a channel is skipped and pointed out, and the rest carry on.
@@ -287,6 +297,17 @@ with), channel up and down, and your favorites, live ones lit. Clicking the pict
 - A muted set's sound isn't played at all, not even silently: it's left out of what the player's given, which takes a third
   off what the set costs your processor. Unmuting brings it back in a moment.
 - An ad break that Twitch puts in a stream plays like the rest of it.
+- Twaterama shows every TwaTV that's playing big, over everything, and the TVs with them (a TV's channel 4:3, with the set
+  itself small in the corner): they fly up out of the taskbar while the rest of the screen fades to black, and line up in a dark
+  room, the one you picked in the middle with its sound on. Tab sees them another way: in a row, in a grid, in a mosaic that covers
+  the screen edge to edge (the one you picked the biggest, where they can't all be one size), or floating (Settings says which
+  first). The arrow keys or the mouse wheel go along them, Enter or a click fills the screen with one, and Esc, a right
+  click or another window goes back. Other displays show the ones either side of it. Every set keeps playing, a set that goes off
+  leaves, and one that comes on joins. Each stream plays as well as its size on your display needs, from Twaterama's quality up. It opens from a
+  TwaTV's remote, a double click on a TwaTV or a TV, keys of your own from anywhere (Settings > Twatch TV; there are none at
+  first, as every other program would lose them), and `pms twaterama`. While it's open, the streams play at 720p60, or what
+  Settings says, and go back as you leave. It's `pms-twaterama.exe`, a sandboxed program of its own, shown the pictures the
+  player and the TVs draw, so no video goes through it.
 - If Windows' Media Engine can't play a stream, Windows' older player does, which costs more: a small blue light shows in
   the set's top right corner, and the remote says so.
 - As more favorites go live and their streams start, more sets appear, and go away afterwards: up to three, unless you say otherwise (none to nine).
@@ -405,13 +426,14 @@ What it touches, all under your own user (no admin, no services, no drivers):
 - **`%APPDATA%\PimpMyShell`**: `pms.toml`, `pms.toml.bak` (the settings window's copy of it from before its first save),
   `pms.toml.full.bak` (the whole file, from before it held only your changes), `pms.toml.last-good` (the last settings that
   loaded), `pms-twatch-watchlist.txt` (your Twatch TV favorites), `pms-network.toml` (a proxy, and what goes through it), `pms-thc-place.toml` (where THC's weather is for),
-  `tv.txt` and `twatch.txt` (each TV's channel, power and sound, as you left them: they go with the sets named in `pms.toml`).
+  `tv.txt` and `twatch.txt` (each TV's channel, power and sound, as you left them: they go with the sets named in `pms.toml`),
+  and `ptv` (PTV's town: each file of yours beside its `.defaults.toml`, which PimpMyShell writes afresh).
   Your favorites, network settings and THC's place are kept out of `pms.toml` so that you can share it for help without them. A setting in
   `pms.toml` that can't be used (misspelled, one an older version knew, or a value that isn't one of the choices, is out of
   range, isn't a color or is the wrong kind) goes back to its default, or is left out, and the rest loads. A notification says
   so, and Settings marks each in red, with its page.
 - **`%LOCALAPPDATA%\PimpMyShell`**: this PC's own files: `logs` (`daemon.log` and `tap.log`, each line timed in UTC, as
-  `2026-11-09T18:21:33.512Z`, which says nothing of where you are; Settings > Logs lists what else they can say about you.
+  `2001-02-03T04:05:06.789Z`, which says nothing of where you are; Settings > Logs lists what else they can say about you.
   Each is rotated at 1 MB with two
   older generations kept, `daemon.1.log` and `daemon.2.log`; about 3 MB each at most. They're here, not in the roaming
   profile, as they're about this PC and written all the time: where the roaming folder is redirected to a network share,
@@ -420,11 +442,13 @@ What it touches, all under your own user (no admin, no services, no drivers):
   dump of the taskbar's visual tree), `update-checked.txt` (when updates were last checked), `taskbar-told.txt` (whose
   replaced taskbar we've explained, so that it's only once), `welcomed.txt` (the welcome has been offered), `pms-128.png`,
   `tray-pinned.txt`, `seashell-carried-over.txt` (SeaShell's settings have been brought over once, and never come back),
-  `skate-light.bin` (Number One's park lit, as last worked out, about 1.5 MB), `novideo` (NOVIDEO's: Lena's TIFF once you've
+  `studio` (the TVs' own: `skate-light.bin`, Number One's park lit, as last worked out, about 11 MB, and `shaders`, what the
+  graphics card draws them with, compiled once a version: P&D's studio, PTV and its light, and the pop-out's composite signal;
+  the only folder the studio's sandbox may write in but the console's), `novideo` (NOVIDEO's: Lena's TIFF once you've
   said yes, the room and its photograph as traced, your answer, and PNGs of them),
   `vidya` (games, each in a folder of its own: `vidya\poom` is POOM's, with its games in `wads` and its settings and
   saved games; `vidya\rock` is ROCK's, with its `Data`, its license and its `saves`; and `vidya\pimpbox\shaders` is the
-  console's compiled shader), `shaders` (those P&D's pop-out feed draws its studio with on the graphics card, compiled once a version), `streamlink`, and `tap\pms_tap-<stamp>.dll` (the TAP as Explorer loads it: see [Getting in](ARCHITECTURE.md#getting-in-initializexamldiagnosticsex)).
+  console's compiled shader), `streamlink`, and `tap\pms_tap-<stamp>.dll` (the TAP as Explorer loads it, a second name for `pms_tap.dll` or a copy of it: see [Getting in](ARCHITECTURE.md#getting-in-initializexamldiagnosticsex)).
 - **`%TEMP%\pms-update`**: a downloaded update, until it's installed.
 
 It reads, but never writes, the notification database (`wpndatabase.db`), to get a toast's full content.
@@ -455,10 +479,12 @@ same from a console.
 
 **Uninstalling:** Settings > Apps > PimpMyShell. The uninstaller stops the daemon (stock taskbar and banners back),
 removes the Run value and its Task Manager startup mark, the notification registration, the helpers' sandboxes (their
-containers, and those of any other copy of PimpMyShell whose folder is gone, with the permissions given for them), `%TEMP%\pms-update`, and the
-logs, `tree.txt`, `update-checked.txt` and `taskbar-told.txt` (each by its exact name). It keeps `pms.toml` (your config, in
-`%APPDATA%\PimpMyShell`), and `banners.txt` in `%LOCALAPPDATA%\PimpMyShell`, along with small leftovers (`pms-128.png`,
-`tray-pinned.txt`, the `tap` folder). Delete those folders by hand if you want them gone. A TAP stays loaded, inert, in the running explorer until explorer restarts or you sign out: it's a hard link to the installed DLL, not a copy, so it takes no room and no writing, and it lets an update replace that DLL while Explorer still has it open.
+containers, and those of any other copy of PimpMyShell whose folder is gone, with the permissions given for them), `%TEMP%\pms-update`, and
+whatever of PimpMyShell's own is in `%LOCALAPPDATA%\PimpMyShell`, each file by its exact name: the logs, what it fetched and
+can fetch again (Streamlink, the free WADs and the speed demos, ROCK's data, Lena), what it worked out and would work out again
+(compiled shaders, the park's light, NOVIDEO's room, the Twatch favorites' pictures), and its notes to itself. What's yours
+stays: your settings, in `%APPDATA%\PimpMyShell` (with PTV's files of yours; their defaults go), your saved games, a WAD you put
+there yourself, NOVIDEO's answer, and `banners.txt`. Delete those folders by hand if you want them gone. A TAP stays loaded, inert, in the running explorer until explorer restarts or you sign out: it's usually a hard link to the installed DLL, so it takes no room and no writing, and it lets an update replace that DLL while Explorer still has it open (where a link can't be made, a copy).
 
 ## How it works
 
@@ -466,7 +492,9 @@ The Windows 11 taskbar is a system XAML (`Windows.UI.Xaml`) island hosted inside
 "TAP") into that process through the front door Microsoft built for Visual Studio's Live Visual Tree, and edits the
 taskbar's element tree from inside. A daemon in your session, `pmsd.exe`, reads your settings, samples the counters, watches
 the mic and your notifications, and tells the TAP what to draw, over a named pipe that it uses only once it has checked
-that your own taskbar's process is the one serving it.
+that your own taskbar's process is the one serving it. The TVs are drawn in a process of their own, `pms-studio.exe`, which
+the daemon starts while there's a TV on the taskbar, in a sandbox of its own: it may write only in the TVs' folder and the
+console's, never goes online, and starts nothing itself.
 
 [ARCHITECTURE.md](ARCHITECTURE.md) has all of it: the crates, how the DLL gets in and what it does there, the pipe and its
 checks, the daemon's loop, where the meter numbers come from, the hot mic, device names, toasts, the watchdog and the
@@ -487,6 +515,8 @@ cargo xtask installer    build, then pack target\installer\pms-setup-VERSION.exe
 cargo xtask art          render the icons and the installer's pictures from art\ (the results are checked in)
 cargo xtask pgo [SECS]   profile-guided build: instrument, train on this very taskbar (default 240 s), merge, build
 cargo xtask sweep        remove what Cargo left in target that nothing uses any more (the builds above do it after themselves)
+cargo xtask look         PTV's park and city drawn into target\look, and again whenever a file in assets\skate is saved
+                         (--rough: the light baked quicker, for a change to the park)
 cargo xtask help         the full list, including the separate pgo-* steps
 ```
 

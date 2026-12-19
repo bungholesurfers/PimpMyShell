@@ -41,6 +41,11 @@ impl Program {
 }
 
 impl Cartridge {
+    /// The one `said` says (as `said` has it).
+    pub fn from_said(said: &str) -> Cartridge {
+        if said == ROCK { Cartridge::Rock } else { Cartridge::Poom(PathBuf::from(said)) }
+    }
+
     /// As the console's told it: the IWAD's path, or `rock`.
     pub fn said(&self) -> std::ffi::OsString {
         match self {
@@ -477,6 +482,13 @@ pub fn next(all: &[Cartridge], now: Option<&Cartridge>, back: bool) -> Option<Ca
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cartridge_comes_back_as_it_was_said() {
+        for c in [Cartridge::Rock, Cartridge::Poom(PathBuf::from(r"C:\games\poom\wads\freedoom1.wad"))] {
+            assert_eq!(Cartridge::from_said(&c.said().to_string_lossy()), c);
+        }
+    }
 
     #[test]
     fn the_choice_says_rock_on_its_first_line_only() {

@@ -1,8 +1,8 @@
 //! Number One's picture, and the channel's graphics over it. The picture's the skater's (skate/): an astronaut on a skateboard in
 //! a skate park on the Moon, in 3D, Earth in his sky, and his HUD, which has the urine tank on it, its number big and a sight glass
 //! under it filled to the level. What a picture's drawn from is here (`Scene`), and `draw` puts the two together. Until the
-//! skater, the picture was drawn here too: an astronaut in pixel art beside the flag he'd planted, the flag the tank, after the
-//! design's Python mock-up, which is 64 by 48; the graphics are still laid out in that mock's units (`Paint`).
+//! skater, the picture was drawn here too: an astronaut in pixel art beside the flag he'd planted, the flag the tank, after a
+//! 64-by-48 pixel-art design; the graphics are still laid out in its units (`Paint`).
 //!
 //! Drawn at the screen's own size, as the TVs ask: each of the mock's units is as many pixels as fit, so a bigger taskbar gets
 //! more detail, not bigger pixels. The letters and the bug are in whole pixels: one a dot below twice the mock's size, two from
@@ -299,6 +299,10 @@ pub struct Scene {
     /// The signal's gone, after the slide: the whole picture's the stand-by card (standby.rs), its title's two lines and the
     /// words under them.
     pub stand_by: Option<[String; 3]>,
+    /// The park's still being made ready (skate/making.rs): the whole picture's how that's getting on.
+    pub making: Option<Making>,
+    /// The park's light's being worked out (skate/gi.rs), for its meter: how far, in hundredths, and at what.
+    pub working: Option<(u8, super::skate::gi::At, super::skate::gi::Device)>,
     /// Which way the tank last went, by the number, as a ticker has it.
     pub trend: Option<Trend>,
     /// The station's other readings, for the bottom line where there's room for it.
@@ -316,7 +320,21 @@ impl Scene {
     pub(crate) fn same_on_a_set(&self, other: &Scene) -> bool {
         self == other || Scene { stats: other.stats.clone(), ..self.clone() } == *other
     }
+
+    /// The same with its captions taken off, as a break begins: the lower third or UP NEXT (what's next is on), a video's credit, and
+    /// what they had lit on the card's bottom line.
+    pub(crate) fn uncaptioned(&self) -> Scene {
+        Scene { lower: None, call: None, credit: None, stats: Stats { spot: None, ..self.stats.clone() }, ..self.clone() }
+    }
 }
+
+/// The park being made ready: how much of it is, in hundredths, and the time, in `MAKING_MS` steps, for what moves meanwhile.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Making {
+    pub done: u8,
+    pub step: i64,
+}
+pub(super) const MAKING_MS: i64 = 33;
 
 /// Up or down, as a ticker's arrows say it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -627,6 +645,66 @@ pub(super) fn stand_by(p: &mut Paint, lines: &[String; 3]) {
     }
     for (i, line) in sub.iter().enumerate() {
         say(p, line, sb::SUB_MID, ((sb::SUB.0 + sb::SUB.1 * i as f32) * hf) as i64, small);
+    }
+}
+
+/// The whole picture while the park's made ready: space, and the space agency's worm in it, filling with its red as that gets on,
+/// over a bar that does the same.
+pub(super) fn making(p: &mut Paint, m: Making) {
+    if p.soft {
+        return super::glow::making(p, m);
+    }
+    p.c.fill(SPACE);
+    let (w, h) = (p.c.w as i64, p.c.h as i64);
+    for i in 0..w * h / 110 {
+        let n = i64::from(super::hash(&[i, 71]));
+        let lit = ((n >> 8) + m.step / 5) % 7 != 0;
+        p.set(n % w, (n >> 16) % h, if lit { [112, 118, 150] } else { WHITE });
+    }
+    // The worm's dots, from the first of them.
+    let (first, wide) = (WORM_DOTS[0].0, WORM_DOTS[3].0 + 5 - WORM_DOTS[0].0);
+    let d = (w * 3 / 4 / wide).max(1);
+    let (x0, y0) = ((w - wide * d) / 2, (h - 7 * d) / 2);
+    let lit = wide * i64::from(m.done) / 100;
+    for (x, rows) in &WORM_DOTS {
+        for (cx, cy, red, _) in dots(rows, x - first, 0, RED) {
+            let col = if cx < lit { red } else if cx == lit && m.step / 4 % 2 == 0 { WHITE } else { [44, 40, 58] };
+            fill_box(p, (x0 + cx * d, y0 + cy * d, d, d), col);
+        }
+    }
+    let tall = (d / 2).max(1);
+    fill_box(p, (x0, y0 + 6 * d, wide * d, tall), [44, 40, 58]);
+    fill_box(p, (x0, y0 + 6 * d, wide * d * i64::from(m.done) / 100, tall), PEE);
+}
+
+fn fill_box(p: &mut Paint, (x, y, w, h): (i64, i64, i64, i64), col: Rgb) {
+    for j in y..y + h {
+        for i in x..x + w {
+            p.set(i, j, col);
+        }
+    }
+}
+
+/// Light's color as there's more of it, `k` 0 to 1: a lamp's filament coming up, from a dull red to white.
+pub(super) fn glowing(k: f32) -> Rgb {
+    const UP: [[f32; 3]; 5] = [[120.0, 18.0, 30.0], [220.0, 48.0, 32.0], [255.0, 146.0, 30.0], [255.0, 222.0, 96.0], [255.0, 250.0, 232.0]];
+    let at = k.clamp(0.0, 1.0) * (UP.len() - 1) as f32;
+    let i = (at as usize).min(UP.len() - 2);
+    std::array::from_fn(|c| (UP[i][c] + (UP[i + 1][c] - UP[i][c]) * (at - i as f32)).round() as u8)
+}
+
+/// What the light's being worked out, at the right: a word, and under it a bar as far along as that is. It's clear of where the
+/// channel's number goes (tv.rs): on the first launch, the light's worked out just as a set tunes in.
+pub(super) fn working(p: &mut Paint, (done, ..): (u8, super::skate::gi::At, super::skate::gi::Device)) {
+    const WIDE: i64 = 12;
+    let d = p.dots(1.0);
+    let (right, top) = (p.px(W - 1.0), p.py(14.0));
+    let word = crate::lang::ptv::LIGHT_SHORT.t();
+    p.text(word, right - text_width(word, d), top, d, WHITE, Some(SPACE));
+    fill_box(p, (right - (WIDE + 2) * d, top + 6 * d, (WIDE + 2) * d, 3 * d), SPACE);
+    let lit = (WIDE * i64::from(done) + 50) / 100;
+    for i in 0..WIDE {
+        fill_box(p, (right - (WIDE + 1 - i) * d, top + 7 * d, d, d), if i < lit { glowing(i as f32 / (WIDE - 1) as f32) } else { [52, 54, 72] });
     }
 }
 
@@ -1406,6 +1484,11 @@ fn draw_with(c: &mut Canvas, s: &Scene, graphics: Option<(usize, usize, usize, u
         stand_by(&mut p, lines);
         return overlay_bug(&mut p, s, 0);
     }
+    if let Some(m) = s.making {
+        let mut p = Paint::on(c);
+        making(&mut p, m);
+        return overlay_bug(&mut p, s, 0);
+    }
     // The skater in his park, in 3D, at the scene's moment, with his HUD (skate/); the channel's own graphics over it.
     super::skate::paint(c, s, graphics);
     let mut p = match graphics {
@@ -1413,6 +1496,9 @@ fn draw_with(c: &mut Canvas, s: &Scene, graphics: Option<(usize, usize, usize, u
         None => Paint::on(c),
     };
     overlay(&mut p, s);
+    if let Some(w) = s.working {
+        working(&mut p, w);
+    }
 }
 
 /// The channel's graphics over the picture: the notice, the bottom line, the box over the sky, and in the bottom left the credit,
@@ -1699,10 +1785,8 @@ pub(crate) mod tests {
         // Each of the bug's moves, a frame of it that's no other look.
         let moves = [(Move::Shine, 2), (Move::Flip, 3), (Move::Fill, 5), (Move::Hop, 3), (Move::Float, 2), (Move::Skins, 1), (Move::Drip, 0), (Move::WalkOff, 5), (Move::Headbang, 0)];
         looks.extend(moves.map(|mv| bug(Bug { mv: Some(mv), ..Bug::default() })));
-        // And the skater in the middle of a move, where the rest have him at the rest his round begins with.
-        let busy = |ms: &i64| super::super::skate::busy(*ms, super::super::skate::Mood::Fine, None);
-        let moving = (0i64..).step_by(100).find(|ms| busy(ms) && busy(&(ms + 800))).unwrap_or(0) + 800;
-        looks.push(Scene { skate: super::super::skate::Moment { ms: moving, ..Default::default() }, ..base.clone() });
+        // And the skater a few seconds on.
+        looks.push(Scene { skate: super::super::skate::Moment { ms: base.skate.ms + 4_000, ..Default::default() }, ..base.clone() });
         let pictures: Vec<Vec<u8>> = looks.iter().map(|s| drawn(s, 85, 48)).collect();
         for (i, a) in pictures.iter().enumerate() {
             for (j, b) in pictures.iter().enumerate().skip(i + 1) {
@@ -1711,8 +1795,9 @@ pub(crate) mod tests {
         }
         let has = |px: &[u8], c: Rgb| px.chunks(4).any(|p| [p[2], p[1], p[0]] == c);
         assert!(has(&pictures[1], AMBER) && !has(&pictures[0], AMBER), "nearly full: the sight glass is amber");
-        // The same scene's the same picture, whenever it's drawn.
-        assert_eq!(drawn(&looks[0], 85, 48), pictures[0]);
+        // The same scene's the same picture, drawn again.
+        let last = looks.len() - 1;
+        assert!(drawn(&looks[last], 85, 48) == pictures[last]);
     }
 
     #[test]
@@ -1946,7 +2031,7 @@ pub(crate) mod tests {
             (ys.first().copied().unwrap_or(0), ys.last().copied().unwrap_or(0))
         };
         let ((at_top, at_foot), (lifted_top, lifted_foot)) = (rows(&a, &gone(&plain)), rows(&b, &gone(&lined)));
-        // Lifted by the band's height, which is the package's (5 px a dot on 480 lines since 2026-12-03, when it was 6).
+        // Lifted by the band's height, which is the package's (5 px a dot on 480 lines).
         assert!(at_foot >= 420 && at_top >= 360 && lifted_foot + 24 <= at_foot && lifted_top >= 320, "{at_top}..{at_foot}, lifted {lifted_top}..{lifted_foot}");
     }
 

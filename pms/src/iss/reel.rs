@@ -15,7 +15,7 @@
 //! news, the metal show), pushed on along the top (`push`).
 
 use super::bumps::{FPS, INK, Rows, Sc, WHITE, halved};
-use super::solid::{Effect, Frame, Rgb, V3, add, ease, mul, norm, shade, sub};
+use pms_draw::solid::{Effect, Frame, Rgb, V3, add, ease, mul, norm, shade, sub};
 use super::{Bump, Now};
 use crate::tv::Canvas;
 
@@ -295,7 +295,7 @@ pub(super) fn stamp(rows: &mut Rows, sc: &Sc, word: &str, col: Rgb, big: i64, cx
 // --- Smooth, on the feed --------------------------------------------------------------------------------------------------------
 
 pub(super) fn mix3(a: Rgb, b: Rgb, k: f32) -> Rgb {
-    super::solid::mix(a, b, k)
+    pms_draw::solid::mix(a, b, k)
 }
 
 /// How far (`x`, `y`) is outside a box (left, top, right, bottom) with its corners `r` round: below 0 inside.
@@ -869,7 +869,7 @@ mod tests {
 
     #[test]
     fn the_camera_crews_moves() {
-        use super::super::solid::{Cam, Ctx, all, color, cube};
+        use pms_draw::solid::{Cam, Ctx, all, color, cube};
         // A dolly zoom keeps the subject its size: a box as many pixels across at a narrow lens as at a wide one.
         let wide = |fov: f32| {
             let eye = dolly_zoom([0.0, 0.0, 3.0], [0.0, 0.0, 1.0], 1.6, fov);

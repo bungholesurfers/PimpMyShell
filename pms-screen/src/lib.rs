@@ -89,8 +89,8 @@ struct Header {
     /// A signal picked from the Media Pimper card's View menu (`ask_signal`), plus one, until the feed's taken it: nought, none.
     signal_asked: AtomicU32,
     /// How far the Media Pimper card's picture has been dragged across and down, in pixels, and its wheel turned, since the writer
-    /// last took them (`look`).
-    look: [AtomicI32; 3],
+    /// last took them (`look`); and how far it's been dragged with the other button held (`slide`).
+    look: [AtomicI32; 5],
 }
 
 // The header has to fit in the room before the pixels.
@@ -170,6 +170,11 @@ pub enum Button {
     Attract,
     /// THC's box crashes now, if it's up: the crash key on THC's card beside the remote (FLIP BITS IN ...).
     Crash,
+    /// Twaterama: every TV flown out of the taskbar to be watched big, this one first (a Twatch TV's remote, or a double click
+    /// on one).
+    Twaterama,
+    /// What a Twatch TV's showing, on Twitch, in the browser.
+    TwitchPage,
 }
 
 /// The channels there are, and what a remote calls them.
@@ -264,10 +269,11 @@ pub enum Control {
     Line,
     Trick,
     Reset,
+    Fly,
 }
 
 impl Control {
-    pub const ALL: [Control; 9] = [Control::Camera, Control::Free, Control::FovIn, Control::FovOut, Control::Fish, Control::Pause, Control::Line, Control::Trick, Control::Reset];
+    pub const ALL: [Control; 10] = [Control::Camera, Control::Free, Control::FovIn, Control::FovOut, Control::Fish, Control::Pause, Control::Line, Control::Trick, Control::Reset, Control::Fly];
 
     /// As it's asked for, as a channel.
     pub fn tune(self) -> u32 {
@@ -310,7 +316,7 @@ impl Pick {
 /// The channels whose picture a click pops out into a window of its own, on the desktop.
 pub const POPS_OUT: [u32; 1] = [GAME_CHANNEL];
 
-pub const BUTTONS: [Button; 29] = [
+pub const BUTTONS: [Button; 31] = [
     Button::ChannelUp,
     Button::ChannelDown,
     Button::Shuffle,
@@ -340,6 +346,8 @@ pub const BUTTONS: [Button; 29] = [
     Button::FewerSets,
     Button::Attract,
     Button::Crash,
+    Button::Twaterama,
+    Button::TwitchPage,
 ];
 
 /// For what draws a screen, first thing: Windows keeps the pointer busy for seconds after a program starts, until it asks for its
@@ -510,8 +518,21 @@ impl Screen {
         (self.mapping.0 as usize, self.event.0 as usize)
     }
 
+    /// The event that wakes its writer when it's clicked or pressed (none: 0): handed over with `handles` to a process that can't
+    /// open it by its name.
+    pub fn poke_handle(&self) -> usize {
+        self.poke.0 as usize
+    }
+
     /// The screen whose handles were handed to this process: for drawing on.
     pub fn from_handles(mapping: usize, event: usize) -> Result<Screen, String> {
+        Screen::handed(mapping, event, 0, true)
+    }
+
+    /// The screen whose handles were handed to this process, which can't open it by its name (a sandboxed one: what it names is its
+    /// container's own), as `create` (`draws`: this process is its writer) or `open` would have it. `poke` is the event that wakes
+    /// its writer (`poke_handle`), or 0.
+    pub fn handed(mapping: usize, event: usize, poke: usize, draws: bool) -> Result<Screen, String> {
         let mapping = HANDLE(mapping as *mut _);
         // All of it: a screen made with room for the writer's own pictures has more than the frames'.
         let view = unsafe { MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, 0) };
@@ -523,9 +544,12 @@ impl Screen {
             let _ = unsafe { UnmapViewOfFile(view) };
             return Err("what it was handed is too small for a screen".into());
         }
-        let screen = Screen { mapping, view: view.Value as *mut u8, len, event: HANDLE(event as *mut _), poke: HANDLE::default() };
+        let screen = Screen { mapping, view: view.Value as *mut u8, len, event: HANDLE(event as *mut _), poke: HANDLE(poke as *mut _) };
         if screen.header().magic.load(Ordering::Acquire) != MAGIC {
             return Err("what it was handed isn't a screen".into());
+        }
+        if !draws {
+            return Ok(screen);
         }
         screen.header().writer.store(std::process::id(), Ordering::Relaxed);
         Ok(screen)
@@ -773,8 +797,18 @@ impl Screen {
         self.poke();
     }
 
-    /// How far the picture's been dragged, and its wheel turned, since the last time this was called.
-    pub fn take_look(&self) -> [i32; 3] {
+    /// Says the Media Pimper card's picture was dragged `dx` across and `dy` down with the mouse's other button held: what Number
+    /// One's flying camera slides across and up by.
+    pub fn slide(&self, dx: i32, dy: i32) {
+        for (at, by) in self.header().look[3..].iter().zip([dx, dy]) {
+            at.fetch_add(by, Ordering::Relaxed);
+        }
+        self.poke();
+    }
+
+    /// How far the picture's been dragged, its wheel turned, and it's been dragged with the other button, since the last time this
+    /// was called.
+    pub fn take_look(&self) -> [i32; 5] {
         std::array::from_fn(|k| self.header().look[k].swap(0, Ordering::Relaxed))
     }
 

@@ -1,20 +1,18 @@
 //! Signs of life round the park: what says it's a place people come to, and come back to, rather than a set built for
-//! him. Where the home shot and the cameras round his spot see it, between the kiosk and the vert, out of everybody's way:
+//! him. Along the north, where people sit and watch (where the level's `props` has them):
 //!
-//! - **The porta-pod**: a blue plastic booth by the vert's deck, its door to the park, a moon on it, OCCUPIED in red over the door
-//!   (somebody's in), a lamp over it; and somebody waiting outside, from foot to foot (street.rs's locals).
-//! - **The hot dog cart**: SPACE DOGS, its umbrella striped, a lamp under it, the dog on its side; a bin by it.
-//! - **A rack of boards** by the bench, three leant on it; **a bike rack** with two fat-tyred bikes by the vending machines.
+//! - **The porta-pod**: a blue plastic booth, its door to the park, a moon on it, OCCUPIED in red over the door, a lamp over it;
+//!   where he goes when he has to, and now and then somebody waiting outside.
+//! - **The hot dog cart**: SPACE DOGS, its umbrella striped, a lamp under it, the dog on its side; whose it is behind it.
+//! - **A rack of boards**, three leant on it; **a bike rack** with two fat-tyred bikes.
 //! - **The park's rules**, on a board on two posts, as a council puts up: helmets on, no skating on the lander, and so on.
 //! - **What's left about**: cans and cups by the bins, a pizza box on the picnic table, a helmet left on the bench.
-//!
-//! The locals themselves (the waiting one, a pair at each picnic table, one on their phone) move, so they're street.rs's.
 
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
-use super::super::solid::{Mesh, Rgb, Side, V3, all, color, cube, one};
+use pms_draw::solid::{Mesh, Rgb, Side, V3, all, color, cube, one};
 use super::brands::{Set, Wall, disc, rounded};
-use super::park::{STEEL, beam, polygon, quad};
+use super::park::{STEEL, beam, polygon, put_at, quad};
 use super::rig::{Xf, put};
 use super::shops::{RED, WARM};
 
@@ -28,28 +26,19 @@ const BIKE: [Rgb; 2] = [[40, 150, 220], [230, 210, 60]];
 const TYRE: Rgb = [30, 30, 34];
 const SIGN: Rgb = [28, 92, 58];
 
-/// Where things stand (x, z): the porta-pod (its door's middle, the door to -z), who waits by it is street.rs's; the cart; the
-/// rack of boards; the bike rack; the rules board.
-pub(super) const POD_AT: [f32; 2] = [-10.2, 31.0];
-const CART_AT: [f32; 2] = [4.4, 33.4];
-const BOARDS_AT: [f32; 2] = [6.4, 30.6];
-const BIKES_AT: [f32; 2] = [4.0, 25.2];
-const RULES_AT: [f32; 2] = [-8.6, 34.6];
-
 /// All of it onto `m` (dress.rs's `dress`).
 pub(super) fn life(m: &mut Mesh) {
-    porta_pod(m);
-    cart(m);
-    boards(m);
-    bikes(m);
-    rules(m);
+    for (name, build) in [("pod", porta_pod as fn([f32; 2], &mut Mesh)), ("cart", cart), ("boards", boards), ("bikes", bikes), ("rules", rules)] {
+        for ([x, _, z], _) in put_at(name) {
+            build([x, z], m);
+        }
+    }
     left_about(m);
 }
 
 /// The porta-pod: a booth 1.2 by 1.2 and 2.3 tall, its roof a pale dome-ish cap, its door to the park with a moon cut in it and a
 /// handle, OCCUPIED lit red over it, a lamp over that, a vent pipe up its back.
-fn porta_pod(m: &mut Mesh) {
-    let [x, z] = POD_AT;
+fn porta_pod([x, z]: [f32; 2], m: &mut Mesh) {
     let (hw, hd, high) = (0.6f32, 0.6f32, 2.25f32);
     m.extend(cube([x - hw, 0.0, z - hd], [x + hw, high, z + hd], one(Side::Front, color([70, 128, 210]), color(POD)), false));
     // The roof: a slab and a low cap.
@@ -71,14 +60,14 @@ fn porta_pod(m: &mut Mesh) {
     beam([x + 0.3, high, z + hd - 0.12], [x + 0.3, high + 0.55, z + hd - 0.12], 0.04, [40, 40, 46], m);
     // A step at its door, and a WORM sticker on its side, toward the camera's right.
     m.extend(cube([x - 0.5, 0.0, z - hd - 0.25], [x + 0.5, 0.08, z - hd], all(color([90, 90, 98])), false));
-    let side = Wall { at: [x + hw, 0.0, z], across: [0.0, 0.0, -1.0], up: [0.0, 1.0, 0.0], n: [1.0, 0.0, 0.0] };
+    let side = Wall { at: [x + hw, 0.0, z], across: [0.0, 0.0, 1.0], up: [0.0, 1.0, 0.0], n: [1.0, 0.0, 0.0] };
     side.fill(&rounded(-0.28, 1.3, 0.28, 1.52, 0.04), 0.01, color([248, 248, 250]), m);
     Set { cap: 0.1, weight: 0.2, gap: 0.12, lean: 0.0 }.words(&side, "WORM", [0.0, 1.36], 0.02, color([226, 40, 46]), m);
 }
 
 /// The hot dog cart: a box on two wheels and a leg, its handle out the back, a steel top with a lid and the bun warmer, a striped
 /// umbrella on a pole, SPACE DOGS along its front and the dog, a warm lamp under the umbrella.
-fn cart(m: &mut Mesh) {
+fn cart([x, z]: [f32; 2], m: &mut Mesh) {
     let mut c: Mesh = Vec::new();
     c.extend(cube([-0.9, 0.35, -0.4], [0.9, 1.0, 0.4], one(Side::Top, color(STEEL), color(CART)), false));
     c.extend(cube([-0.9, 1.0, -0.42], [0.9, 1.04, 0.42], all(color(STEEL)), false));
@@ -113,11 +102,11 @@ fn cart(m: &mut Mesh) {
     front.fill(&rounded(-0.32, 0.42, 0.32, 0.6, 0.09), 0.01, color([222, 160, 84]), &mut c);
     front.fill(&rounded(-0.38, 0.47, 0.38, 0.55, 0.04), 0.015, color([170, 70, 50]), &mut c);
     front.fill(&rounded(-0.26, 0.5, 0.26, 0.52, 0.01), 0.02, color(MUSTARD), &mut c);
-    put(&c, &Xf::at([CART_AT[0], 0.0, CART_AT[1]]).then(Xf::ry(0.15)), m);
+    put(&c, &Xf::at([x, 0.0, z]).then(Xf::ry(0.15)), m);
 }
 
 /// A rack of boards: a low steel frame, three boards leant on it, nose up, each its own paint.
-fn boards(m: &mut Mesh) {
+fn boards([x, z]: [f32; 2], m: &mut Mesh) {
     let mut r: Mesh = Vec::new();
     r.extend(cube([-0.8, 0.5, -0.03], [0.8, 0.56, 0.03], all(color(STEEL)), false));
     for xx in [-0.75f32, 0.75] {
@@ -139,11 +128,11 @@ fn boards(m: &mut Mesh) {
             r.extend(cube([at[0] - 0.09, at[1] - 0.03, at[2] - 0.06], [at[0] + 0.09, at[1] + 0.03, at[2] - 0.01], all(color([236, 232, 220])), false));
         }
     }
-    put(&r, &Xf::at([BOARDS_AT[0], 0.0, BOARDS_AT[1]]).then(Xf::ry(-0.2)), m);
+    put(&r, &Xf::at([x, 0.0, z]).then(Xf::ry(-0.2)), m);
 }
 
 /// The bike rack: a steel hoop or three, two fat-tyred bikes in it side on to the park.
-fn bikes(m: &mut Mesh) {
+fn bikes([x, z]: [f32; 2], m: &mut Mesh) {
     let mut b: Mesh = Vec::new();
     for xx in [-0.6f32, 0.0, 0.6] {
         beam([xx, 0.0, -0.3], [xx, 0.75, -0.3], 0.025, STEEL, &mut b);
@@ -167,12 +156,11 @@ fn bikes(m: &mut Mesh) {
         b.extend(cube([xx - 0.07, 0.86, -0.18], [xx + 0.07, 0.9, -0.02], all(color([30, 30, 34])), false));
         beam([xx - 0.25, 0.95, 0.42], [xx + 0.25, 0.95, 0.42], 0.02, [30, 30, 34], &mut b);
     }
-    put(&b, &Xf::at([BIKES_AT[0], 0.0, BIKES_AT[1]]).then(Xf::ry(FRAC_PI_2)), m);
+    put(&b, &Xf::at([x, 0.0, z]).then(Xf::ry(FRAC_PI_2)), m);
 }
 
 /// The park's rules: a green council board on two posts, facing the park, in white.
-fn rules(m: &mut Mesh) {
-    let [x, z] = RULES_AT;
+fn rules([x, z]: [f32; 2], m: &mut Mesh) {
     for dx in [-0.75f32, 0.75] {
         m.extend(cube([x + dx - 0.04, 0.0, z - 0.04], [x + dx + 0.04, 1.6, z + 0.04], all(color([90, 92, 100])), false));
     }
@@ -197,22 +185,23 @@ fn left_about(m: &mut Mesh) {
             m.extend(cube([at[0] - 0.035, at[1], at[2] - 0.035], [at[0] + 0.035, at[1] + 0.12, at[2] + 0.035], all(color(c)), false));
         }
     };
-    can([-6.6, 0.0, 5.0], [220, 40, 40], true, m);
-    can([-7.5, 0.0, 5.9], [40, 120, 220], true, m);
-    can([10.1, 0.0, 14.2], [250, 250, 250], true, m);
-    can([-11.3, 0.78, 23.1], [110, 246, 56], false, m);
-    can([-8.0, 0.78, 24.6], [236, 76, 166], false, m);
-    can([-8.9, 0.78, 24.3], [250, 250, 250], false, m);
+    can([-8.1, 0.0, 44.4], [220, 40, 40], true, m);
+    can([-9.1, 0.0, 45.2], [40, 120, 220], true, m);
+    can([2.3, 0.0, 48.4], [250, 250, 250], true, m);
+    can([-11.3, 0.78, 45.3], [110, 246, 56], false, m);
+    can([-14.2, 0.78, 47.2], [236, 76, 166], false, m);
+    can([-15.1, 0.78, 46.9], [250, 250, 250], false, m);
     // A pizza box, open, on the second table: its lid up at the back.
     let mut box_: Mesh = cube([-0.22, 0.78, -0.22], [0.22, 0.83, 0.22], one(Side::Top, color([226, 190, 120]), color([200, 170, 120])), false);
     box_.push(quad([[-0.22, 0.83, 0.22], [0.22, 0.83, 0.22], [0.22, 1.25, 0.3], [-0.22, 1.25, 0.3]], [0.0, 0.2, -1.0], [200, 170, 120]));
     box_.push(quad([[0.22, 0.83, 0.22], [-0.22, 0.83, 0.22], [-0.22, 1.25, 0.3], [0.22, 1.25, 0.3]], [0.0, -0.2, 1.0], [200, 170, 120]));
     box_.extend(cube([-0.18, 0.83, -0.18], [0.18, 0.84, 0.18], all(color([230, 170, 60])), false));
-    put(&box_, &Xf::at([-8.6, 0.0, 24.5]).then(Xf::ry(-0.1 + PI)), m);
+    put(&box_, &Xf::at([-14.7, 0.0, 47.1]).then(Xf::ry(-0.1 + PI)), m);
     // A helmet left on the bench, its visor gold.
-    let [bx, _, bz] = super::dress::BENCH;
-    m.extend(cube([bx - 0.75, 0.47, bz - 0.12], [bx - 0.5, 0.67, bz + 0.12], one(Side::Front, color([210, 170, 60]), color([236, 236, 240])), false));
+    for ([bx, _, bz], _) in put_at("bench") {
+        m.extend(cube([bx - 0.75, 0.47, bz - 0.12], [bx - 0.5, 0.67, bz + 0.12], one(Side::Front, color([210, 170, 60]), color([236, 236, 240])), false));
+    }
     // A ball by the kiosk, against its wall.
-    let ball: Vec<V3> = (0..10).map(|i| { let a = i as f32 / 10.0 * TAU; [-2.95, 0.15 + 0.15 * a.sin(), 26.2 + 0.15 * a.cos()] }).collect();
+    let ball: Vec<V3> = (0..10).map(|i| { let a = i as f32 / 10.0 * TAU; [-3.2, 0.15 + 0.15 * a.sin(), 45.9 + 0.15 * a.cos()] }).collect();
     polygon(&ball, [1.0, 0.0, 0.0], [240, 120, 40], false, m);
 }

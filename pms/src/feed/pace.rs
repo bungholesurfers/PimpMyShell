@@ -22,7 +22,7 @@
 use std::time::Duration;
 
 /// Where between two of the display's refreshes a picture's put up, as a share of one after the refresh the compositor's latest frame
-/// was for. Measured on the 240 Hz PC (2026-12-01), each picture held as many refreshes as the next: a little more often so from
+/// was for. Measured on a fast display, each picture held as many refreshes as the next: a little more often so from
 /// halfway to three quarters (63 to 67% of them) than nearer a refresh (52 to 60%); a thread woken by a timer is woken a little late.
 const PHASE: f64 = 0.6;
 

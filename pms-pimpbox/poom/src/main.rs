@@ -290,8 +290,7 @@ fn main() {
     // What the console said while it rested, which woke it: taken first, before what's said since.
     let mut woken: Option<Said> = None;
     // How many demos of its title loop it's shown to their end, whichever they were, the speed demos it was given or the game's
-    // own: said each time, for ATTRACT, whose round is so many (`pms-poom: attract: shown <n>`, from 1). Until 2026-11-30 this was
-    // said each time the title loop had gone all the way round.
+    // own: said each time, for ATTRACT, whose round is so many (`pms-poom: attract: shown <n>`, from 1).
     let mut rounds = 0u32;
     // What happens in a game somebody's playing, for the PIMPBOX's achievements: `pms-poom: event ...` (events.rs).
     let mut events = events::Events::new(&unsafe { events::look() });

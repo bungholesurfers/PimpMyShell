@@ -28,7 +28,7 @@ theme = "auto"
 language = "auto"
 
 # Frame-rate cap for the long-running animations (the hot-mic alert): fewer frames, less work for
-# the compositor (on a 240 Hz display, 60 fps took its GPU time for the alert down by ~40%, 30 by ~65%).
+# the compositor (on a fast display, 60 fps took its GPU time for the alert down by ~40%, 30 by ~65%).
 # max_fps applies always (unset: none, the display's full rate); battery_fps while the PC runs on its
 # battery (unset: 30; 0: none). The lower one wins.
 # max_fps     = 60
@@ -212,6 +212,10 @@ position  = "tray"    # where the "in use by" label goes: "tray", after the mete
 #   check_seconds = 600                        # how often each favorite is looked at: in no order, spread out, never two at once
 #   check_extra_seconds = 300                  # plus a random wait of up to this for each, picked afresh each time
 #   media_controls = "never"                   # in Windows' media controls (volume flyout, lock screen, media keys): "never", "unmuted" or "playing"
+#   twaterama_quality = "720p60"               # in Twaterama every stream at least this well, and better where it's shown big enough: "720p60" or "1080p60"
+#   twaterama_key = ""                         # keys that open Twaterama from anywhere and leave it, as "Ctrl+Alt+T"; "" for none (keys taken from anywhere are taken from every other program)
+#   twaterama_view = "row"                     # how Twaterama shows the TVs as it opens: "row", "grid", "mosaic" or "float"; Tab switches, and the way it's left is kept here
+#   twaterama_favorites = true                 # Twaterama plays every live favorite it can, not only what the sets on the taskbar show; its switch changes it, kept here
 
 # The network settings live in a file of their own beside this one, pms-network.toml, so that this file can be shared without
 # them: a SOCKS5 proxy, and what goes through it (Settings > Network says what each sends where). Nothing goes through it until
@@ -247,6 +251,8 @@ position  = "tray"    # where the "in use by" label goes: "tray", after the mete
 #   rock       = true                          # ROCK, its racing game: with them, for OpenGL, in a container that isn't LPAC
 #   novideo    = true                          # NOVIDEO's tracers: the TIFF's reader without windows or drawing; the graphics
                                                # card's, for its driver, in a container that isn't LPAC
+#   studio     = true                          # pms-studio.exe, where the TV channels are drawn: let into the TVs' own folders and the games'
+#   twaterama  = true                          # Twaterama: without your files, the network or other programs
 
 # [toasts]: show notifications inside the taskbar (the tray slides away meanwhile) instead of
 # as popups - modern toasts and old-style tray balloons alike. Native banners are switched off per app (every app

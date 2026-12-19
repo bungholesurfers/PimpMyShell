@@ -812,8 +812,16 @@ fn left_at(iwad: &Path, demo: &Path) -> Result<Option<Left>, String> {
 }
 
 /// What pms-poom.exe says, given `args`, run unseen in the game's sandbox if it has one; None if it took longer than
-/// CHECK_PATIENCE (it's stopped then).
+/// CHECK_PATIENCE (it's stopped then). In the studio, the daemon runs it: the studio can't make a sandbox.
 fn poom(args: &[&std::ffi::OsStr]) -> Result<Option<String>, String> {
+    if crate::studio::inside() {
+        return crate::studio::poom(args, CHECK_PATIENCE);
+    }
+    poom_here(args)
+}
+
+/// `poom`, run by this process.
+pub(crate) fn poom_here(args: &[&std::ffi::OsStr]) -> Result<Option<String>, String> {
     let exe = crate::parts::path(crate::parts::POOM).filter(|p| p.is_file()).ok_or("pms-poom.exe isn't there")?;
     let saves = crate::wads::saves();
     let command = args.iter().fold(pms_spawn::Command::new(exe), |c, a| c.arg(a)).current_dir(&saves).stdout(pms_spawn::Stdio::Piped).power(crate::efficiency::flags(crate::efficiency::Part::Helpers));

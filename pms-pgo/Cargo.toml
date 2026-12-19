@@ -1,0 +1,17 @@
+[package]
+name = "pms-pgo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "What PGO's training runs beside PimpMyShell (cargo xtask pgo-train): not shipped"
+
+# A crate of their own, not pms's examples: an example gets pms's dev-dependencies, and with them what pms's tests switch on in
+# what it's built of (pms-draw's `testing`), so its pms was another build than the one that ships, and what it recorded fitted
+# none of it. Built in the same run as the instrumented exes, these have the very pms they have. So: nothing here may ask of a
+# dependency what the exes don't (a feature of `windows` pms hasn't, say), or every crate is built again, another way.
+[dependencies]
+pms = { path = "../pms" }
+pms-screen = { path = "../pms-screen" }
+windows-core = "0.62.2"
+windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_System_Com", "Win32_UI_WindowsAndMessaging"] }

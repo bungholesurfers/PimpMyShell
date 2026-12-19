@@ -2692,6 +2692,10 @@ impl Settings {
         let (higher, check, check_extra) = (d.higher_favorite.clone(), d.check_seconds, d.check_extra_seconds);
         let reset_higher = higher.clone();
         let (media, reset_media) = (d.media_controls.clone(), d.media_controls.clone());
+        let (rama, reset_rama) = (d.twaterama_quality.clone(), d.twaterama_quality.clone());
+        let (rama_key, reset_rama_key) = (d.twaterama_key.clone(), d.twaterama_key.clone());
+        let (rama_view, reset_rama_view) = (d.twaterama_view.clone(), d.twaterama_view.clone());
+        let rama_favorites = d.twaterama_favorites;
         let playing = vec![
             row("twatch.higher_favorite", t.higher_favorite != higher, Some(act(cx, move |s| s.m.twatch().higher_favorite = reset_higher.clone())), choice(cx, &t.higher_favorite, &copy::TWATCH_HIGHER, |s, v| s.m.twatch().higher_favorite = v)),
             row("twatch.check_seconds", t.check_seconds != check, Some(act(cx, move |s| s.m.twatch().check_seconds = check)), choice(cx, &t.check_seconds.to_string(), &copy::TWATCH_CHECKS, |s, v| s.m.twatch().check_seconds = v.parse().unwrap_or(pms::twatch::live::USUAL_CHECK))),
@@ -2701,6 +2705,10 @@ impl Settings {
             row("twatch.volume", t.volume != volume, Some(act(cx, move |s| s.m.twatch().volume = volume)), number(cx, f64::from(t.volume), 0.0, 100.0, "%", |s, v| s.m.twatch().volume = v as u32)),
             row("twatch.top_quality", t.top_quality != top, Some(act(cx, move |s| s.m.twatch().top_quality = reset_top.clone())), choice(cx, &t.top_quality, &copy::TWATCH_QUALITIES, |s, v| s.m.twatch().top_quality = v)),
             row("twatch.frame_rate", t.frame_rate != fps, Some(act(cx, move |s| s.m.twatch().frame_rate = fps)), choice(cx, &t.frame_rate.to_string(), &copy::TWATCH_FRAME_RATES, move |s, v| s.m.twatch().frame_rate = v.parse().unwrap_or(fps))),
+            row("twatch.twaterama_quality", t.twaterama_quality != rama, Some(act(cx, move |s| s.m.twatch().twaterama_quality = reset_rama.clone())), choice(cx, &t.twaterama_quality, &copy::TWATCH_TWATERAMA_QUALITIES, |s, v| s.m.twatch().twaterama_quality = v)),
+            row("twatch.twaterama_view", t.twaterama_view != rama_view, Some(act(cx, move |s| s.m.twatch().twaterama_view = reset_rama_view.clone())), choice(cx, &t.twaterama_view, &copy::TWATCH_TWATERAMA_VIEWS, |s, v| s.m.twatch().twaterama_view = v)),
+            row("twatch.twaterama_favorites", t.twaterama_favorites != rama_favorites, Some(act(cx, move |s| s.m.twatch().twaterama_favorites = rama_favorites)), toggle(cx, t.twaterama_favorites, |s, v| s.m.twatch().twaterama_favorites = v)),
+            row("twatch.twaterama_key", t.twaterama_key != rama_key, Some(act(cx, move |s| s.m.twatch().twaterama_key = reset_rama_key.clone())), text(cx, &t.twaterama_key, "Ctrl+Alt+T", 160.0, |s, v| s.m.twatch().twaterama_key = v)),
             row("twatch.media_controls", t.media_controls != media, Some(act(cx, move |s| s.m.twatch().media_controls = reset_media.clone())), choice(cx, &t.media_controls, &copy::TWATCH_MEDIA_CONTROLS, |s, v| s.m.twatch().media_controls = v)),
             row("twatch.more_sets_on", t.more_sets_on != more_on, Some(act(cx, move |s| s.m.twatch().more_sets_on = more_on)), toggle(cx, t.more_sets_on, |s, v| s.m.twatch().more_sets_on = v)),
             row("twatch.more_sets", t.more_sets != more, Some(act(cx, move |s| s.m.twatch().more_sets = more)), number(cx, f64::from(t.more_sets), 0.0, f64::from(pms::twatch::MOST_MORE_SETS), "", |s, v| s.m.twatch().more_sets = v as u32)),

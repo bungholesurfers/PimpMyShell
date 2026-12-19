@@ -48,15 +48,20 @@ const RELEASE: Download<'static> = Download {
     file: "CroMagRally-3.0.1-windows-x64.zip",
     url: "https://github.com/jorio/CroMagRally/releases/download/3.0.1/CroMagRally-3.0.1-windows-x64.zip",
     size: 131_554_621,
-    // Ours, taken 2026-11-29: GitHub's API gives no digest for an asset this old.
+    // Ours, taken from the release itself: GitHub's API gives no digest for an asset this old.
     sha256: "94e6491d7d40ffe0e401096b126a370e3712036f73e5e0a2eb0ca9e13e6dac39",
 };
 /// The folder in the zip that the release is in: its Data, and its licence, are in that.
 const TOP: &str = "CroMagRally-3.0.1/";
 /// What its Data comes to, unpacked: 271 files.
 const DATA_BYTES: u64 = 162_444_674;
-/// What was unpacked into `Data\`, once all of it is; and while it's being unpacked.
+/// What was unpacked into `Data\`, once all of it is; and while it's being unpacked. Its first line says which release it's of
+/// (`RELEASE_SAID`, with the release's hash): one of another is the data of another version, which isn't this one's.
 const MANIFEST: &str = "Data.txt";
+/// How a list says its release, before the hash: with a colon, which no path in `Data\` has (`plain`).
+const RELEASE_SAID: &str = "release: ";
+/// The release a list that doesn't say is of: 3.0.1's, the only one there was before lists said (PimpMyShell 0.1.11).
+const RELEASE_UNSAID: &str = "94e6491d7d40ffe0e401096b126a370e3712036f73e5e0a2eb0ca9e13e6dac39";
 const UNPACKING: &str = "Data.unpacking.txt";
 /// Its licence, beside its Data.
 const LICENSE_FILE: &str = "License.txt";
@@ -88,7 +93,13 @@ pub struct Fallback {
 /// the console that fell back starts again (`card-fell-once.txt`, while that console runs). For the settings and the daemon to
 /// say. None if it doesn't, or if what's there no longer counts by its age (the console forgets it at its next start then).
 pub fn fallback() -> Option<Fallback> {
-    fallback_in(&home(), std::time::SystemTime::now(), &console_runs)
+    fallback_with(0)
+}
+
+/// `fallback`, where `ours` is the console this process holds (0: none). Its handle keeps its number from going to another, so
+/// one by that number is it: the studio, sandboxed, can't look at a process it wasn't handed.
+pub fn fallback_with(ours: u32) -> Option<Fallback> {
+    fallback_in(&home(), std::time::SystemTime::now(), &|pid, started| (ours != 0 && pid == ours) || console_runs(pid, started))
 }
 
 /// `fallback`, in `home`, `now`; `runs` says whether a console's still running, by its process's number and when it started.
@@ -180,7 +191,10 @@ pub fn installed() -> bool {
 }
 
 fn installed_in(home: &Path) -> bool {
-    home.join(MANIFEST).is_file()
+    use std::io::BufRead;
+    let Ok(file) = std::fs::File::open(home.join(MANIFEST)) else { return false };
+    let first = std::io::BufReader::new(file).lines().next().and_then(Result::ok).unwrap_or_default();
+    first.strip_prefix(RELEASE_SAID).unwrap_or(RELEASE_UNSAID) == RELEASE.sha256
 }
 
 /// Fetches it: the release, its hash checked, and then its Data and licence unpacked from it. Saying how far it's got as it goes
@@ -351,7 +365,7 @@ fn unpack(zip: &Path, home: &Path, progress: &dyn Fn(u64)) -> Result<(), String>
         return Err("there's no Data in it".into());
     }
     remove_data_in(home)?;
-    let listed: String = files.iter().map(|(_, p)| format!("{}\n", p.display())).collect();
+    let listed: String = std::iter::once(format!("{RELEASE_SAID}{}\n", RELEASE.sha256)).chain(files.iter().map(|(_, p)| format!("{}\n", p.display()))).collect();
     crate::config::write_whole(&home.join(UNPACKING), listed.clone())?;
     let data = home.join("Data");
     let mut done = 0u64;
@@ -538,6 +552,15 @@ mod tests {
         unpack(&zip, &home, &|done| said.set(done)).unwrap();
         assert!(installed_in(&home));
         assert_eq!(said.get(), 100_000 + 5 + 7, "what it unpacked, as it went");
+        // Its list says which release it's of. One that says another is another version's data, not this one's; one that says
+        // none (as 0.1.11 wrote them) is 3.0.1's.
+        let list = std::fs::read_to_string(home.join(MANIFEST)).unwrap();
+        assert!(list.starts_with(&format!("{RELEASE_SAID}{}\n", RELEASE.sha256)) && plain(list.lines().next().unwrap()).is_none());
+        std::fs::write(home.join(MANIFEST), list.replacen(RELEASE.sha256, &"0".repeat(64), 1)).unwrap();
+        assert!(!installed_in(&home), "another release's");
+        std::fs::write(home.join(MANIFEST), list.lines().skip(1).map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+        assert_eq!(installed_in(&home), RELEASE.sha256 == RELEASE_UNSAID, "one that says none is 3.0.1's");
+        std::fs::write(home.join(MANIFEST), &list).unwrap();
         assert_eq!(std::fs::read(home.join("Data").join("System").join("strings.csv")).unwrap(), b"words");
         assert_eq!(std::fs::read(home.join("Data").join("Audio").join("CaveSong.aiff")).unwrap().len(), 100_000, "the songs too");
         assert_eq!(std::fs::read(home.join(LICENSE_FILE)).unwrap(), b"the licence");

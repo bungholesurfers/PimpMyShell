@@ -596,7 +596,7 @@ thread_local! {
     static NEXT_FILL: Cell<u64> = const { Cell::new(0) };
     /// The pictures' brushes for the last few cards, oldest first: the same picture again (an app's icon, card after card) is
     /// drawn with the same brush. Each picture drawn anew costs the graphics driver a little, for good (NVIDIA's: 184 bytes a
-    /// time, 2026-11-16), and the decoding too.
+    /// time), and the decoding too.
     static PICTURES: RefCell<Vec<(PictureKey, ImageBrush)>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -609,7 +609,7 @@ pub(crate) enum Clip {
 
 /// A fixed-size element showing an image file, optionally clipped to a circle or rounded rect. `px` is pixels per DIP. XAML draws
 /// it, a Border's picture brush, as XAML frees it: a sprite of ours hung on the element, with its brush and surface, stayed in
-/// Explorer for good, Close() or not (2026-11-16, ~12 KB each card with an icon).
+/// Explorer for good, Close() or not (~12 KB each card with an icon).
 pub(crate) fn picture(path: &str, width: f64, height: f64, clip: Clip, px: f64) -> R<Border> {
     // A file that isn't there leaves its column out (the picture itself comes later).
     // What went wrong goes to the log: without the file's name where that's somebody's (a Twatch favorite's picture is named
@@ -759,7 +759,7 @@ fn on_press(e: &UIElement, f: impl Fn() + Send + 'static) -> R<()> {
 /// What a card turns into to ask: the question and what it's about, *Shut up, computer*, NO and YES. Hidden until then.
 fn ask_panel(id: u32, c: &Content, normal: UIElement, countdown: Rectangle) -> R<(Option<Grid>, Asker, Option<Asking>)> {
     // Only a card that asks has one. Built and never put in the tree, with handlers on its buttons, a panel is never freed: XAML
-    // keeps an element whose peer has handlers until it leaves the tree, and this one never entered it (2026-11-16, Explorer's
+    // keeps an element whose peer has handlers until it leaves the tree, and this one never entered it (Explorer's
     // heap: every card's panel was still there, YES button and all).
     if c.asks.is_empty() {
         let none = Asker { id, asks: Arc::default(), normal: Weak::new(), panel: Weak::new(), question: Weak::new(), detail: Weak::new(), countdown: Weak::new(), pending: Arc::default(), quiet: Arc::default() };
@@ -1169,7 +1169,7 @@ fn bling(card: &UIElement, v: &Visual, rings: u8, logo: bool) -> R<()> {
     let layer = crate::stage::container(&c)?;
     // As big as the card, whatever size that comes to be: by the card's own visual, since what XAML hangs this on has no
     // size of its own for it to be a share of (a layer that's all of its parent, as elsewhere, is nothing at all here: the
-    // sheen wasn't to be seen for months).
+    // sheen never showed).
     let as_big = c.CreateExpressionAnimationWithExpression(&HSTRING::from("card.Size")).map_err(w)?;
     as_big.SetReferenceParameter(&HSTRING::from("card"), v).map_err(w)?;
     layer.StartAnimation(&HSTRING::from("Size"), &as_big).map_err(w)?;
@@ -1226,7 +1226,7 @@ fn bling(card: &UIElement, v: &Visual, rings: u8, logo: bool) -> R<()> {
     // as light off a bevel leans: a broad soft glow, a bright core down its middle, and a hairline of light either side of
     // the core, as a cut edge throws. The shaft is one layer, turned, far taller than the card, with every bar in it fading
     // to nothing at both its sides, so that nothing of it ever shows an edge (a band with corners did: a box of light with
-    // hard edges crossed the card, seen 2026-11-28). It gathers speed and eases to rest, as a thing swung past a lamp does,
+    // hard edges crossed the card). It gathers speed and eases to rest, as a thing swung past a lamp does,
     // where it used to slide at one speed.
     let linear = c.CreateLinearEasingFunction().map_err(w)?;
     let swung = c.CreateCubicBezierEasingFunction(Vector2 { X: 0.45, Y: 0.0 }, Vector2 { X: 0.2, Y: 1.0 }).map_err(w)?;

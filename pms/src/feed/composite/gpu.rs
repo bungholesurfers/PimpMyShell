@@ -1,5 +1,5 @@
 //! The composite signal on the graphics card: composite.rs's chain as shaders (composite.hlsl), the same taps and the same sums,
-//! on the device the feed's surface is presented with (straight.rs's `held`), never one of its own, only while that's there. What
+//! on the device the feed's surface is presented with (pms-draw's straight.rs, `held`), never one of its own, only while that's there. What
 //! it makes stays there: the raster of each phase of the four-field sequence (composite.rs's `parities`), each line decoded in its
 //! own field's colour frame, is a texture the card's surface copies from (straight.rs's `present_frame`), never read back, so
 //! nothing ever waits on the graphics card. Its work is handed over with the device's lock held and let go,
@@ -7,8 +7,8 @@
 //!
 //! The processor's chain (composite.rs) draws what it can't: with no device; with a software one (Windows' Basic Render Driver);
 //! while its shaders compile; and for a while after anything fails (a minute, then twice as long each time, up to an hour). Each
-//! is said in the log, once. All of that is gpu.rs's `Life`, as every renderer on the graphics card has it: its shaders compiled
-//! once a version and kept in `%LOCALAPPDATA%\PimpMyShell\shaders` (in a test, nowhere), and kept in the process too, so that the
+//! is said in the log, once. All of that is pms-draw's `Life`, as every renderer on the graphics card has it: its shaders compiled
+//! once a version and kept in `%LOCALAPPDATA%\PimpMyShell\studio\shaders` (in a test, nowhere), and kept in the process too, so that the
 //! card opened again draws on the graphics card from its first frame. What it holds of the device (~17 MB of textures) it lets go
 //! of while today's signal is on (`let_go`, analog.rs), and makes again when a composite one comes back.
 
@@ -21,8 +21,8 @@ use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FO
 
 use super::{Book, Chip, Decoder, K0, KERNELS, N4, Tuner, runs, widen};
 use crate::feed::{FEED_H, FEED_W, Rect, SCREEN_H, SCREEN_W};
-use crate::gpu::{Life, OnCard, Shaders, as_bytes, buffer, pixel_shader, target, texture, vertex_shader, view};
-use crate::straight::Gpu;
+use pms_draw::gpu::{Life, OnCard, Shaders, as_bytes, buffer, pixel_shader, target, texture, vertex_shader, view};
+use pms_draw::straight::Gpu;
 
 /// The shaders' entry points and what they're compiled for: Direct3D 10's, which any graphics card Windows 11 runs on has.
 const STAGES: [(&str, &str); 8] = [("whole_vs", "vs_4_0"), ("sample_ps", "ps_4_0"), ("modulate_ps", "ps_4_0"), ("channel_ps", "ps_4_0"), ("bands_ps", "ps_4_0"), ("separate_ps", "ps_4_0"), ("demod_ps", "ps_4_0"), ("output_ps", "ps_4_0")];
@@ -128,7 +128,7 @@ pub(crate) struct GpuSignal {
 }
 
 impl GpuSignal {
-    /// Its shaders kept in `%LOCALAPPDATA%\PimpMyShell\shaders` (in a test, nowhere).
+    /// Its shaders kept in `%LOCALAPPDATA%\PimpMyShell\studio\shaders` (in a test, nowhere).
     pub fn new() -> GpuSignal {
         GpuSignal { life: Life::new("the feed's composite signal", "made", Shaders { name: "composite", source: source(), stages: &STAGES }) }
     }
@@ -477,7 +477,7 @@ mod tests {
     /// (floats round as they will on each), for every choice and every phase of the four-field sequence.
     #[test]
     fn the_graphics_cards_signal_is_the_processors() {
-        let warp = crate::straight::warp().unwrap();
+        let warp = pms_draw::straight::warp().unwrap();
         let mut g = GpuSignal::on(warp);
         assert!(g.is_ready(), "its shaders compile, and it's made");
         let screens = [screen(bars), screen(|x, y| {

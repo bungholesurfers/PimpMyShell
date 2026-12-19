@@ -2,20 +2,21 @@
 resolver = "3"
 # GPL, and a workspace of its own: see its Cargo.toml.
 exclude = ["pms-pimpbox"]
-members = ["pms-recon", "pms-tap", "pms-xaml", "pms-screen", "pms-twatch", "pms", "pms-gui", "pms-art", "pms-res", "pms-ui", "pms-lang", "pms-spawn", "pms-fetch", "pms-livinginabox", "pms-novideo", "pms-novideo-gpu", "pms-release", "xtask"]
+members = ["pms-recon", "pms-tap", "pms-tap/dll", "pms-xaml", "pms-screen", "pms-twatch", "pms", "pms-gui", "pms-art", "pms-res", "pms-ui", "pms-lang", "pms-spawn", "pms-fetch", "pms-livinginabox", "pms-novideo", "pms-novideo-gpu", "pms-release", "pms-skate", "pms-draw", "pms-pgo", "pms-twaterama", "xtask"]
 
 # One version for every crate - PimpMyShell's, which each exe and the TAP carry in their version resource, the
 # installer is named for, and the release's tag must match (cargo xtask, release.yml).
 [workspace.package]
-version = "0.1.11"
+version = "0.1.12"
 edition = "2024"
 license = "MIT"
 
-# Everyday release builds are for working on PimpMyShell: no LTO at all (not even Cargo's default thin-local one), 16
-# codegen units and incremental compilation, for the quickest rebuilds. Releases can take the PGO build (cargo xtask
+# Everyday release builds are for working on PimpMyShell: no LTO at all (not even Cargo's default thin-local one), as many
+# codegen units as there are and incremental compilation, for the quickest rebuilds: a change costs the units it's in, and in
+# the biggest crate one of 16 took three times as long as one of 256. Releases can take the PGO build (cargo xtask
 # pgo, pgo-build), which brings fat LTO over one unit and no incremental compilation along with it.
 [profile.release]
 debug = true
 lto = "off"
-codegen-units = 16
+codegen-units = 256
 incremental = true

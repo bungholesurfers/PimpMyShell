@@ -4,7 +4,7 @@
 //! presents. And for the whole PC, which is nobody's in particular: how many frames the compositor puts on the display, and
 //! how often the processors are interrupted.
 //!
-//! These are what tracing the video player counted (2026-11): what it cost wasn't in any process's own time but in how
+//! These are what tracing the video player counted: what it cost wasn't in any process's own time but in how
 //! often the graphics driver was called, each job ending in an interrupt that's charged to nobody. A trace needs an
 //! administrator; these are counts Windows keeps anyway and lets anybody read:
 //!
@@ -93,9 +93,9 @@ const RENDER: usize = 0;
 const WAIT: usize = 4;
 const SIGNAL: usize = 5;
 /// A frame presented to the compositor. The header calls the kind "software" and says no more; that it's the presents
-/// was checked against a DxgKrnl trace on 2026-11-28 (Windows 11 build 26300, an NVIDIA card): every packet of this kind
+/// was checked against a DxgKrnl trace: every packet of this kind
 /// came with a Present event, one for one, and four processes' counts agreed with the trace's presents to a few percent
-/// (the player 30.0 a second against 30.1). One card and one Windows: not checked on AMD's or Intel's.
+/// (the player 30.0 a second against 30.1). Checked with one graphics card and one Windows only.
 const PRESENT: usize = 7;
 
 /// How many packets of each kind a process has queued to each engine of each card, since it began using it.
@@ -344,8 +344,8 @@ pub fn pc_rates(recent: &Recent<PcDid>, refresh: Option<f32>) -> PcRates {
 //
 // Microsoft's page for it says "reserved for system use", and no more. Its structures are in the public SDK
 // (shared\d3dkmthk.h, which asserts the size below for x64), Task Manager's GPU counters are these numbers, and System
-// Informer has asked this way for years. What's here was written from the header of SDK 10.0.26100.0 and checked on Windows
-// 11 build 26300 with an NVIDIA card (2026-11-28): a process's packets agree with a DxgKrnl trace's, and a display's frames
+// Informer has asked this way for years. What's here was written from the header of SDK 10.0.26100.0 and checked on one
+// Windows 11 PC: a process's packets agree with a DxgKrnl trace's, and a display's frames
 // with the compositor's flips. On another Windows it may say something else, or nothing: so whatever comes back is believed
 // only if the call says it worked, wrote nothing past the structure, and left what it was asked as it was. Anything else
 // is "Windows wouldn't say".
@@ -578,8 +578,8 @@ fn pc(cards: &[Card]) -> Pc {
 }
 
 /// How many times a second the main display shows a picture, new or not, as its mode has it. Not what the compositor
-/// says of itself (`DwmGetCompositionTimingInfo`): that's a rate it measures, which read 237, 239 and 240 on a display
-/// of 240, and its call takes a couple of milliseconds. None where the mode leaves it to the hardware.
+/// says of itself (`DwmGetCompositionTimingInfo`): that's a rate it measures, which reads a hertz or so under the mode's,
+/// and its call takes a couple of milliseconds. None where the mode leaves it to the hardware.
 fn refresh() -> Option<f32> {
     use windows::Win32::Graphics::Gdi::{DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW};
     let mut mode = DEVMODEW { dmSize: size_of::<DEVMODEW>() as u16, ..Default::default() };

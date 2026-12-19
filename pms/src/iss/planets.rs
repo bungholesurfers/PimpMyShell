@@ -446,8 +446,8 @@ mod tests {
         assert!((furthest[1] - 8.56).abs() < 0.1, "Venus, March 2025: {}", furthest[1]);
     }
 
-    /// Where JPL's Horizons has each planet seen from the Earth's centre (<https://ssd.jpl.nasa.gov/api/horizons.api>, asked on
-    /// 27 November 2026: COMMAND 199 to 899, CENTER 500@399, QUANTITIES 1, which is the astrometric right ascension and
+    /// Where JPL's Horizons has each planet seen from the Earth's centre (<https://ssd.jpl.nasa.gov/api/horizons.api>:
+    /// COMMAND 199 to 899, CENTER 500@399, QUANTITIES 1, which is the astrometric right ascension and
     /// declination, ICRF, in degrees) at 2020-12-21 18:00, 2026-11-27 00:00, 2035-06-15 12:00 and 2049-07-01 12:00 UTC, and
     /// at 2100-01-01 00:00, fifty years after the table's last good one.
     const HORIZONS: [[(f64, f64); 5]; 7] = [

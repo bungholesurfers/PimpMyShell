@@ -116,7 +116,7 @@ const GLOW_STOPS: [(f32, u8); 5] = [(0.0, 0xB0), (0.34, 0x88), (0.6, 0x38), (0.8
 /// The glow behind a toast's icon, `size` square: an element the icon's size with the glow, larger, centered on it. It fades
 /// in, flares a little, and settles. `px`: pixels per DIP. XAML draws it, a Border's picture brush (a picture of the glow,
 /// made once for each color and size): a sprite of ours, with its gradient, stayed in Explorer for good, Close() or not
-/// (2026-11-16, ~4 KB each card).
+/// (~4 KB each card).
 pub fn glow(size: f64, color: Color, px: f64) -> R<UIElement> {
     let host = crate::stage::canvas()?;
     // The host is the icon's size, so XAML lays it out as one; the glow reaches beyond it (a Canvas doesn't clip).

@@ -5,16 +5,17 @@
 //!   full, an arrow for which way it last went, and under that whatever the number's small line says (with the signal lost, the
 //!   last level).
 //! - **The special gauge**, a suit's hose of toy blocks under the sight glass (a bar two pixels tall on a set): it fills as
-//!   he lands tricks, a bail knocks some off, a while without any drains it; full, it's lit, its blocks run through the colours
-//!   with a shine going along them, and it says SPECIAL (mod.rs's `special` works it out, from the dealt round).
+//!   he lands tricks, a bail empties it, a while without any drains it; full, it's lit, its blocks run through the colours
+//!   with a shine going along them, and it says SPECIAL.
 //! - **The trick line**, on the card at the top in the middle, over the sky (where nothing of his is, whatever the camera): its
 //!   points and `X n` over the names, the names strung with `+`, each name the other colour of two from the one before, onto a
 //!   second line for a long combo (its latest two lines); each word worn, edged, leant and a little
 //!   off its line, and dropped in as it's called. Yellow for a moment as a combo lands; red and dropping, and SPLASHDOWN, if he
 //!   bails. On a set, as many of the latest names as fit, the two colours too.
 //! - **The balance meter**, an arc of blocks over his head while he balances (a manual, a grind, a stand, the pogo), its pointer
-//!   swinging with the very number his body answers (moves.rs's `Poise`); where his head is in the picture, as the camera has it.
-//! - **The stance word**, small, under the score: SWITCH or FAKIE, while he rides that way on a line.
+//!   swinging with the very number he's balancing by; where his head is in the picture, as the camera has it.
+//! - **The stance word**, small, under the score: SWITCH or FAKIE, while he rides that way.
+//! - **The clock**, top right on the card: what's left of his two minutes, while he's on them.
 //! - **The session's score**, on the card, under the tank on the left (the top right is Earth's): every trick landed since the tank
 //!   was last flushed, and BANKED as it is.
 //!
@@ -33,8 +34,10 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use super::super::bumps::{INK, PEE, RED, Rows, Sc, WHITE};
+use pms_skate::world::Ridden;
+
 use super::super::look::{Fill, Scene, Trend};
-use super::super::solid::{Rgb, hue, mix, noise};
+use pms_draw::solid::{Rgb, hue, mix, noise};
 use crate::lang::ptv as t;
 
 const AMBER: Rgb = [255, 120, 40];
@@ -53,11 +56,38 @@ const ZEST: Rgb = [255, 146, 28];
 const STEADY: Rgb = [92, 222, 120];
 const LOSING: Rgb = [236, 68, 52];
 
-/// What the trick line says at a moment: the names called so far in the combo, how long ago each was called, what they're worth
+/// A trick as the trick line names it: how far round he turned doing it (in half turns: 180, 360), and what it's called.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) struct Named {
+    pub halves: i32,
+    pub name: &'static str,
+}
+
+impl Named {
+    /// How far round it was, as it goes before its name.
+    fn round(&self) -> Option<String> {
+        (self.halves > 0).then(|| (self.halves * 180).to_string())
+    }
+
+    fn width(&self, d: i64) -> i64 {
+        width(self.name, d) + self.round().map_or(0, |r| counted_width(&r, d) + advance(" ", d))
+    }
+
+    /// Laid from (`x`, `y`).
+    fn say(&self, rows: &mut Rows, (x, y): (i64, i64), d: i64, col: Rgb, how: Set) {
+        let x = match self.round() {
+            Some(r) => count_as(rows, &r, (x, y), d, col, how) + advance(" ", d),
+            None => x,
+        };
+        say_as(rows, self.name, (x, y), d, col, how);
+    }
+}
+
+/// What the trick line says at a moment: the tricks called so far in the combo, how long ago each was called, what they're worth
 /// and how many times over; how long ago the combo was landed, or he bailed, if either.
 #[derive(Clone, PartialEq, Debug, Default)]
 pub(super) struct Line {
-    pub names: Vec<&'static str>,
+    pub names: Vec<Named>,
     pub ages: Vec<f32>,
     pub points: i64,
     pub landed: Option<f32>,
@@ -66,15 +96,6 @@ pub(super) struct Line {
     pub crash: Option<f32>,
 }
 
-/// How he's riding, when it's not his own way.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Ridden {
-    Switch,
-    Fakie,
-}
-
-/// The rest of what the HUD says of him at a moment: the special gauge; his balance, if he's balancing (how far it's gone, -1 to 1,
-/// and how much the meter's there) with where the top of him is in the picture; and how he's riding.
 /// Where he is in the picture, in its pixels, for what the HUD hangs on him: across his middle, the top of him, his left side, and
 /// halfway down him.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
@@ -85,17 +106,30 @@ pub(super) struct Him {
     pub middle: f32,
 }
 
+/// The special gauge: how full it is, and whether it's lit.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub(super) struct Special {
+    pub level: f32,
+    pub lit: bool,
+}
+
+/// The rest of what the HUD says of him at a moment: the special gauge; his balance, if he's balancing (how far it's gone, -1 to 1,
+/// and whether it's between nose and tail) with where he is in the picture; how he's riding; and what's left of his two minutes, in
+/// seconds.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub(super) struct More {
-    pub special: super::Special,
-    pub balance: Option<((f32, f32, super::moves::Tips), Him)>,
+    pub special: Special,
+    pub balance: Option<((f32, bool), Him)>,
     pub ridden: Option<Ridden>,
-    /// He's at the restroom: which side he went off by (1, the picture's right), and how long he's been gone, 0 to 1 of it.
+    pub left: Option<f32>,
+    /// He's in the porta-pod: which side of the picture it's on (1, the right), and how long he's been in it, 0 to 1 of it.
     pub away: Option<(f32, f32)>,
+    /// He's in the home shot, where the flag's cloth is beside the gauge: the score goes under it.
+    pub home: bool,
 }
 
 /// How long a landed line stays up, and a bailed one, in seconds.
-pub(super) const STAYS: f32 = 1.3;
+const STAYS: f32 = 1.3;
 
 fn card() -> bool {
     super::super::fine::fine()
@@ -233,12 +267,7 @@ impl Word {
     }
 
     /// Laid on `rows`, its letters' top left at (`x`, `y`).
-    fn on(&self, rows: &mut Rows, xy: (i64, i64)) {
-        self.faded(rows, xy, 255);
-    }
-
-    /// The same, `k` of it (out of 255).
-    fn faded(&self, rows: &mut Rows, (x, y): (i64, i64), k: u32) {
+    fn on(&self, rows: &mut Rows, (x, y): (i64, i64)) {
         let (x0, y0) = (x - self.pad, y - self.pad);
         for (j, row) in self.px.chunks(self.w).enumerate() {
             let py = y0 + j as i64;
@@ -252,12 +281,12 @@ impl Word {
                     continue;
                 }
                 let under = &mut rows.px[line + px as usize];
-                if o[3] == 255 && k == 255 {
+                if o[3] == 255 {
                     under.copy_from_slice(&o[..3]);
                 } else {
-                    let keep = 255 - u32::from(o[3]) * k / 255;
+                    let keep = 255 - u32::from(o[3]);
                     for (u, v) in under.iter_mut().zip(o) {
-                        *u = ((u32::from(*v) * k / 255) + (u32::from(*u) * keep + 127) / 255).min(255) as u8;
+                        *u = (u32::from(*v) + (u32::from(*u) * keep + 127) / 255).min(255) as u8;
                     }
                 }
             }
@@ -380,8 +409,8 @@ pub(super) fn draw(rows: &mut Rows, sc: &Sc, s: &Scene, line: &Line, more: &More
         warm(sc, d);
     }
     // The balance meter first, under everything else.
-    if let Some(((lean, shown, tips), him)) = more.balance.filter(|_| !s.lost) {
-        meter(rows, (lean, shown), tips, him, (left, top, right, foot), d, card);
+    if let Some((balance, him)) = more.balance.filter(|_| !s.lost) {
+        meter(rows, balance, him, (left, top, right, foot), d, card);
     }
     // The tank, under the LIVE box; the trick, low in the middle; the session's score, under the tank; the gauge, under that.
     if !s.words.is_empty() {
@@ -393,7 +422,8 @@ pub(super) fn draw(rows: &mut Rows, sc: &Sc, s: &Scene, line: &Line, more: &More
     let small = s.small.is_some() || s.aside.0.is_some();
     let under = if small { 7 * d } else { 0 };
     let column = top + 8 * p;
-    special(rows, s, more.special, (left + p, if card { column + 15 * d } else { top + 23 }), d, card, ms);
+    special(rows, s, more.special, (left + p, if card { column + 15 * d } else { top + 23 * p }), d, card, more.home && !small, ms);
+    let under = under + if more.home { 13 * d } else { 0 };
     score(rows, s, (left + p, column + 22 * d + under), d, card, ms);
     // On a set, only with no small line: there's no room for both over the trick line.
     if let Some(ridden) = more.ridden.filter(|_| !s.lost && (card || !small)) {
@@ -401,21 +431,27 @@ pub(super) fn draw(rows: &mut Rows, sc: &Sc, s: &Scene, line: &Line, more: &More
             Ridden::Switch => t::HUD_SWITCH.t(),
             Ridden::Fakie => t::HUD_FAKIE.t(),
         };
-        let y = if card { column + 29 * d + under } else { top + 26 };
+        let y = if card { column + 29 * d + under } else { top + 26 * p };
         say(rows, word, (left + p, y), d, PEE);
+    }
+    // What's left of his two minutes, top right; the last ten seconds of it red by turns.
+    if let Some(secs) = more.left.filter(|_| card && !s.lost) {
+        let secs = secs.ceil() as i64;
+        let clock = format!("{}:{:02}", secs / 60, secs % 60);
+        count(rows, &clock, (right - p - counted_width(&clock, 2 * d), top + p), 2 * d, if secs <= 10 && secs % 2 == 1 { RED } else { WHITE });
     }
     if let Some(away) = more.away.filter(|_| !s.lost) {
         tinkle(rows, away, (left, top, right, foot), d, ms);
     }
 }
 
-/// While he's at the restroom (mod.rs's `restroom`), what's heard of it from off the picture: at the edge he went by, TINKLE
-/// over a gauge that fills from the bottom while he's gone, drops falling into it, till he's back.
+/// While he's in the porta-pod, what's heard of it from outside: TINKLE, over a gauge that fills from the bottom while he's in
+/// there, drops falling into it, till he's out.
 fn tinkle(rows: &mut Rows, (side, k): (f32, f32), (left, top, right, foot): (i64, i64, i64, i64), d: i64, ms: i64) {
     let word = t::HUD_TINKLE.t();
     let (gw, gh) = (3 * d, 18 * d);
     let tw = width(word, d);
-    // Its column, against the edge he went by; a little under the middle of the picture, where he'd be.
+    // Its column, against the edge the pod's nearer; a little under the middle of the picture.
     let half = tw.max(gw) / 2;
     let cx = if side > 0.0 { right - 3 * d - half } else { left + 3 * d + half };
     let gy = (top + foot) / 2 - gh / 3;
@@ -442,7 +478,7 @@ fn warm(sc: &Sc, d: i64) {
     let base = named(sc);
     for trick in super::tricks::Trick::ALL {
         for col in [WHITE, PEE, RED] {
-            kept(trick.name(), base, col, Set::Worn);
+            kept(super::tricks::name(trick), base, col, Set::Worn);
         }
     }
     let mut rows = Rows { px: vec![[0; 3]; 1], w: 1, h: 1 };
@@ -457,7 +493,10 @@ fn warm(sc: &Sc, d: i64) {
     }
     say(&mut rows, t::HUD_SWITCH.t(), (0, 0), d, PEE);
     say(&mut rows, t::HUD_FAKIE.t(), (0, 0), d, PEE);
-    count(&mut rows, "0123456789", (0, 0), 2 * d, WHITE);
+    for col in [WHITE, RED] {
+        count(&mut rows, "0123456789:", (0, 0), 2 * d, col);
+        count_as(&mut rows, "0123456789", (0, 0), base, col, Set::Worn);
+    }
     count(&mut rows, "01", (0, 0), hundred(d), WHITE);
     count(&mut rows, "0123456789X", (0, 0), d, PEE);
     count_as(&mut rows, "0123456789,X", (0, 0), base, PEE, Set::Worn);
@@ -546,7 +585,7 @@ fn trick(rows: &mut Rows, sc: &Sc, s: &Scene, line: &Line, (left, top, right, fo
     let mut lines: Vec<Vec<usize>> = vec![Vec::new()];
     let mut wide = 0;
     for (i, name) in line.names.iter().enumerate() {
-        let w = width(name, nd);
+        let w = name.width(nd);
         let last = lines.len() - 1;
         if !lines[last].is_empty() && wide + plus + w > room {
             lines.push(vec![i]);
@@ -565,7 +604,7 @@ fn trick(rows: &mut Rows, sc: &Sc, s: &Scene, line: &Line, (left, top, right, fo
     let fall = |age: f32| (age * age * 9.0 * nd as f32) as i64;
     let flash = line.landed.is_some_and(|age| age < 0.3);
     for (k, names) in lines.iter().enumerate() {
-        let mut w = names.iter().map(|i| width(line.names[*i], nd)).sum::<i64>() + plus * (names.len() as i64 - 1);
+        let mut w = names.iter().map(|i| line.names[*i].width(nd)).sum::<i64>() + plus * (names.len() as i64 - 1);
         let continues = names.first().is_some_and(|i| *i > 0);
         if continues {
             w += plus;
@@ -588,8 +627,8 @@ fn trick(rows: &mut Rows, sc: &Sc, s: &Scene, line: &Line, (left, top, right, fo
             // Dropped in as it's called: from a little above, past its place and back.
             let age = line.ages.get(*i).copied().unwrap_or(1.0);
             let bounce = if age < 0.3 { (-(2.2 * nd as f32) * (1.0 - age / 0.3).powi(2) + (age / 0.3 * std::f32::consts::PI).sin() * nd as f32 * 0.6) as i64 } else { 0 };
-            say_as(rows, name, (pen, y + bounce), nd, col, Set::Worn);
-            pen += width(name, nd);
+            name.say(rows, (pen, y + bounce), nd, col, Set::Worn);
+            pen += name.width(nd);
         }
     }
     // Over the names: the points and how many times over, or SPLASHDOWN.
@@ -616,10 +655,10 @@ fn set_line(rows: &mut Rows, line: &Line, foot: i64, d: i64) {
     }
     let plus = width("+", d) + 2 * advance(" ", d);
     let mut from = line.names.len() - 1;
-    let mut wide = width(line.names[from], d);
-    while from > 0 && wide + plus + width(line.names[from - 1], d) <= room {
+    let mut wide = line.names[from].width(d);
+    while from > 0 && wide + plus + line.names[from - 1].width(d) <= room {
         from -= 1;
-        wide += plus + width(line.names[from], d);
+        wide += plus + line.names[from].width(d);
     }
     let flash = line.landed.is_some_and(|age| age < 0.3);
     let mut pen = x;
@@ -628,8 +667,8 @@ fn set_line(rows: &mut Rows, line: &Line, foot: i64, d: i64) {
             say(rows, "+", (pen + advance(" ", d), ty), d, WHITE);
             pen += plus;
         }
-        say(rows, name, (pen, ty), d, if flash || i % 2 == 1 { PEE } else { WHITE });
-        pen += width(name, d);
+        name.say(rows, (pen, ty), d, if flash || i % 2 == 1 { PEE } else { WHITE }, Set::Plain);
+        pen += name.width(d);
     }
 }
 
@@ -647,10 +686,10 @@ fn score(rows: &mut Rows, s: &Scene, (x, y): (i64, i64), d: i64, card: bool, ms:
 }
 
 /// The special gauge from (`x`, `y`): on the card a suit's hose, a coupling at its end and a tube of toy blocks that fill as `g`
-/// is, SPECIAL beside it when it's lit; on a set a bar two pixels tall under the sight glass. Lit, its blocks run through the
+/// is, SPECIAL beside it when it's lit (`under` it, where the flag's beside it); on a set a bar two pixels tall under the sight glass. Lit, its blocks run through the
 /// colours and a shine goes along them, a pure function of the time. Where its foot is.
 #[allow(clippy::too_many_arguments)]
-fn special(rows: &mut Rows, s: &Scene, g: super::Special, (x, y): (i64, i64), d: i64, card: bool, ms: i64) -> i64 {
+fn special(rows: &mut Rows, s: &Scene, g: Special, (x, y): (i64, i64), d: i64, card: bool, under: bool, ms: i64) -> i64 {
     let lost = s.lost;
     let level = if lost { 0.0 } else { g.level.clamp(0.0, 1.0) };
     let lit = g.lit && !lost;
@@ -670,9 +709,9 @@ fn special(rows: &mut Rows, s: &Scene, g: super::Special, (x, y): (i64, i64), d:
             } else {
                 GLASS
             };
-            fill(rows, (x + i, y, x + i + 1, y + h), c);
+            fill(rows, (x + i * d, y, x + (i + 1) * d, y + h * d), c);
         }
-        return y + h;
+        return y + h * d;
     }
     // The coupling: a ring, round, at the hose's left end.
     let r = 1.5 * d as f32;
@@ -736,27 +775,22 @@ fn special(rows: &mut Rows, s: &Scene, g: super::Special, (x, y): (i64, i64), d:
         }
     }
     if lit {
-        // SPECIAL beside it, flickering from yellow to white.
+        // SPECIAL, flickering from yellow to white.
         let col = if (ms / 120) % 2 == 0 { PEE } else { WHITE };
-        say(rows, t::HUD_SPECIAL.t(), (tx1 + 2 * d, y - d / 2), d, col);
+        say(rows, t::HUD_SPECIAL.t(), if under { (x, y + 5 * d) } else { (tx1 + 2 * d, y - d / 2) }, d, col);
     }
     y + 3 * d
 }
 
 /// The balance meter: an arc of blocks, steady green in its middle to red at its ends, kept; and a pointer on it, where his
-/// balance is (`lean`, -1 to 1), drawn each picture. Over his head for a balance that `tips` side to side (a grind, a stand), and
-/// stood upright at his left, a quarter turn round, for one between nose and tail (a manual), as a game's manual meter is. Where
-/// `him` is, in the picture's pixels, in the graphics' box; `shown`, how much of it there is, as it comes and goes.
-#[allow(clippy::too_many_arguments)]
-fn meter(rows: &mut Rows, (lean, shown): (f32, f32), tips: super::moves::Tips, him: Him, (left, top, right, foot): (i64, i64, i64, i64), d: i64, card: bool) {
-    if shown < 0.05 {
-        return;
-    }
-    let upright = tips == super::moves::Tips::Lengthways;
-    // Its size: the card's in its package's dots, a set's in its pixels.
-    let (radius, thick, gap) = if card { (8.0 * d as f32, 1.3 * d as f32, 1.6 * d as f32) } else { (6.0, 1.0, 1.0) };
+/// balance is (`lean`, -1 to 1), drawn each picture. Over his head for a balance from side to side (a grind, a stand), and stood
+/// upright at his left, a quarter turn round, for one between nose and tail (a manual), as a game's manual meter is. Where `him`
+/// is, in the picture's pixels, in the graphics' box.
+fn meter(rows: &mut Rows, (lean, upright): (f32, bool), him: Him, (left, top, right, foot): (i64, i64, i64, i64), d: i64, card: bool) {
+    // Its size: the card's in its package's dots, a set's in its own.
+    let (radius, thick, gap) = if card { (8.0 * d as f32, 1.3 * d as f32, 1.6 * d as f32) } else { (6.0 * d as f32, d as f32, d as f32) };
     let reach = 1.0f32;
-    let ph = if card { 2.4 * d as f32 } else { 2.0 };
+    let ph = if card { 2.4 * d as f32 } else { 2.0 * d as f32 };
     // How far it goes either way along its arc, from its middle; and how far its middle bulges past its ends.
     let half = radius * reach.sin() + thick;
     let bulge = radius * (1.0 - reach.cos());
@@ -785,15 +819,16 @@ fn meter(rows: &mut Rows, (lean, shown): (f32, f32), tips: super::moves::Tips, h
     } else {
         ((cx - radius - thick - 2.0).round() as i64, (cy - radius - thick - 2.0).round() as i64)
     };
-    arc.faded(rows, (ax + arc.pad, ay + arc.pad), (shown.clamp(0.0, 1.0) * 255.0) as u32);
+    arc.on(rows, (ax + arc.pad, ay + arc.pad));
     // The pointer: on the arc's outside where his balance has it, pointing in at it (turned with it, the end that was right now up).
     let a = lean.clamp(-1.0, 1.0) * reach * 0.92;
     let (sx, sy) = if upright { (-a.cos(), -a.sin()) } else { (a.sin(), -a.cos()) };
     let base = radius + thick / 2.0 + 0.5;
     if !card {
         for k in 1..=2 {
-            let r = base + k as f32;
-            rows.set((cx + sx * r).round() as i64, (cy + sy * r).round() as i64, PEE);
+            let r = base + (k * d) as f32;
+            let (x, y) = ((cx + sx * r).round() as i64, (cy + sy * r).round() as i64);
+            fill(rows, (x, y, x + d, y + d), PEE);
         }
         return;
     }
@@ -817,13 +852,12 @@ fn meter(rows: &mut Rows, (lean, shown): (f32, f32), tips: super::moves::Tips, h
     };
     let sign = if inside((tip.0 + back.0) / 2.0, (tip.1 + back.1) / 2.0) < 0.0 { -1.0 } else { 1.0 };
     let edge = (d as f32 / 3.0).max(1.5);
-    let k = shown.clamp(0.0, 1.0);
     for py in y0..y1 {
         for px in x0..x1 {
             let s = sign * inside(px as f32 + 0.5, py as f32 + 0.5);
-            blend(rows, px, py, INK, (s + edge + 0.5).min(1.0) * k);
+            blend(rows, px, py, INK, (s + edge + 0.5).min(1.0));
             let v = ((px as f32 - back.0) * sx + (py as f32 - back.1) * sy) / -ph;
-            blend(rows, px, py, mix(mix(PEE, WHITE, 0.4), [230, 130, 20], v), (s + 0.5).min(1.0) * k);
+            blend(rows, px, py, mix(mix(PEE, WHITE, 0.4), [230, 130, 20], v), (s + 0.5).min(1.0));
         }
     }
 }
@@ -834,7 +868,7 @@ fn arc_margin(thick: f32, card: bool) -> f32 {
 }
 
 /// The balance meter's arc, drawn once: `radius` out from its middle, `thick`, `reach` radians either side of straight up; nine toy
-/// blocks along it, green in the middle to red at the ends, an ink edge round it and a ring at each end. On a set, a pixel thick.
+/// blocks along it, green in the middle to red at the ends, an ink edge round it and a ring at each end. On a set, its dots alone.
 /// `upright`, turned a quarter round to the left: its middle to the left, its ends up and down.
 fn arc_of(radius: f32, thick: f32, reach: f32, card: bool, upright: bool) -> Word {
     let margin = arc_margin(thick, card);
@@ -880,7 +914,7 @@ fn arc_of(radius: f32, thick: f32, reach: f32, card: bool, upright: bool) -> Wor
                     put(INK, ring + edge + 0.5 - e);
                     put(RIM, (ring + 0.5 - e).min(e - ring * 0.45 + 0.5));
                 }
-            } else if along <= 0.0 && off < 0.55 {
+            } else if along <= 0.0 && off < thick / 2.0 + 0.05 {
                 let u = a.abs() / reach;
                 put(if u < 0.35 { STEADY } else if u < 0.75 { PEE } else { LOSING }, 1.0);
             }

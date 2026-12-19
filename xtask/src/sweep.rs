@@ -18,7 +18,8 @@
 //! - it was made by another compiler than the one that made what xtask used last (Cargo's fingerprints say which, by a hash of
 //!   its version), and nothing has used it since that one first built anything here: a new toolchain builds everything again;
 //! - with --max-gb, what's left is still over that: incremental caches, then units, the least recently used first, and none used
-//!   in the last hour.
+//!   in the last hour, unless --now says to take those too (whatever Cargo isn't building in at that moment). With --now, too,
+//!   every incremental session but each cache's newest goes, however recent.
 //!
 //! An incremental cache (incremental/<crate>-<id>) is only for compiling its crate again sooner, and losing one never has Cargo
 //! build anything: one goes when its crate hasn't been compiled for N days, or was last by another compiler before this one came;
@@ -47,13 +48,31 @@ const LEDGER: &str = "xtask-sweep.txt";
 const LOG: &str = "xtask-sweep.log";
 /// How long the ledger remembers a unit after it last saw it used.
 const REMEMBERED: u64 = 120 * DAY;
-const USAGE: &str = "cargo xtask sweep [--days N] [--max-gb N] [--dry-run]";
+const USAGE: &str = "cargo xtask sweep [--days N] [--max-gb N] [--now] [--dry-run]";
 
 /// The units this run of xtask has seen its Cargo use: (profile folder, hash).
 static SEEN: Mutex<Vec<(PathBuf, String)>> = Mutex::new(Vec::new());
 
-/// Takes note of the units a line of Cargo's JSON says were used.
+/// The test programs this run of xtask has had its Cargo build, each with its package's folder, which Cargo runs it in.
+static TESTS: Mutex<Vec<(PathBuf, PathBuf)>> = Mutex::new(Vec::new());
+
+/// The test programs built so far, each with the folder to run it in: given once.
+pub fn tests() -> Vec<(PathBuf, PathBuf)> {
+    std::mem::take(&mut TESTS.lock().unwrap())
+}
+
+/// The test program a line of Cargo's JSON says was built, and its package's folder.
+fn test(line: &str) -> Option<(PathBuf, PathBuf)> {
+    let profile = &line[line.find("\"profile\":{")?..];
+    let tests = profile[..profile.find('}')?].contains("\"test\":true");
+    let exe = strings(line, "executable").into_iter().next().filter(|_| tests)?;
+    let manifest = PathBuf::from(strings(line, "manifest_path").into_iter().next()?);
+    Some((exe.into(), manifest.parent()?.to_path_buf()))
+}
+
+/// Takes note of the units a line of Cargo's JSON says were used, and of a test program it built.
 pub fn note(line: &str) {
+    TESTS.lock().unwrap().extend(test(line));
     let used = used(line);
     if !used.is_empty() {
         SEEN.lock().unwrap().extend(used);
@@ -66,17 +85,20 @@ struct Options {
     dry_run: bool,
     /// After a build: a line if anything went, and nothing otherwise.
     quiet: bool,
+    /// What was used within the hour may go too (--now): for when the disk is fuller than a rebuild is slow.
+    recent: bool,
 }
 
 /// `cargo xtask sweep`.
 pub fn task(rest: &[&str]) -> Result {
-    let mut o = Options { days: DAYS, max_bytes: None, dry_run: false, quiet: false };
+    let mut o = Options { days: DAYS, max_bytes: None, dry_run: false, quiet: false, recent: false };
     let mut args = rest.iter();
     while let Some(arg) = args.next() {
         match *arg {
             "--days" => o.days = args.next().and_then(|s| s.parse().ok()).filter(|&d| d >= 1).ok_or(format!("{USAGE}: --days takes a whole number of days, 1 at least"))?,
             "--max-gb" => o.max_bytes = Some(args.next().and_then(|s| s.parse::<f64>().ok()).filter(|g| *g >= 0.0).map(|g| (g * GB) as u64).ok_or(format!("{USAGE}: --max-gb takes a number of GB"))?),
             "--dry-run" => o.dry_run = true,
+            "--now" => o.recent = true,
             other => return Err(format!("{USAGE}: no option {other:?}")),
         }
     }
@@ -95,7 +117,7 @@ pub fn after(ok: bool) {
         }
         return;
     }
-    if let Err(e) = sweep(&Options { days: DAYS, max_bytes: None, dry_run: false, quiet: true }) {
+    if let Err(e) = sweep(&Options { days: DAYS, max_bytes: None, dry_run: false, quiet: true, recent: false }) {
         println!("warning: sweeping target: {e}");
     }
 }
@@ -394,7 +416,7 @@ struct Cache {
     older: Vec<(PathBuf, Option<PathBuf>)>,
 }
 
-fn caches(profile: usize, dir: &Path, now: u64) -> Vec<Cache> {
+fn caches(profile: usize, dir: &Path, now: u64, spared: u64) -> Vec<Cache> {
     let mut found = Vec::new();
     for e in entries(&dir.join("incremental")).filter(|e| e.dir) {
         let inside: Vec<Entry> = entries(&e.path).filter(|s| s.name.starts_with("s-")).collect();
@@ -403,7 +425,7 @@ fn caches(profile: usize, dir: &Path, now: u64) -> Vec<Cache> {
         let touched = sessions.iter().map(|s| s.modified).max().unwrap_or(0).max(e.modified);
         let older = sessions
             .iter()
-            .filter(|s| newest.is_some_and(|n| n.path != s.path) && s.modified + HOUR < now)
+            .filter(|s| newest.is_some_and(|n| n.path != s.path) && s.modified + spared <= now)
             .map(|s| {
                 // s-<time>-<random>-<hash or "working">, and its lock s-<time>-<random>.lock.
                 let lock = s.name.splitn(4, '-').take(3).collect::<Vec<_>>().join("-") + ".lock";
@@ -499,6 +521,7 @@ struct Tally {
 fn sweep(o: &Options) -> Result {
     let started = std::time::Instant::now();
     let now = now();
+    let spared = if o.recent { 0 } else { HOUR };
     let tops = target_dirs();
     let Some(home) = tops.first() else {
         if !o.quiet {
@@ -527,7 +550,7 @@ fn sweep(o: &Options) -> Result {
     }
     let keys: Vec<String> = profiles.iter().map(|p| key(p)).collect();
     let units: Vec<Unit> = profiles.iter().enumerate().flat_map(|(i, p)| units(i, p, atime)).collect();
-    let caches: Vec<Cache> = profiles.iter().enumerate().flat_map(|(i, p)| caches(i, p, now)).collect();
+    let caches: Vec<Cache> = profiles.iter().enumerate().flat_map(|(i, p)| caches(i, p, now, spared)).collect();
     let seen = |u: &Unit| ledger.get(&(keys[u.profile].clone(), u.hash.clone())).copied();
     let last = |u: &Unit| u.touched.max(seen(u).unwrap_or(0));
 
@@ -612,7 +635,7 @@ fn sweep(o: &Options) -> Result {
         let mut by_use: Vec<Doomed> = kept_units.iter().map(|&i| unit_doomed(i, Why::Cap)).collect();
         by_use.sort_by_key(|d| d.last);
         more.extend(by_use);
-        for d in more.iter().filter(|d| d.last + HOUR < now) {
+        for d in more.iter().filter(|d| d.last + spared <= now) {
             if total <= max {
                 break;
             }
@@ -623,7 +646,7 @@ fn sweep(o: &Options) -> Result {
             total = total.saturating_sub(tally.bytes - before);
         }
         if !o.quiet {
-            println!("target holds {} now, of {} at most{}", bytes(total), bytes(max), if total > max { ": what's left was used within the hour" } else { "" });
+            println!("target holds {} now, of {} at most{}", bytes(total), bytes(max), if total > max && !o.recent { ": what's left was used within the hour (--now takes that too)" } else { "" });
         }
     }
     drop(held);
@@ -799,6 +822,16 @@ fn date(secs: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_tests_built_are_told_from_the_rest() {
+        let built = |test: bool, exe: &str| format!(r#"{{"reason":"compiler-artifact","manifest_path":"C:\\W\\pms-skate\\Cargo.toml","target":{{"kind":["lib"],"test":true}},"profile":{{"opt_level":"3","test":{test}}},"filenames":[],"executable":{exe},"fresh":true}}"#);
+        let exe = r#""C:\\W\\target\\release\\deps\\pms_skate-0011223344556677.exe""#;
+        assert_eq!(test(&built(true, exe)), Some((r"C:\W\target\release\deps\pms_skate-0011223344556677.exe".into(), r"C:\W\pms-skate".into())));
+        // A program built to be run, not a test; and a test clippy read, with nothing built.
+        assert_eq!(test(&built(false, exe)), None);
+        assert_eq!(test(&built(true, "null")), None);
+    }
 
     #[test]
     fn hashes_are_found_in_cargos_names() {

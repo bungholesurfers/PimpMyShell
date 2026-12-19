@@ -118,7 +118,7 @@ pub fn media(text: &str, base: &str) -> Option<Media> {
     Some(out)
 }
 
-/// An ISO 8601 date and time (`2026-11-26T09:05:04.231Z`, or with `+01:00` for the Z), in seconds since 1970.
+/// An ISO 8601 date and time (`2024-01-13T16:03:47.085Z`, or with `+01:00` for the Z), in seconds since 1970.
 fn seconds_since_1970(when: &str) -> Option<f64> {
     let (day, time) = when.split_once('T')?;
     let mut ymd = day.split('-').map(|n| n.parse::<i64>().ok());
@@ -208,10 +208,10 @@ mod tests {
 
     const TS: &str = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:6\n#EXT-X-MEDIA-SEQUENCE:16610\n\
         #EXT-X-TWITCH-LIVE-SEQUENCE:16610\n\
-        #EXT-X-DATERANGE:ID=\"playlist-creation-1\",CLASS=\"timestamp\",START-DATE=\"2026-11-26T09:05:36.945Z\",END-ON-NEXT=YES\n\
-        #EXT-X-PROGRAM-DATE-TIME:2026-11-26T09:05:04.231Z\n#EXTINF:2.000,live\nhttps://host.example/v1/segment/s1.ts\n\
-        #EXT-X-PROGRAM-DATE-TIME:2026-11-26T09:05:06.231Z\n#EXTINF:2.000,live\nhttps://host.example/v1/segment/s2.ts\n\
-        #EXT-X-DATERANGE:ID=\"stitched-ad-1\",CLASS=\"twitch-stitched-ad\",START-DATE=\"2026-11-26T09:05:08.231Z\",DURATION=30\n\
+        #EXT-X-DATERANGE:ID=\"playlist-creation-1\",CLASS=\"timestamp\",START-DATE=\"2024-01-13T16:03:36.945Z\",END-ON-NEXT=YES\n\
+        #EXT-X-PROGRAM-DATE-TIME:2024-01-13T16:03:04.231Z\n#EXTINF:2.000,live\nhttps://host.example/v1/segment/s1.ts\n\
+        #EXT-X-PROGRAM-DATE-TIME:2024-01-13T16:03:06.231Z\n#EXTINF:2.000,live\nhttps://host.example/v1/segment/s2.ts\n\
+        #EXT-X-DATERANGE:ID=\"stitched-ad-1\",CLASS=\"twitch-stitched-ad\",START-DATE=\"2024-01-13T16:03:08.231Z\",DURATION=30\n\
         #EXT-X-DISCONTINUITY\n#EXTINF:2.002,Amazon|123\nhttps://host.example/v1/segment/ad1.ts\n\
         #EXTINF:2.002,\nhttps://host.example/v1/segment/ad2.ts\n\
         #EXT-X-DISCONTINUITY\n#EXTINF:2.000,live\nhttps://host.example/v1/segment/s3.ts\n";
@@ -225,12 +225,12 @@ mod tests {
         assert_eq!(seen, [(16610, false, false, false), (16611, false, false, false), (16612, true, true, false), (16613, false, true, false), (16614, true, false, false)]);
         assert_eq!(m.segments[2].duration, 2.002);
         assert_eq!(m.segments[4].url, "https://host.example/v1/segment/s3.ts");
-        // 2026-11-26T09:05:04.231Z; the ad's segments have no date of their own here, and follow on.
-        let dates: Vec<_> = m.segments.iter().map(|s| ((s.date.unwrap() - 1_795_683_904.0) * 1000.0).round() as i64).collect();
+        // The first segment's date, 2024-01-13T16:03:04.231Z; the ad's segments have no date of their own here, and follow on.
+        let dates: Vec<_> = m.segments.iter().map(|s| ((s.date.unwrap() - 1_705_161_784.0) * 1000.0).round() as i64).collect();
         assert_eq!(dates, [231, 2231, 4231, 6233, 8235]);
     }
 
-    /// A stream that starts with an ad, as Twitch sent one in 2025: nothing but the ad's segments, from 0, its DATERANGE
+    /// A stream that starts with an ad, as Twitch sends one: nothing but the ad's segments, from 0, its DATERANGE
     /// before them with the attributes in any order, and others that aren't ads'.
     const PREROLL: &str = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:5\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-START:TIME-OFFSET=0.000\n\
         #EXT-X-DATERANGE:ID=\"playlist-session-1761228882\",CLASS=\"twitch-session\",START-DATE=\"2025-10-23T14:14:42.893Z\",END-ON-NEXT=YES\n\

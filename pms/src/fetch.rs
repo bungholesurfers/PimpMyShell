@@ -26,7 +26,7 @@ use crate::sandbox::Helper;
 pub const FETCH: &str = "pms-fetch.exe";
 
 /// What a fetch is to come back as.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub enum Kind {
     /// Only the status.
     Head,
@@ -139,18 +139,29 @@ static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1)
 
 /// Fetches `url` for `what`, as `kind`: no more than `most` bytes, in no more than `patience`, after no more than `redirects`.
 pub fn fetch(what: Use, kind: Kind, url: &str, patience: Duration, redirects: u32, most: usize) -> Result<Got, String> {
+    // In the studio, the daemon fetches it: the studio has no proxy, nor its login.
+    if crate::studio::inside() {
+        return crate::studio::fetch(what, kind, url, patience, redirects, most);
+    }
     fetch_showing(what, None, kind, url, patience, redirects, most, &|_, _| {}, &mut no_stream)
 }
 
 /// The same, as `session` goes through the proxy (net::route_as): for what one stream fetches, as that stream's somebody.
 pub fn fetch_as(what: Use, session: &crate::net::Session, kind: Kind, url: &str, patience: Duration, redirects: u32, most: usize) -> Result<Got, String> {
+    refused_in_the_studio()?;
     fetch_showing(what, Some(session), kind, url, patience, redirects, most, &|_, _| {}, &mut no_stream)
+}
+
+/// What only `fetch` does in the studio: anything else would go without the proxy, which the studio hasn't.
+fn refused_in_the_studio() -> Result<(), String> {
+    if crate::studio::inside() { Err("not from the studio: only a plain fetch, which the daemon makes".into()) } else { Ok(()) }
 }
 
 /// Downloads `url` for `what`, `size` bytes at most, after no more than `redirects`, saying how far it's got (`progress(got,
 /// size)`) as it goes. What comes back is whatever was served: checking it's what it should be is the caller's. A redirect beyond
 /// those it may follow comes back as its status, with where it goes as the body.
 pub fn download(what: Use, url: &str, size: u64, redirects: u32, progress: &dyn Fn(u64, u64)) -> Result<Got, String> {
+    refused_in_the_studio()?;
     let most = usize::try_from(size).map_err(|_| "too big")?;
     fetch_showing(what, None, Kind::Download, url, Duration::from_secs(600), redirects, most, &|got, _| progress(got, size), &mut no_stream)
 }
@@ -161,6 +172,7 @@ pub fn download(what: Use, url: &str, size: u64, redirects: u32, progress: &dyn 
 /// over. What comes is whatever was served: checking it's what it should be is the caller's. An hour at most, and it gives up
 /// only after two minutes without a byte.
 pub fn stream(what: Use, url: &str, from: u64, most: u64, redirects: u32, to: &mut dyn FnMut(Streamed) -> Result<(), String>) -> Result<u16, String> {
+    refused_in_the_studio()?;
     if url.contains('#') {
         return Err("an address with a # in it".into());
     }

@@ -2,7 +2,7 @@
 //! another (an arm, a strap, a horn), shapes stood up from an outline (a head, a tie, the gold bull), solids through their
 //! cross-sections (a wave of hair), bands round an axis (the desk's curve, the ON AIR ring), and the TVs' letters on a face.
 
-use crate::iss::solid::{Face, Mat, Mesh, V3, add, cross, dot, mul, norm, sub};
+use pms_draw::solid::{Face, Mat, Mesh, V3, add, cross, dot, mul, norm, sub};
 
 /// A face, its corners in order round it, facing away from `inside`: u runs along its first edge and v along its last, for a
 /// texture. A triangle is a face whose last two corners are one.
@@ -100,7 +100,7 @@ pub(super) fn loft(rings: &[Vec<V3>], ends: Mat, side: Mat) -> Mesh {
 
 /// A box, `lo` to `hi`, every side `m`: the renderer's own, unoutlined.
 pub(super) fn block(lo: V3, hi: V3, m: Mat) -> Mesh {
-    crate::iss::solid::cube(lo, hi, crate::iss::solid::all(m), false)
+    pms_draw::solid::cube(lo, hi, pms_draw::solid::all(m), false)
 }
 
 /// Where a point at `a` radians round a curve of radius `r` about `c` is, at height `y`: 0 is in front of `c` (on -z), and
@@ -167,7 +167,7 @@ pub(super) fn lettered(text: &str, u: f32, v: f32, m: f32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::iss::solid::color;
+    use pms_draw::solid::color;
 
     #[test]
     fn faces_face_out() {

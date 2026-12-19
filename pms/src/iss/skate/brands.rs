@@ -10,7 +10,7 @@
 
 use std::f32::consts::{PI, TAU};
 
-use super::super::solid::{Mat, Mesh, Rgb, Side, V3, add, all, color, cross, cube, dot, mul, one, sub};
+use pms_draw::solid::{Mat, Mesh, Rgb, Side, V3, add, all, color, cross, cube, dot, mul, one, sub};
 use super::flag::{Lines, WORM_HALF, WORM_WIDE, worm_lines};
 use super::park::{STEEL, face};
 
@@ -195,6 +195,9 @@ impl Set {
 
     /// `text` on `wall`, its baseline's middle at `mid` (metres on the wall), `lift` off it.
     pub(super) fn words(&self, wall: &Wall, text: &str, mid: [f32; 2], lift: f32, mat: Mat, out: &mut Mesh) {
+        // Read from in front of it, the way across is to the right: else it'd be a mirror's.
+        #[cfg(test)]
+        assert!(dot(cross(wall.across, wall.up), wall.n) < 0.0, "{text} reads backwards");
         let (lines, wide) = self.lines(text);
         let moved: Lines = lines.into_iter().map(|(l, c)| (l.into_iter().map(|p| [p[0] + mid[0] - wide / 2.0, p[1] + mid[1]]).collect(), c)).collect();
         strokes(wall, &moved, self.weight * self.cap / 2.0, lift, true, None, mat, out);
@@ -291,7 +294,7 @@ fn jpeel(out: &mut Mesh) {
             let n = ((b - a) / 1.5).round() as i64;
             for k in 0..n {
                 let (u0, u1) = (a + (b - a) * k as f32 / n as f32, a + (b - a) * (k + 1) as f32 / n as f32);
-                let lit = super::super::solid::noise(&[k, floor, i64::from(a > 0.0) * 7, 151]) % 5;
+                let lit = pms_draw::solid::noise(&[k, floor, i64::from(a > 0.0) * 7, 151]) % 5;
                 let m = match lit {
                     0 | 1 => color(glass),
                     2 => color(super::shops::COOL).unlit(),
@@ -473,8 +476,8 @@ pub(super) fn brands(out: &mut Mesh) {
     spacesex(out);
     blue_ball(out);
     worm_board(out);
-    // Stickers: on the vert's near end, the mini ramp's side, and the kiosk's counter.
-    for (c, cap) in [([-13.2f32, 2.65f32, 24.975f32], 0.2f32), ([12.9, 0.55, 26.985], 0.14), ([-4.6, 0.62, 26.385], 0.13)] {
+    // Stickers: on the half pipe's near end, the far spine's side, and the kiosk's counter.
+    for (c, cap) in [([-13.2f32, 2.65f32, 24.975f32], 0.2f32), ([21.45, 0.35, 25.985], 0.14), ([-5.0, 0.62, 45.585], 0.13)] {
         sticker(c, cap, out);
     }
 }

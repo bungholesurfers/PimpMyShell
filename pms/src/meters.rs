@@ -379,7 +379,7 @@ impl Drop for Group {
 }
 
 /// The `nics` meter's readings. `\Network Interface(*)` used to be collected with the rest at every tick, the dearest of the
-/// counters (2.94 M cycles a collection, against 0.22 M for asking each interface for its byte counts, measured 2026-11-24).
+/// counters (2.94 M cycles a collection, against 0.22 M for asking each interface for its byte counts).
 /// Its instances still say which interfaces there are, as they always have; but they're listed only now and then, in a query
 /// of their own, and the rates come from each one's byte counts (`devices::octets`). An instance with no interface of its own
 /// to ask (no adapter matched it, or another instance has that one) gets its rates from the counters as before, which are
@@ -1492,8 +1492,8 @@ fn engine_key(name: &str) -> Option<EngineKey> {
     Some((luid.to_ascii_lowercase(), phys.parse().ok()?, eng.parse().ok()?, kind.to_string()))
 }
 
-/// Utilization % per engine, summed over the processes using it. There's an instance for each process and engine, 251 here and
-/// a couple of thousand on a PC full of browsers, so they're summed by engine as they come, from the names in `buf` (kept from
+/// Utilization % per engine, summed over the processes using it. There's an instance for each process and engine, a few
+/// hundred on a quiet PC and a couple of thousand on one full of browsers, so they're summed by engine as they come, from the names in `buf` (kept from
 /// one tick to the next); the key, and whether it's a software adapter's, are made once per engine. `users`: while someone looks
 /// at a GPU meter's top users, where each process's use of each engine goes too (of those using it at all).
 fn engine_utilization(handle: PDH_HCOUNTER, buf: &mut Vec<u64>, mut users: Option<&mut HashMap<(u32, EngineKey), f64>>) -> HashMap<EngineKey, f64> {
@@ -1525,7 +1525,7 @@ fn engine_utilization(handle: PDH_HCOUNTER, buf: &mut Vec<u64>, mut users: Optio
     out
 }
 
-/// "NVIDIA GeForce RTX 3080 — 3D (engine 0)".
+/// "NVIDIA GeForce RTX 5090 — 3D (engine 0)".
 fn engine_label(k: &EngineKey, gpus: &HashMap<String, String>) -> String {
     let gpu = gpus.get(&k.0).map_or("GPU", String::as_str);
     let kind = k.3.replace('_', " ");

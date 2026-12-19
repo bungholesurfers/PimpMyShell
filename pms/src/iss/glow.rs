@@ -71,8 +71,7 @@ thread_local! {
     static OFF: Cell<bool> = const { Cell::new(false) };
 }
 
-/// The package's look: mission blue (of the three drafted, ptv-glow-mock-*.png: the blue, operations' DIN on black, daylight's
-/// white glass).
+/// The package's look: mission blue.
 pub(crate) fn style() -> &'static Style {
     &BLUE
 }
@@ -503,6 +502,118 @@ pub(super) fn stand_by(p: &mut Paint, lines: &[String; 3]) {
     for (i, line) in sub.iter().enumerate() {
         say(p, line, sb::SUB_MID, ((sb::SUB.0 + sb::SUB.1 * i as f32) * hf) as i64, small);
     }
+}
+
+/// The whole picture while the park's made ready (look.rs's `making`), for the card: stars over the Moon's edge, and the space
+/// agency's worm, filling with its red as that gets on; and on the package's glass under it, what's going on and how far it is.
+pub(super) fn making(p: &mut Paint, m: look::Making) {
+    let (w, h) = (p.c.w as f32, p.c.h as f32);
+    let t = (m.step * look::MAKING_MS) as f32 / 1000.0;
+    let k = f32::from(m.done) / 100.0;
+    // Space, and the Moon's edge along the foot of it, the light coming up on it from the right as it's made.
+    let (mid, round) = ((w * 0.5, h * 2.05), h * 1.28);
+    each_in(p, [0.0, 0.0, w, h], 0.0, |p, x, y, fx, fy| {
+        let out = (fx - mid.0).hypot(fy - mid.1) - round;
+        let mut c = mixf([4.0, 6.0, 16.0], [10.0, 18.0, 44.0], fy / h);
+        c = mixf(c, [64.0, 104.0, 190.0], 0.4 * (-out.max(0.0) / (h * 0.05)).exp() * (0.4 + 0.6 * k));
+        if out < 0.5 {
+            let up = (fx / w - (1.0 - k) * 1.1 + 0.25).clamp(0.0, 1.0);
+            let deep = (-out / (h * 0.28)).clamp(0.0, 1.0);
+            let ground = mixf([22.0, 24.0, 34.0], [150.0, 150.0, 158.0], up * (1.0 - 0.55 * deep));
+            c = mixf(c, ground, (0.5 - out).clamp(0.0, 1.0));
+        }
+        over(p, x, y, c, 1.0);
+    });
+    for i in 0..90i64 {
+        let n = i64::from(super::hash(&[i, 71]));
+        let at = ((n % 4096) as f32 / 4096.0 * w, ((n >> 12) % 4096) as f32 / 4096.0 * h * 0.74);
+        let big = 0.5 + ((n >> 24) % 8) as f32 / 10.0;
+        spark(p, at, big, 0.0, [214, 222, 250], 0.35 + 0.35 * (t * (1.0 + big) + i as f32).sin());
+    }
+    let cap = (h * 0.17).round();
+    let (wide, base) = (super::badge::worm_mark_wide(cap), (h * 0.5) as i64);
+    let left = (p.c.w as i64 - wide) / 2;
+    super::badge::worm_filling(p, (left, base), cap, k);
+    spark(p, (left as f32 + wide as f32 * k, base as f32 - cap / 2.0), cap * 0.05, cap * 0.5, [255, 214, 200], 0.5 + 0.2 * (t * 9.0).sin());
+    let d = p.package();
+    let (x0, x1, top) = (left as f32 - d as f32, (left + wide + d) as f32, base + 4 * d);
+    panel(p, [x0, top as f32, x1, (top + 12 * d) as f32], true, style().glass, style());
+    // What's going on, as big as there's room for beside how far it is.
+    let (words, room) = (crate::lang::ptv::MAKING.t(), wide - 4 * d - label_width("100%", d));
+    let big = (1..=d).rev().find(|d| label_width(words, *d) <= room).unwrap_or(1);
+    label(p, words, (left + d, top + 2 * d + (5 * (d - big)) / 2), big, style().ink, super::fine::WHOLE);
+    let much = format!("{}%", m.done);
+    label(p, &much, (left + wide - d - label_width(&much, d), top + 2 * d), d, style().ink, super::fine::WHOLE);
+    bar(p, [(left + d) as f32, (top + 9 * d) as f32, (left + wide - d) as f32, (top + 10 * d) as f32 + 1.0], k, t, |_| WORM);
+}
+
+/// The worm's red, as the bars have it.
+const WORM: Rgb = [224, 48, 36];
+
+/// A bar `b`, `k` of it lit (0 to 1), each part of it the color `lit` says of how far along it is, a light at the end of what is.
+fn bar(p: &mut Paint, b: [f32; 4], k: f32, t: f32, lit: impl Fn(f32) -> Rgb) {
+    let r = (b[3] - b[1]) / 2.0;
+    let end = b[0] + (b[2] - b[0]) * k;
+    each_in(p, b, 1.0, |p, x, y, fx, fy| {
+        let k = (0.5 - sd_box(fx, fy, b, r)).clamp(0.0, 1.0);
+        over(p, x, y, [2.0, 8.0, 28.0], 0.75 * k);
+        let on = k * (end - fx + 0.5).clamp(0.0, 1.0);
+        let sheen = 0.25 * (1.0 - (fy - b[1]) / (b[3] - b[1]));
+        over(p, x, y, mixf(f3(lit((fx - b[0]) / (b[2] - b[0]))), [255.0; 3], sheen), on);
+    });
+    if k > 0.0 && k < 1.0 {
+        spark(p, (end, (b[1] + b[3]) / 2.0), r * 0.7, r * 4.0, [255, 246, 224], 0.75 + 0.25 * (t * 11.0).sin());
+    }
+}
+
+/// The meter of the park's light being worked out (skate/gi.rs), `done` hundredths of it and at `at`: a band of the bottom line's
+/// glass in from the picture's right edge, under the clock and clear of the tricks' names (hud.rs): a sun whose rays come out as the light does, what it is and how far,
+/// a bar lit as a lamp warms up, what's being worked through and on what, and the worm, whose reading it is, as on the bottom line.
+/// Drawn with each picture, on the card's clock `t`: it's up a while.
+pub(super) fn working(p: &mut Paint, (done, at, device): (u8, super::skate::gi::At, super::skate::gi::Device), t: f32) {
+    use super::skate::gi::{At, Device};
+    use crate::lang::ptv as w;
+    let st = style();
+    let d = (p.package() * 2 / 3).max(1);
+    let k = f32::from(done) / 100.0;
+    let cap = 5.0 * d as f32 * 0.84;
+    let (right, top) = (p.px(look::W), p.oy.round() as i64 + 17 * p.package());
+    let (wide, high) = (60 * d, 25 * d);
+    let left = right - wide;
+    panel(p, [left as f32, top as f32, p.c.w as f32 + 20.0, (top + high) as f32], true, st.glass, st);
+    // The sun.
+    let (cx, cy, u) = ((left + 5 * d) as f32 + 0.5, (top + 5 * d) as f32, d as f32);
+    let hot = look::glowing(0.35 + 0.65 * k);
+    each_in(p, [cx - 5.0 * u, cy - 5.0 * u, cx + 5.0 * u, cy + 5.0 * u], 0.0, |p, x, y, fx, fy| {
+        let (dx, dy) = (fx - cx, fy - cy);
+        let r = dx.hypot(dy);
+        let turn = dy.atan2(dx) / std::f32::consts::TAU * 8.0 + t * 0.6;
+        let side = (turn - turn.round()).abs() / 8.0 * std::f32::consts::TAU * r;
+        let ray = (0.5 - (side - 0.32 * u).max(r - (2.2 + 1.6 * k) * u).max(1.9 * u - r)).clamp(0.0, 1.0);
+        over(p, x, y, f3(hot), (0.5 - (r - 1.5 * u)).clamp(0.0, 1.0).max(ray));
+    });
+    let words = small(cap);
+    let x = left + 11 * d;
+    lay(p, words, w::LIGHT.t(), (x, top + 3 * d), st.ink, super::fine::WHOLE);
+    let much = format!("{done}%");
+    lay(p, words, &much, (right - d - words.width(&much) as i64, top + 3 * d), st.ink, super::fine::WHOLE);
+    bar(p, [(left + 2 * d) as f32, (top + 10 * d) as f32, (right - d) as f32, (top + 12 * d) as f32 + 1.0], k, t, look::glowing);
+    let doing = match at {
+        At::Ready => w::LIGHT_READY.t().to_string(),
+        At::Straight => w::LIGHT_STRAIGHT.t().to_string(),
+        At::Bounce(n) => w::LIGHT_BOUNCE.with(&[("n", &n)]),
+        At::Finer(n, of) => w::LIGHT_FINER.with(&[("n", &n), ("of", &of)]),
+        At::Round => w::LIGHT_ROUND.t().to_string(),
+        At::Done => w::LIGHT_DONE.t().to_string(),
+    };
+    lay(p, small(cap * 0.85), &doing, (left + 2 * d, top + 15 * d), [176, 204, 244], super::fine::WHOLE);
+    let on = match device {
+        Device::Card => w::LIGHT_CARD.t().to_string(),
+        Device::Processor(n, of) => w::LIGHT_PROCESSOR.with(&[("n", &n), ("of", &of)]),
+    };
+    lay(p, small(cap * 0.7), &w::LIGHT_DEVICE.with(&[("device", &on)]), (left + 2 * d, top + 20 * d), [132, 156, 196], super::fine::WHOLE);
+    let mark = cap * 0.8;
+    super::badge::worm_mark(p, (right - d - super::badge::worm_mark_wide(mark), top + 15 * d + mark.round() as i64), mark);
 }
 
 /// How wide `text` is in the package's face at `d` dots.
@@ -1128,7 +1239,7 @@ pub(super) fn draw(c: &mut Canvas, s: &Scene, graphics: Option<(usize, usize, us
     let (w, h) = (c.w, c.h);
     // The skater in his park at the scene's moment, with his HUD (skate/), drawn for this size, by the graphics card where it can
     // be; the package over it, kept while it's the same.
-    if s.slide.is_none() && s.stand_by.is_none() {
+    if s.slide.is_none() && s.stand_by.is_none() && s.making.is_none() {
         super::skate::paint(c, s, graphics);
     }
     super::fine::set_in(st.label, || {
@@ -1139,6 +1250,9 @@ pub(super) fn draw(c: &mut Canvas, s: &Scene, graphics: Option<(usize, usize, us
         }
         if let Some(lines) = &s.stand_by {
             return look::stand_by(&mut p, lines);
+        }
+        if let Some(m) = s.making {
+            return look::making(&mut p, m);
         }
         KEPT.with_borrow_mut(|kept| {
             // The graphics package, a part at a time: each drawn again only when what it's drawn from has changed, over two
@@ -1188,6 +1302,9 @@ pub(super) fn draw(c: &mut Canvas, s: &Scene, graphics: Option<(usize, usize, us
                 bottom_line_life(&mut q, s, t);
             }
             look::overlay_bug(&mut q, s, high);
+            if let Some(w) = s.working {
+                working(&mut q, w, t);
+            }
         });
     });
 }

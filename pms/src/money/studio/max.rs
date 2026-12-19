@@ -10,7 +10,7 @@
 
 use super::kit::{beam, block, ided, loft, prism, quad, tri};
 use super::{Arms, Mouth, Pose, Prop};
-use crate::iss::solid::{Mesh, Rgb, V3, add, color, lerp, mul, norm, place, sub, turn};
+use pms_draw::solid::{Mesh, Rgb, V3, add, color, lerp, mul, norm, place, sub, turn};
 
 pub(in crate::money) const SKIN: Rgb = [255, 196, 150];
 const SKIN_DARK: Rgb = [222, 150, 112];

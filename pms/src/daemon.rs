@@ -59,7 +59,7 @@ const APP_GAP: Duration = Duration::from_secs(3);
 const CARD_GAP: Duration = Duration::from_millis(400);
 
 /// How long to the next look at the notification center, holding `held`: asking for them costs Windows' notification service
-/// more the more there are (about 57 ms of its time for 260), and it's the service that's delivering them.
+/// more the more there are (tens of ms of its time for a few hundred), and it's the service that's delivering them.
 fn toast_poll(held: usize) -> Duration {
     (TOAST_POLL + Duration::from_millis(2 * held.saturating_sub(200) as u64)).min(Duration::from_secs(3))
 }
@@ -162,8 +162,11 @@ pub fn sample_card(kind: Sample) -> Result<String, String> {
 }
 
 struct Daemon {
-    /// What's on the `screen` meter: a TV, or a game.
-    screens: crate::tv::Screens,
+    /// What's on the `screen` meter: a TV, or a game. Drawn in the studio (pms-studio.exe), or here as `PMS_STUDIO=0` says.
+    tvs: crate::studio::Tvs,
+    /// Twatch's sets, which stay here, with what they fetch; and how busy the PC is, which their players go by.
+    twatch: crate::twatch::Group,
+    load: crate::load::Load,
     path: PathBuf,
     /// The strip the TAP has, as the commands that made it.
     strip: Vec<String>,
@@ -653,6 +656,9 @@ impl Daemon {
                     self.sync_tray();
                 }
                 let old = std::mem::replace(&mut self.config, config);
+                // The studio, in a sandbox that's switched off now or out of one that's switched on, ended first (it's started again
+                // as the settings say): its sandbox isn't taken down from under it.
+                self.tvs.follow_sandbox();
                 // A sandbox switched off is taken down: its container, and what it was let into of your folders.
                 for helper in crate::sandbox::Helper::ALL {
                     if old.sandboxed(helper) && !self.config.sandboxed(helper) {
@@ -779,18 +785,18 @@ impl Daemon {
     /// What a TV's remote asked for that's in the settings: the file gets it.
     fn do_what_the_tvs_asked(&mut self) {
         // A signal picked from the Media Pimper card's View menu (feed/analog.rs), which the feeds have already.
-        if let Some(signal) = crate::feed::analog::take_asked() {
+        if let Some(signal) = self.tvs.take_signal_asked() {
             self.save_what_was_asked("Media Pimper", |config| config.pimper_signal = signal.to_string());
         }
         // Global illumination switched from Number One's card.
-        if crate::iss::take_gi_asked() {
+        if self.tvs.take_gi_asked() {
             self.save_what_was_asked("Number One", |config| {
                 let mut iss = config.iss.clone().unwrap_or_default();
                 iss.gi = !iss.gi;
                 config.iss = Some(iss);
             });
         }
-        let asked = self.screens.take_asked();
+        let asked = self.tvs.take_asked();
         if asked == crate::tv::Asked::default() {
             return;
         }
@@ -921,28 +927,28 @@ impl Daemon {
             let face = self.live_news.first().and_then(|first| crate::twatch::face(&self.config, first));
             self.notices.raise(notices::favorite_live(&self.live_news, face));
         }
-        if self.screens.take_spared() {
+        if self.tvs.take_spared() {
             self.notices.raise(notices::console_spared());
         }
         // ROCK in software, because the graphics card's OpenGL fell over as it started: each fall, and one from before, once.
-        if let Some(f) = self.screens.take_rock_software() {
+        if let Some(f) = self.tvs.take_rock_software() {
             self.notices.raise(notices::rock_software(&f));
         }
-        if let Some((why, game)) = self.screens.take_attract_news() {
-            self.notices.raise(notices::attract_stopped(why == crate::cartridges::Going::Played, &game));
+        if let Some((played, game)) = self.tvs.take_attract_news() {
+            self.notices.raise(notices::attract_stopped(played, &game));
         }
         // The PIMPBOX's achievements unlocked: on one card with those on the last, if that's still to come on screen.
-        if let Some(card) = crate::achievements::card(self.notices.is_waiting(notices::ACHIEVEMENTS)) {
+        if let Some(card) = self.tvs.achievements(self.notices.is_waiting(notices::ACHIEVEMENTS)) {
             self.notices.raise(card);
         }
-        if let Some(level) = crate::iss::take_flushed() {
+        if let Some(level) = self.tvs.take_flushed() {
             self.notices.raise(notices::iss_flushed(level));
         }
         // Jetsung Wang's interview started on a TV, his jacket reflecting the missing texture: NOVIDEO nags.
-        if crate::money::take_interview_began() && crate::novideo::nag_due() {
+        if self.tvs.take_interview_began() && crate::novideo::nag_due() {
             self.notices.raise(notices::novideo_missing());
         }
-        if let Some((level, by)) = crate::iss::take_went() {
+        if let Some((level, by)) = self.tvs.take_went() {
             self.notices.raise(notices::iss_went(level, by));
         }
     }
@@ -1170,7 +1176,7 @@ impl Daemon {
         // (Not while the config is a stand-in: the real one may well have the answer.)
         // NOVIDEO's window, for everybody it hasn't asked, as soon as there's a TV on the taskbar (P&D's where the jacket is): not
         // while the welcome's up, and a few seconds in. Somebody with no TV is asked once they've put one there.
-        if !self.novideo_looked && !self.stand_in && self.updates.since.elapsed() >= NOVIDEO_QUESTION_AFTER && self.screens.any() && !self.welcoming.load(Ordering::Acquire) {
+        if !self.novideo_looked && !self.stand_in && self.updates.since.elapsed() >= NOVIDEO_QUESTION_AFTER && self.tvs.any() && !self.welcoming.load(Ordering::Acquire) {
             self.novideo_looked = true;
             if !crate::novideo::asked() && crate::novideo::missing() {
                 crate::novideo::open("as it hasn't asked yet");
@@ -2174,10 +2180,10 @@ impl Daemon {
             if style.starts_with("ptv-") {
                 tray::ptv_art();
             }
-            let sky = if style.starts_with("ptv-") { crate::iss::sky_now() } else { None };
+            let sky = if style.starts_with("ptv-") { crate::studio::sky_now() } else { None };
             // And the stars that are up there, after the planets: the real ones, in place of the card's own.
             let sky = sky.map(|planets| {
-                let stars = crate::iss::stars_now().unwrap_or_default();
+                let stars = crate::studio::stars_now().unwrap_or_default();
                 log(format!("PTV's card: in the sky under the station, {} and {} stars", if planets.is_empty() { "no planet" } else { planets.as_str() }, stars.split(',').filter(|s| !s.is_empty()).count()));
                 [planets, stars].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(",")
             });
@@ -2324,6 +2330,8 @@ fn wait_ms(left: Duration) -> u32 {
 
 pub fn run(path: &Path) -> Result<(), String> {
     pms_tap::logfile::move_old();
+    crate::studio::move_old();
+    pms_draw::host(pms_draw::Host { log: |msg| log(msg), shaders: crate::studio::shaders() });
     let path = std::path::absolute(path).map_err(|e| e.to_string())?;
     config::running_with(&path);
     crate::wads::move_old();
@@ -2401,7 +2409,9 @@ pub fn run(path: &Path) -> Result<(), String> {
     crate::speak(&config.language);
     log(format!("speaking {}", crate::lang::language().code));
     let mut d = Daemon {
-        screens: Default::default(),
+        tvs: Default::default(),
+        twatch: Default::default(),
+        load: Default::default(),
         modified: modified(&path),
         looked: None,
         strip: Vec::new(),
@@ -2518,6 +2528,8 @@ pub fn run(path: &Path) -> Result<(), String> {
     crate::pressure::start();
     // The room Jetsung's jacket reflects, as it was traced, and the settings listened to for NOVIDEO's window.
     crate::novideo::start();
+    // `pms twaterama`, listened for.
+    crate::twatch::listen_for_twaterama();
     // Containers left behind by copies of PimpMyShell that are gone, taken away once start-up's settled.
     crate::sandbox::sweep_later();
     let mut dark = false;
@@ -2573,15 +2585,14 @@ pub fn run(path: &Path) -> Result<(), String> {
             }
             // PMS_BATTERY: as if on battery, for trying it on a PC that has none.
             let battery = on_battery() || std::env::var_os("PMS_BATTERY").is_some();
-            d.screens.update(&d.config, &d.path, active, battery, dark, crate::pressure::Pressure { hidden, ..crate::pressure::now() });
-            // THC's weather: fetched only while there's a place for it and a TV on the taskbar that could show it (none while
-            // paused), and let go of once there's no place.
-            let sets = if active { d.config.meters.iter().filter(|m| m.style == config::Style::Screen && m.set.as_deref() != Some("twatch")).count() } else { 0 };
-            crate::weather::follow(&d.config, &d.path, sets, battery);
-            // Earth's clouds, for PTV's Earth: fetched only while there's a TV on the taskbar that could show it.
-            crate::iss::clouds::follow(sets, battery);
-            // The Media Pimper's signal, as the settings have it now.
-            crate::feed::analog::follow(&d.config);
+            let pressure = crate::pressure::Pressure { hidden, ..crate::pressure::now() };
+            // The TVs, and what they show: THC's weather and Earth's clouds (fetched only while there's a TV on the taskbar that
+            // could show them, none while paused), the Media Pimper's signal as the settings have it.
+            d.tvs.update(&d.config, &d.path, active, battery, pressure, d.notices.is_waiting(notices::ACHIEVEMENTS));
+            // Twatch's sets, here. A game's only made way for when the settings say so.
+            let busy = d.load.busy(Instant::now());
+            let twatch = crate::pressure::Pressure { game: pressure.game && d.config.rest_for_games, ..pressure };
+            d.twatch.update(&d.config, active, battery, busy, dark || hidden, twatch);
             d.do_what_the_tvs_asked();
             d.do_what_the_sets_asked();
             d.look_after_explorer();
@@ -2651,7 +2662,8 @@ pub fn run(path: &Path) -> Result<(), String> {
         }
     }
 
-    d.screens.stop();
+    d.tvs.stop();
+    d.twatch.stop();
     // What a remote asked for since the last look goes into the settings all the same: nothing looks again after this.
     d.do_what_the_tvs_asked();
     d.do_what_the_sets_asked();

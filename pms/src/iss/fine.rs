@@ -22,7 +22,7 @@
 
 use std::cell::Cell;
 
-use super::solid::Rgb;
+use pms_draw::solid::Rgb;
 use crate::feed::fonts::{Cast, Cut, NORMAL};
 use crate::feed::sans::Face;
 
@@ -56,7 +56,7 @@ pub(crate) fn set_in<T>(cast: &'static Cast, draw: impl FnOnce() -> T) -> T {
 /// `draw`, as the feed draws: PTV's graphics fine, in step with a set `set` big (if it's known).
 pub(crate) fn drawing<T>(set: Option<(usize, usize)>, draw: impl FnOnce() -> T) -> T {
     let was = FINE.replace(Some(Fine { set }));
-    let out = draw();
+    let out = pms_draw::solid::with_twins(super::bumps::fine_twin, draw);
     FINE.set(was);
     out
 }
@@ -162,7 +162,7 @@ pub(crate) trait Surface {
         if k <= 0.0 || x < 0 || y < 0 || x >= w || y >= h {
             return;
         }
-        let c = if k >= 1.0 { c } else { super::solid::mix(self.get(x, y), c, k) };
+        let c = if k >= 1.0 { c } else { pms_draw::solid::mix(self.get(x, y), c, k) };
         self.put(x, y, c);
     }
 }
@@ -329,7 +329,7 @@ pub(crate) fn extruded<S: Surface>(s: &mut S, text: &str, (x, y): (i64, i64), d:
             c = over(c, ink, e);
             if sk > 0.0 {
                 let near = if steps[at] >= 1 { steps[at] } else if i > 0 && j > 0 { steps[at - w as usize - 1].saturating_add(1) } else { 1 };
-                c = over(c, super::solid::shade(side, 1.0 - 0.35 * near.clamp(1, deep.max(1)) as f32 / deep.max(1) as f32), sk);
+                c = over(c, pms_draw::solid::shade(side, 1.0 - 0.35 * near.clamp(1, deep.max(1)) as f32 / deep.max(1) as f32), sk);
             }
             c = over(c, face_col, front);
             s.put(px, py, c.map(|v| v.round().clamp(0.0, 255.0) as u8));
@@ -413,7 +413,7 @@ pub(crate) fn glass_blocks<S: Surface>(s: &mut S, (x0, y0): (i64, i64), d: i64, 
                     let t = (fy - y0 as f32).rem_euclid(df) / df;
                     let lit = (1.0 - t * 1.6).max(0.0) * gloss;
                     let edge = (1.0 + dist / (df * 0.3)).clamp(0.0, 1.0) * 0.18;
-                    super::solid::mix(super::solid::mix(col, [255, 255, 255], lit), [0, 0, 0], edge)
+                    pms_draw::solid::mix(pms_draw::solid::mix(col, [255, 255, 255], lit), [0, 0, 0], edge)
                 } else {
                     col
                 };
@@ -445,10 +445,10 @@ pub(crate) fn drips<S: Surface>(s: &mut S, line: &str, y: i64, d: i64, dot: i64,
         let wide = (advance(&chars[i].to_string(), d) - f.track.round() as i64).max(1);
         for rx in 0..3i64 {
             let x = left + wide * (2 * rx + 1) / 6;
-            if stands.get(&x).is_none_or(|a| *a < 0.5) || super::solid::noise(&[i as i64, rx, seed, 77]) < 170 {
+            if stands.get(&x).is_none_or(|a| *a < 0.5) || pms_draw::solid::noise(&[i as i64, rx, seed, 77]) < 170 {
                 continue;
             }
-            let long = ((t * 6.0 * dot as f32) as i64).min(2 + super::solid::noise(&[i as i64, rx, seed, 78]) * 4 * dot / 255);
+            let long = ((t * 6.0 * dot as f32) as i64).min(2 + pms_draw::solid::noise(&[i as i64, rx, seed, 78]) * 4 * dot / 255);
             if long <= 0 {
                 continue;
             }

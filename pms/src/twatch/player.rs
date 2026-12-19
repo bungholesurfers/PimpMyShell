@@ -77,6 +77,15 @@ pub fn tiers(master: &str) -> Vec<Tier> {
     out
 }
 
+/// The height of rendition to aim for so that a picture `lines` high has at least that many from its stream: the shortest of
+/// `tiers` that's as tall, or else the tallest there is; with none known yet, the usual steps.
+pub fn at_least(tiers: &[Tier], lines: u32) -> u32 {
+    if tiers.is_empty() {
+        return [720, 936, 1080, 1440, 2160].into_iter().find(|&h| h >= lines).unwrap_or(2160);
+    }
+    tiers.iter().map(|t| t.height).filter(|&h| h >= lines).min().unwrap_or_else(|| tiers.iter().map(|t| t.height).max().unwrap_or(lines))
+}
+
 /// Why it's lower than it could be.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Why {
@@ -179,6 +188,8 @@ pub enum Said {
     Rate(u32),
     Failed(String),
     Ended,
+    /// The one player for every set lost its graphics device (the card was reset): the stream starts again at once, on another.
+    Lost,
     Note(String),
     /// Windows' Media Engine couldn't play it, so Windows' MediaPlayer does, which costs the PC more: how it failed, and why,
     /// for the log.
@@ -297,10 +308,15 @@ pub fn end_wall() {
 }
 
 fn end(wall: &mut Option<Wall>) {
+    end_saying(wall, Said::Ended);
+}
+
+/// The one player for every set ended, and each of its streams told it's `said`.
+fn end_saying(wall: &mut Option<Wall>, said: Said) {
     let Some(mut w) = wall.take() else { return };
     w.child.kill();
     for (set, id, events) in w.slots.drain(..).flatten() {
-        let _ = events.send(Event::Player { set, id, said: Said::Ended });
+        let _ = events.send(Event::Player { set, id, said: said.clone() });
     }
     if w.child.wait_timeout(Duration::from_secs(2)).is_none() {
         crate::log(format!("twatch: the players' process {} hasn't ended 2 s after it was killed; not waiting for it", w.child.id()));
@@ -314,15 +330,6 @@ pub fn tidy(now: Instant) {
     {
         end(&mut wall);
     }
-}
-
-/// A handle of ours, in `child` too: its number there.
-fn hand_to(child: &pms_spawn::Child, handle: usize) -> Result<usize, String> {
-    use windows::Win32::Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE};
-    use windows::Win32::System::Threading::GetCurrentProcess;
-    let mut theirs = HANDLE::default();
-    unsafe { DuplicateHandle(GetCurrentProcess(), HANDLE(handle as *mut _), HANDLE(child.handle() as *mut _), &mut theirs, 0, false, DUPLICATE_SAME_ACCESS) }.map_err(|e| format!("handing the players a screen: {e}"))?;
-    Ok(theirs.0 as usize)
 }
 
 impl Player {
@@ -378,7 +385,7 @@ impl Player {
         let slot = w.slots.iter().position(Option::is_none).ok_or("it has no room")?;
         let screen = Screen::unnamed()?;
         let (mapping, frame) = screen.handles();
-        let (mapping, frame) = (hand_to(&w.child, mapping)?, hand_to(&w.child, frame)?);
+        let (mapping, frame) = (pms_spawn::hand_to(w.child.handle(), mapping)?, pms_spawn::hand_to(w.child.handle(), frame)?);
         // Through the proxy, if that's where the video goes; sandboxed, by way of the relay in its container.
         let proxy = relayed.or_else(|| crate::net::route_as(crate::net::Use::Video, session)).map_or(String::new(), |p| format!("{slot} proxy {p}\n"));
         w.stdin.write_all(format!("{proxy}{slot} play {mapping} {frame} {} {} {url}\n", pace.limit(), pace.floor()).as_bytes()).and_then(|()| w.stdin.flush()).map_err(|e| format!("pms-twatch: {e}"))?;
@@ -461,6 +468,18 @@ impl Player {
         }
     }
 
+    /// Hands `handle`, one of its process's, to process `to` (pms_spawn's `pass`): the number `to` has it by.
+    pub fn pass(&self, handle: u64, to: std::os::windows::io::RawHandle) -> Result<usize, String> {
+        match &self.kind {
+            Kind::Own(child, _) => pms_spawn::pass(child.handle(), handle as usize, to),
+            Kind::Walled(_, number) => {
+                let wall = WALL.lock().map_err(|_| "the players' lock")?;
+                let w = wall.as_ref().filter(|w| w.number == *number).ok_or("its player's gone")?;
+                pms_spawn::pass(w.child.handle(), handle as usize, to)
+            }
+        }
+    }
+
     /// Its process: 0 if that's a wall that's gone.
     pub fn pid(&self) -> u32 {
         match &self.kind {
@@ -473,6 +492,7 @@ impl Player {
 /// What wall `number` says, until it ends: each stream's lines to whoever has its slot; then, if it ended by itself, the end
 /// of every stream it had.
 fn hear(number: u64, stdout: File) {
+    let mut lost = false;
     for line in std::io::BufReader::new(stdout).lines().map_while(Result::ok) {
         match read_walled(&line) {
             Some((slot, said)) => {
@@ -485,6 +505,9 @@ fn hear(number: u64, stdout: File) {
             None => {
                 if let Some(note) = line.strip_prefix("note ") {
                     crate::log(format!("Twatch TV: the players: {note}"));
+                } else if let Some(why) = line.strip_prefix("lost ") {
+                    crate::log(format!("Twatch TV: the players lost their graphics device: {why}; every stream starts again on a new one"));
+                    lost = true;
                 }
             }
         }
@@ -492,8 +515,12 @@ fn hear(number: u64, stdout: File) {
     if let Ok(mut wall) = WALL.lock()
         && wall.as_ref().is_some_and(|w| w.number == number)
     {
-        crate::log("Twatch TV: the one player for every set ended by itself: its streams start again");
-        end(&mut wall);
+        if lost {
+            end_saying(&mut wall, Said::Lost);
+        } else {
+            crate::log("Twatch TV: the one player for every set ended by itself: its streams start again");
+            end(&mut wall);
+        }
     }
 }
 
@@ -528,6 +555,18 @@ impl Drop for Player {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tv_gets_the_shortest_rendition_at_least_as_tall_as_it_wants() {
+        let tier = |height, fps| Tier { bandwidth: height * fps * 100, height, fps };
+        let tiers = vec![tier(160, 30), tier(360, 30), tier(480, 30), tier(720, 30), tier(720, 60), tier(1080, 60)];
+        assert_eq!(at_least(&tiers, 828), 1080, "a bit above, not below");
+        assert_eq!(at_least(&tiers, 720), 720);
+        assert_eq!(at_least(&tiers, 1656), 1080, "no taller than the stream has");
+        assert_eq!(at_least(&tiers, 400), 480);
+        assert_eq!(at_least(&[], 800), 936, "the usual steps before the stream's are known");
+        assert_eq!(at_least(&[], 3000), 2160);
+    }
 
     const HD: Quality = Quality { height: 720, fps: 60 };
 

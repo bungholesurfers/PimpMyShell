@@ -44,7 +44,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex, PoisonError, RwLock};
 
 use super::Orbit;
-use super::solid::{Rgb, V3};
+use pms_draw::solid::{Rgb, V3};
 
 // solid.rs's own sums, here so that they're worked out in line: a look at Earth is a few dozen of them, and the everyday build
 // calls another unit's one at a time.
@@ -390,7 +390,7 @@ pub(crate) fn set_room(file: Option<Vec<u8>>) -> bool {
     let map = match file {
         None => None,
         Some(file) => {
-            if file.len() != pms_livinginabox::file_length() || file.get(..4) != Some(b"DDS ") {
+            if !pms_livinginabox::musical::jacket::is_whole(&file) {
                 return false;
             }
             let map = Map::of(Box::leak(file.into_boxed_slice()));
@@ -427,8 +427,28 @@ pub(crate) fn room(d: V3, level: u32) -> [f32; 3] {
     })
 }
 
+thread_local! {
+    /// The arena's map (`crate::novideo::arena`), by its file's address, and the blocks of it lately taken apart, on this thread.
+    #[allow(clippy::type_complexity)]
+    static ARENA_KEPT: RefCell<Option<(usize, Map, Kept<[f32; 3], 16>)>> = const { RefCell::new(None) };
+}
+
+/// The arena Jetsung's jacket reflects once the box's walls have fallen (NOVIDEO's trace of P&D's musical, a map in the room's
+/// form), seen along `d` at its `level`th size, as `room` sees the room: None while it isn't traced.
+pub(crate) fn arena(d: V3, level: u32) -> Option<[f32; 3]> {
+    let file = crate::novideo::arena()?;
+    let at = file.as_ptr() as usize;
+    ARENA_KEPT.with_borrow_mut(|kept| {
+        if kept.as_ref().is_none_or(|k| k.0 != at) {
+            *kept = Some((at, Map::of(file), Kept::new()));
+        }
+        let (_, map, blocks) = kept.as_mut()?;
+        (map.levels > 0 && !map.numbers).then(|| map.at_level(blocks, face_of(d), level.min(map.levels - 1)))
+    })
+}
+
 /// The room's map as the graphics card takes it, at register t5 (money/studio/gpu.hlsl's `Room`).
-pub(crate) fn room_maps() -> Vec<crate::gpu3d::Map> {
+pub(crate) fn room_maps() -> Vec<pms_draw::gpu3d::Map> {
     [room_map()].into_iter().filter(|m| m.size > 0).map(on_card).collect()
 }
 
@@ -467,14 +487,14 @@ impl Map {
 
 /// The maps as the graphics card takes them (gpu3d.rs's `Map`), in the order gpu/earth.hlsl has its registers: the land, the sea,
 /// the shore, the lights.
-pub(crate) fn maps() -> Vec<crate::gpu3d::Map> {
+pub(crate) fn maps() -> Vec<pms_draw::gpu3d::Map> {
     [&*LAND, &*SEA, &*SHORE, &*LIGHTS].into_iter().filter(|m| m.size > 0).map(on_card).collect()
 }
 
 /// A map as the graphics card takes it.
-fn on_card(m: &Map) -> crate::gpu3d::Map {
+fn on_card(m: &Map) -> pms_draw::gpu3d::Map {
     use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_BC1_UNORM, DXGI_FORMAT_BC4_UNORM};
-    crate::gpu3d::Map { size: m.size, levels: m.levels, format: if m.numbers { DXGI_FORMAT_BC4_UNORM } else { DXGI_FORMAT_BC1_UNORM }, bytes: m.blocks }
+    pms_draw::gpu3d::Map { size: m.size, levels: m.levels, format: if m.numbers { DXGI_FORMAT_BC4_UNORM } else { DXGI_FORMAT_BC1_UNORM }, bytes: m.blocks }
 }
 
 /// `N` blocks of a map lately taken apart, each where its place in its map's bytes puts it (so the one that was there goes).
@@ -1205,7 +1225,7 @@ const RING_FAINT: f32 = 0.3;
 /// A patch of the ring's land: water, grass, forest, dry ground or rock, a cloud over some.
 fn ring_cell(i: i32) -> [f32; 3] {
     let i = i64::from(i.rem_euclid(RING_CELLS));
-    let n = super::solid::noise(&[i, 0x5249]);
+    let n = pms_draw::solid::noise(&[i, 0x5249]);
     let ground = if n < 64 {
         RING_WATER
     } else if n < 150 {
@@ -1217,7 +1237,7 @@ fn ring_cell(i: i32) -> [f32; 3] {
     } else {
         RING_ROCK
     };
-    if super::solid::noise(&[i, 0x4E47]) > 190 { mixf(ground, RING_CLOUD, 0.6) } else { ground }
+    if pms_draw::solid::noise(&[i, 0x4E47]) > 190 { mixf(ground, RING_CLOUD, 0.6) } else { ground }
 }
 
 /// Ringworld along `dd` (one long) from `eye`, both in the Earth's own frame (in its radii), its Sun `sun`, a look `look` of a
@@ -1457,7 +1477,7 @@ mod tests {
         for (i, far) in [1.1f32, 1.6, 3.0, 5.0, 9.0, 18.0, 40.0].iter().enumerate() {
             for j in 0..24 {
                 // The eye somewhere round the Earth, as far as `far` from its middle, and looks round the ring's middle.
-                let h = |n: i64| super::super::solid::noise(&[i as i64, j, n]) as f32 / 255.0 * 2.0 - 1.0;
+                let h = |n: i64| pms_draw::solid::noise(&[i as i64, j, n]) as f32 / 255.0 * 2.0 - 1.0;
                 let eye = norm([h(0), h(1), h(2)]).map(|x| x * far);
                 let to = norm([RING_MIDDLE[0] - eye[0], RING_MIDDLE[1] - eye[1], RING_MIDDLE[2] - eye[2]]);
                 let side = norm(cross(to, [0.3, 0.5, 0.8]));
@@ -1489,8 +1509,8 @@ mod tests {
         (2.0 * h.sqrt().min(1.0).asin()).to_degrees()
     }
 
-    /// NASA's own course for the station (the trajectory its flight controllers publish, ISS.OEM_J2K_EPH.txt as of 30 November
-    /// 2026: where it'll be and how it'll move, km and km/s, in the frame of 2000's equator, the telemetry's): seconds after
+    /// NASA's own course for the station (the trajectory its flight controllers publish, ISS.OEM_J2K_EPH.txt: where
+    /// it'll be and how it'll move, km and km/s, in the frame of 2000's equator, the telemetry's): seconds after
     /// 1 December 2026, 12:19:00 UTC, and the six numbers, digit for digit.
     #[allow(clippy::excessive_precision)]
     const COURSE: [(f64, V, V); 7] = [
@@ -1524,9 +1544,8 @@ mod tests {
         assert!(apart(there, (-38.811_302, -102.399_082)) > 0.2);
     }
 
-    /// What a look got on 2 December 2026 at 09:35:11 UTC (the station's place and how it's moving, stamped 09:35:03.6), as the
-    /// server sent it.
-    const LOOK: &str = "CONOK,S1bc9db29d9da68d6Maa0T2054044,50000,0,*\r\nSUBOK,1,11,3\r\nU,1,1,12|8070.720250000027|24\r\nU,1,2,32|8068.697750000027|24\r\nU,1,3,68.80999755859375|8073.582973888848|24\r\nU,1,4,67.37000274658203125|8073.577418333292|24\r\nU,1,5,29064908617|8073.585726944407|24\r\nU,1,6,5260.3499681302228054846636950969696044921875|8073.584334444404|24\r\nU,1,7,3076.193059476996495504863560199737548828125|8073.584334444404|24\r\nU,1,8,-3022.733089047795147052966058254241943359375|8073.584334444404|24\r\nU,1,9,-4787.559978422659696661867201328277587890625|8073.584334444404|24\r\nU,1,10,3344.1732763821046319208107888698577880859375|8073.584334444404|24\r\nU,1,11,-4945.8446077682683608145453035831451416015625|8073.584334444404|24\r\nLOOP,0\r\n";
+    /// A real answer of the server's (the station's place and how it's moving), as it was sent.
+    const LOOK: &str = "CONOK,S0123456789abcdefMab1T0000001,50000,0,*\r\nSUBOK,1,11,3\r\nU,1,1,12|8070.720250000027|24\r\nU,1,2,32|8068.697750000027|24\r\nU,1,3,68.80999755859375|8073.582973888848|24\r\nU,1,4,67.37000274658203125|8073.577418333292|24\r\nU,1,5,29064908617|8073.585726944407|24\r\nU,1,6,5260.3499681302228054846636950969696044921875|8073.584334444404|24\r\nU,1,7,3076.193059476996495504863560199737548828125|8073.584334444404|24\r\nU,1,8,-3022.733089047795147052966058254241943359375|8073.584334444404|24\r\nU,1,9,-4787.559978422659696661867201328277587890625|8073.584334444404|24\r\nU,1,10,3344.1732763821046319208107888698577880859375|8073.584334444404|24\r\nU,1,11,-4945.8446077682683608145453035831451416015625|8073.584334444404|24\r\nLOOP,0\r\n";
 
     #[test]
     #[allow(clippy::excessive_precision)]
@@ -1549,7 +1568,7 @@ mod tests {
         println!("a real look: over {:.3}, {:.3}, {:.1} km up, heading {:.1}; {off:.3} degrees from where it's published", under.lat, under.lon, under.height, under.heading);
         assert!(off < 0.25 && (under.height - 428.3).abs() < 3.0, "{off} {}", under.height);
         assert!(dot(place(under.lat, under.lon), sun(fix.at as f64).map(|x| x as f32)) < -0.3, "at night");
-        // And NASA's own course for it, published two days before (09:34:30 that morning, carried on the 34 seconds): the same
+        // And NASA's own course for it, published before (carried on to the same moment): the same
         // frame, the same units, some kilometres along its track apart.
         let course = Orbit { r: [5412.117613367950, 2965.746646337240, -2860.292763301180], v: [-4.56827875967168, 3.46829126358498, -5.06705356367412], at: 1_796_204_070 };
         let (r, _) = carried(&course, fix.at as f64);
@@ -1843,7 +1862,7 @@ mod tests {
     fn small_sky(w: usize, h: usize, earth: bool) -> Vec<Rgb> {
         let sc = bumps::Sc::new(w, h);
         let cam = sc.cam([0.35, 1.3, -7.0], [-0.9, 1.12, 0.0], 27.0);
-        super::super::solid::Frame::new(sc.rw, sc.rh, bumps::sky(&cam, earth.then(|| norm([-0.037, 0.143, 1.0])), 0.055)).halved(w, h)
+        pms_draw::solid::Frame::new(sc.rw, sc.rh, bumps::sky(&cam, earth.then(|| norm([-0.037, 0.143, 1.0])), 0.055)).halved(w, h)
     }
 
     /// Earth showing `face`, `r` looks from its middle to its limb, as a set has it (told in its colors, if it's small enough
@@ -2149,7 +2168,7 @@ mod tests {
             stacked(&out.join("earth-photo.png"), &[beside(&[(mine, size, size), photo])]);
         }
         if wanted("bump") || wanted("orbit") {
-            let mut gpu = crate::straight::warp().ok().map(|warp| Box::new(super::super::gpu::Renderer::on(warp)));
+            let mut gpu = pms_draw::straight::warp().ok().map(|warp| Box::new(super::super::gpu::renderer_on(warp)));
             // Which picture it's for, the bump and its frame, where the station is and whether it's day there, and where the
             // part shown as it is starts.
             type Shot = (&'static str, bumps::Kind, usize, (f64, f64), bool, (usize, usize));
@@ -2205,7 +2224,7 @@ mod tests {
         if wanted("ringtwins") {
             // A bump's sky with Ringworld in it, the processor's over the graphics card's, half as big; and the part with the ring
             // in it as it is, the processor's beside the card's.
-            let mut gpu = crate::straight::warp().ok().map(|warp| Box::new(super::super::gpu::Renderer::on(warp)));
+            let mut gpu = pms_draw::straight::warp().ok().map(|warp| Box::new(super::super::gpu::renderer_on(warp)));
             let moment = when_over(32.0, -72.0, true);
             let (cpu, card) = at(moment, || (feed_frame(bumps::Kind::Squash, 8, &mut None), feed_frame(bumps::Kind::Squash, 8, &mut gpu)));
             let (cpu, card) = (rgb(&cpu, 640), rgb(&card, 640));
@@ -2388,7 +2407,7 @@ mod tests {
         // The main program's sky (its camera, and Earth where and as big as it has it), on a set and on the feed by the
         // processor: with Earth in it, and without. (The skater keeps a set's for eight seconds.)
         for (what, w, h, fine) in [("a set 64x48", 64usize, 48usize, false), ("a set 128x96", 128, 96, false), ("the feed by the processor", 640, 480, true)] {
-            use super::super::solid::Background;
+            use pms_draw::solid::Background;
             let sc = bumps::Sc::new(w, h);
             let cam = sc.cam([0.35, 1.3, -7.0], [-0.9, 1.12, 0.0], 27.0);
             let per = |earth: bool| {
@@ -2408,13 +2427,13 @@ mod tests {
             println!("{what}, the main program's sky: {with:7.3} M cycles with Earth in it, {without:7.3} without");
         }
         // The feed: by the processor, then by the graphics card.
-        let surface = crate::straight::Straight::new(720, 480).ok();
-        let hardware = surface.as_ref().and_then(|_| crate::straight::held());
-        let device = hardware.clone().or_else(|| crate::straight::warp().ok());
+        let surface = pms_draw::straight::Straight::new(720, 480).ok();
+        let hardware = surface.as_ref().and_then(|_| pms_draw::straight::held());
+        let device = hardware.clone().or_else(|| pms_draw::straight::warp().ok());
         println!("graphics card: {}", if hardware.is_some() { "this PC's" } else { "WARP" });
         let now = Now { online: true, ..Now::default() };
         for (label, dev) in [("the processor", None), ("the graphics card", device.clone())] {
-            crate::gpu::give(dev.clone());
+            pms_draw::gpu::give(dev.clone());
             for (name, kind) in kinds {
                 let recipe = Arc::new(tests_recipe(Due::Bump(kind), &now));
                 let per = best(&mut || {
@@ -2433,7 +2452,7 @@ mod tests {
                 println!("the feed by {label:18} {name:24} {per:7.3} M cycles a picture");
             }
         }
-        crate::gpu::give(None);
+        pms_draw::gpu::give(None);
         drop(surface);
     }
 }

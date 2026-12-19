@@ -63,7 +63,7 @@ pub fn insert(ctx: &Ctx, slot: Slot, e: &UIElement) -> R<()> {
 }
 
 /// A Grid, StackPanel, Canvas or Path made with `new()` is never freed in Explorer's XAML: every one of them was still alive long
-/// after it was let go, whatever was done with it or wasn't (2026-11-16, Windows.UI.Xaml 6.2.26100.9818, counted with weak
+/// after it was let go, whatever was done with it or wasn't (counted with weak
 /// references; a Border, a TextBlock, an Ellipse or a brush made the same way goes as it should). Made by XAML's own parser, the
 /// same element goes, children added from code and all. So those four are made from markup, here: a notification card was two
 /// dozen KB of Explorer's memory for good, each one, and a rebuilt meter strip or a remote some more. The markup is ours and
@@ -90,7 +90,7 @@ pub(crate) fn path() -> R<pms_xaml::Path> {
 }
 
 /// The font family by `name`, made once and kept: one made for each element that uses it stays in Explorer's memory for good
-/// (2026-11-16: a notification card's close glyph, a FontFamily and about 50 small blocks with it, for each card). UI thread.
+/// (a notification card's close glyph, a FontFamily and about 50 small blocks with it, for each card). UI thread.
 pub(crate) fn font(name: &str) -> R<pms_xaml::FontFamily> {
     thread_local! {
         static FONTS: RefCell<Vec<(String, pms_xaml::FontFamily)>> = const { RefCell::new(Vec::new()) };
@@ -110,7 +110,7 @@ const MOST_SPARE: usize = 512;
 
 thread_local! {
     /// Visuals hung on elements that have gone. Explorer never gives back the memory of a composition visual that's been on
-    /// screen, given back, closed or not (2026-11-16: a meter strip's rebuild left a dozen sprites, with their shadows and
+    /// screen, given back, closed or not (a meter strip's rebuild left a dozen sprites, with their shadows and
     /// gradients, every time): so one, once made, is used again.
     static SPARE_SPRITES: RefCell<Vec<windows::UI::Composition::SpriteVisual>> = const { RefCell::new(Vec::new()) };
     static SPARE_CONTAINERS: RefCell<Vec<windows::UI::Composition::ContainerVisual>> = const { RefCell::new(Vec::new()) };

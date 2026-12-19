@@ -17,7 +17,7 @@
 //! shadow), on a set in whole pixels. Nothing's random.
 
 use super::bumps::{INK, NAVY, PEE, RED, Rows, SIDE, Sc, WHITE};
-use super::solid::{Rgb, ease, mix};
+use pms_draw::solid::{Rgb, ease, mix};
 use super::{Bump, next_frame};
 use crate::feed::fonts::{Cast, Cut, NORMAL};
 use crate::tv::Canvas;

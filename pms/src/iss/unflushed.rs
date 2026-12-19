@@ -12,7 +12,7 @@ use super::Now;
 use super::bumps::{PEE, Pose, Prop, Rows, Sc, WHITE, astronaut, held, solid, with};
 use super::crib::{BULKHEAD, HALL, handheld, hatch};
 use super::reel::{self, Reel};
-use super::solid::{Cam, Ctx, Effect, Face, Frame, Mesh, Rgb, Side, add, all, color, cube, ease, lerp, mix, noise, one, place, shade};
+use pms_draw::solid::{Cam, Ctx, Effect, Face, Frame, Mesh, Rgb, Side, add, all, color, cube, ease, lerp, mix, noise, one, place, shade};
 use super::throne::worn;
 use crate::lang::ptv_shows as t;
 

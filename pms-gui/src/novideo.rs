@@ -2,7 +2,7 @@
 //! manner, black and green, for one texture, the one Jetsung Wang's jacket on P&D is missing. It asks, it shows the download, and
 //! it shows the room being ray-traced from it, in as much detail as the tracer gives.
 //!
-//! It takes the foreground when it opens, as its owner wants it to, but not while the taskbar has it: Windows' taskbar crashes
+//! It takes the foreground when it opens, by design, but not while the taskbar has it: Windows' taskbar crashes
 //! Explorer when it loses the focus as a Win+number thumbnail flyout is closing, so it waits for the taskbar to let go first. And
 //! it never answers the keyboard, not even Enter, Esc, Tab or Alt+F4, so that somebody typing as it comes up can't answer it by
 //! accident: only the mouse. Its buttons wait a moment (`ARMED_AFTER`) before they take a click, for the same reason.
@@ -88,6 +88,8 @@ enum Page {
     Ask,
     Download { got: u64, of: u64, checking: bool },
     Trace { photons: u64, texels: u64, rays: u64, ms: u64, pixels: u64 },
+    /// The musical's stage (0) or arena (1) being made, after the room (`State::baking`).
+    Musical { job: u8 },
     Done { ms: u64, rays: u64 },
     Failed { why: String, traced: bool },
 }
@@ -134,6 +136,27 @@ struct State {
     views_at: std::cell::Cell<[D2D_RECT_F; 2]>,
     /// How many rows have come: what's shown at its size is made again when it's changed.
     generation: u64,
+    /// The musical's stage and arena, as the daemon last said (`musical`), and what makes them (`musical-on`).
+    baking: [Baking; 2],
+    baking_on: Option<On>,
+}
+
+/// One of the musical's jobs, as the daemon last said: how far it's got of how much, the rays it's cast, and when it began and
+/// was last heard of (the daemon's ms).
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+struct Baking {
+    done: u64,
+    of: u64,
+    rays: u64,
+    from: u64,
+    ms: u64,
+}
+
+impl Baking {
+    /// Whether it was made, not found kept.
+    fn made(&self) -> bool {
+        self.rays > 0 && self.of > 0 && self.done >= self.of
+    }
 }
 
 /// The card's ray tracing cores proving themselves (pms-novideo-gpu's `probe`): whether they trace, and how long the same rays
@@ -193,7 +216,7 @@ impl State {
         let (fs, ph) = (pms::novideo::SIZE_ACROSS, pms::novideo::PHOTO_H);
         let rows = vec![0u8; (6 * fs * fs + pms::novideo::PHOTO_W * ph) * 3];
         let got = vec![false; 6 * fs + ph];
-        State { page: Page::Ask, since: Instant::now(), hover: None, pressed: None, trace_from: None, mark: None, kept: pms::novideo::dir().join(pms::novideo::LENA_NAME).display().to_string(), armed_always: false, cube, photo, rows, got, on: On::Processor(pms::novideo::Effort::watched().threads as u64), race: None, cores: None, gpu: None, views_at: Default::default(), generation: 0 }
+        State { page: Page::Ask, since: Instant::now(), hover: None, pressed: None, trace_from: None, mark: None, kept: pms::novideo::dir().join(pms::novideo::LENA_NAME).display().to_string(), armed_always: false, cube, photo, rows, got, on: On::Processor(pms::novideo::Effort::watched().threads as u64), race: None, cores: None, gpu: None, views_at: Default::default(), generation: 0, baking: Default::default(), baking_on: None }
     }
 
     /// A row the tracer's done (`row <view> <row> <hex>`: pms-novideo's), into its view: a face of the cube map unfolded, the
@@ -262,16 +285,19 @@ impl State {
         self.cores.is_some_and(|p| p.used)
     }
 
-    /// What's tracing, said as the window says it: "on the processor, 8 threads". A card's ray tracing cores are only said to
+    /// What's tracing, said as the window says it: "on the processor, 16 threads". A card's ray tracing cores are only said to
     /// trace once they've proved they do.
     fn on_said(&self) -> String {
-        match &self.on {
-            On::Processor(threads) => t::ON_PROCESSOR.with(&[("threads", threads)]),
-            On::Card { name, nvidia: true, .. } if self.cores_trace() => t::ON_CORES.with(&[("card", name)]),
-            On::Card { name, queries: false, nvidia: true } => t::ON_CARD.with(&[("card", name)]),
-            On::Card { name, nvidia: true, .. } => t::ON_CARD_PLAIN.with(&[("card", name)]),
-            On::Card { nvidia: false, .. } if self.cores_trace() => t::ON_CORES_OTHER.t().to_string(),
-            On::Card { nvidia: false, .. } => t::ON_CARD_OTHER.t().to_string(),
+        said_on(&self.on, self.cores_trace())
+    }
+
+    /// What makes the musical's stage and arena, said as the window says it: on the card's compute, which says nothing of its
+    /// cores either way.
+    fn baking_on_said(&self) -> String {
+        match &self.baking_on {
+            Some(On::Card { name, nvidia: true, .. }) => t::ON_CARD_PLAIN.with(&[("card", name)]),
+            Some(on) => said_on(on, false),
+            None => String::new(),
         }
     }
 
@@ -349,6 +375,26 @@ impl State {
                 let n = |i| n_at(line, i);
                 self.race = Some(Raced { ms: n(1), card: n(2), cpu: n(3), texels: n(4), pixels: n(5), threads: n(6) });
             }
+            Some("musical") => {
+                let job = usize::from(line.split_whitespace().nth(1) == Some("arena"));
+                let b = &mut self.baking[job];
+                let ms = n_at(line, 5);
+                if b.of == 0 {
+                    b.from = ms;
+                }
+                (b.done, b.of, b.rays, b.ms) = (n_at(line, 2), n_at(line, 3), n_at(line, 4), ms);
+                self.go(Page::Musical { job: job as u8 });
+            }
+            Some("musical-on") => {
+                let mut words = line.split_whitespace().skip(1);
+                self.baking_on = Some(match words.next() {
+                    Some("card") => {
+                        let nvidia = words.next() == Some("nvidia");
+                        On::Card { name: words.collect::<Vec<_>>().join(" "), queries: false, nvidia }
+                    }
+                    _ => On::Processor(words.next().and_then(|w| w.parse().ok()).unwrap_or(0)),
+                });
+            }
             Some("done") => self.go(Page::Done { ms: n_at(line, 1), rays: n_at(line, 2) }),
             Some("failed") => {
                 let traced = matches!(self.page, Page::Trace { .. });
@@ -363,7 +409,7 @@ impl State {
     fn buttons(&self) -> Vec<Button> {
         match self.page {
             Page::Ask => vec![Button::Yes(1), Button::Yes(2), Button::Yes(3), Button::No],
-            Page::Download { .. } | Page::Trace { .. } => Vec::new(),
+            Page::Download { .. } | Page::Trace { .. } | Page::Musical { .. } => Vec::new(),
             Page::Done { .. } => vec![Button::Close],
             Page::Failed { .. } => vec![Button::Retry, Button::Close],
         }
@@ -390,15 +436,29 @@ impl State {
         self.button_rects().into_iter().find(|(_, r)| x >= r.left && x < r.right && y >= r.top && y < r.bottom).map(|(b, _)| b)
     }
 
-    /// Which step it's at: 0 the check, 1 the download, 2 the trace, 3 done.
+    /// Which step it's at: 0 the check, 1 the download, 2 the trace, 3 the musical's stage, 4 done.
     fn step(&self) -> usize {
         match &self.page {
             Page::Ask => 0,
             Page::Download { .. } => 1,
             Page::Trace { .. } => 2,
-            Page::Done { .. } => 3,
+            Page::Musical { .. } => 3,
+            Page::Done { .. } => 4,
             Page::Failed { traced, .. } => 1 + usize::from(*traced),
         }
+    }
+}
+
+/// What traces, said as the window says it (`State::on_said`), its ray tracing cores said to only if they've proved they do
+/// (`cores`).
+fn said_on(on: &On, cores: bool) -> String {
+    match on {
+        On::Processor(threads) => t::ON_PROCESSOR.with(&[("threads", threads)]),
+        On::Card { name, nvidia: true, .. } if cores => t::ON_CORES.with(&[("card", name)]),
+        On::Card { name, queries: false, nvidia: true } => t::ON_CARD.with(&[("card", name)]),
+        On::Card { name, nvidia: true, .. } => t::ON_CARD_PLAIN.with(&[("card", name)]),
+        On::Card { nvidia: false, .. } if cores => t::ON_CORES_OTHER.t().to_string(),
+        On::Card { nvidia: false, .. } => t::ON_CARD_OTHER.t().to_string(),
     }
 }
 
@@ -459,6 +519,12 @@ fn figures(n: f64) -> String {
 fn clock(ms: u64) -> String {
     let s = ms / 1000;
     format!("{}:{:02}", s / 60, s % 60)
+}
+
+/// A time that's often under a minute, as the musical's jobs take: in seconds, a tenth of one shown, under a minute; as `clock`
+/// has it from then on.
+fn short_time(ms: u64) -> String {
+    if ms < 60_000 { t::SECONDS.with(&[("secs", &format!("{:.1}", ms as f64 / 1000.0))]) } else { clock(ms) }
 }
 
 /// The fonts it writes in.
@@ -597,7 +663,7 @@ fn draw(rt: &ID2D1RenderTarget, writes: &Writes, state: &State, sheen: f32) -> w
     pen.fill(rect(0.0, BAND + RULE, SIDE, H), PANEL, 1.0)?;
     let step = state.step();
     let failed = matches!(state.page, Page::Failed { .. });
-    for (i, name) in [t::STEP_CHECK, t::STEP_DOWNLOAD, t::STEP_TRACE, t::STEP_FINISH].into_iter().enumerate() {
+    for (i, name) in [t::STEP_CHECK, t::STEP_DOWNLOAD, t::STEP_TRACE, t::STEP_STAGE, t::STEP_FINISH].into_iter().enumerate() {
         let y = BAND + RULE + 34.0 + i as f32 * 42.0;
         let (rgb, weight) = if i == step {
             pen.fill(rect(0.0, y - 2.0, 4.0, y + 24.0), if failed { 0xD83B01 } else { GREEN }, 1.0)?;
@@ -618,6 +684,7 @@ fn draw(rt: &ID2D1RenderTarget, writes: &Writes, state: &State, sheen: f32) -> w
         Page::Ask | Page::Failed { traced: false, .. } => t::HEADLINE.t(),
         Page::Download { .. } => t::HEADLINE_DOWNLOAD.t(),
         Page::Trace { .. } | Page::Failed { traced: true, .. } => t::TRACING.t(),
+        Page::Musical { .. } => t::STAGE_TITLE.t(),
         Page::Done { .. } => t::DONE_TITLE.t(),
     };
     let mut y = BAND + RULE + 26.0;
@@ -847,6 +914,32 @@ fn draw(rt: &ID2D1RenderTarget, writes: &Writes, state: &State, sheen: f32) -> w
             };
             pen.text(&t::DOING.with(&[("doing", &doing), ("elapsed", &clock((secs * 1000.0) as u64)), ("left", &left)]), LEFT, y, WIDE, SEGOE, 10.5, DWRITE_FONT_WEIGHT_NORMAL, DIM, DWRITE_WORD_WRAPPING_WRAP)?;
         }
+        Page::Musical { job } => {
+            let job = usize::from(*job).min(1);
+            let doing = if job == 0 { t::STAGE_DOING.with(&[("probes", &pms::novideo::STAGE_PROBES)]) } else { t::ARENA_DOING.t().to_string() };
+            y += title(y, &doing)? + 16.0;
+            // Each job's bar, captioned, and how far it's got; the one being made the brighter.
+            for (k, name) in [t::BAR_STAGE, t::BAR_ARENA].into_iter().enumerate() {
+                let b = state.baking[k];
+                let part = if b.of > 0 { b.done as f64 / b.of as f64 } else { 0.0 };
+                let rgb = if k == job { WHITE } else { DIM };
+                pen.text(name.t(), LEFT, y, WIDE - 80.0, SEGOE, 11.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, rgb, DWRITE_WORD_WRAPPING_NO_WRAP)?;
+                let percent = format!("{:.0}", (part * 100.0).min(100.0));
+                pen.figures_right(&t::PERCENT.with(&[("percent", &percent)]), &percent, LEFT + WIDE, y + 1.0, 11.0, DWRITE_FONT_WEIGHT_NORMAL, TEXT)?;
+                y += 20.0;
+                bar(y, part)?;
+                y += 24.0;
+            }
+            y += 6.0;
+            let b = state.baking[job];
+            let ms = b.ms.saturating_sub(b.from);
+            let secs = ms as f64 / 1000.0;
+            let rate = if secs > 0.05 { b.rays as f64 / secs } else { 0.0 };
+            y += heroes(y, [(figures(rate), t::STAT_RATE.t()), (figures(b.rays as f64), t::STAT_RAYS.t()), (short_time(ms), t::STAT_SO_FAR.t())])? + 14.0;
+            if state.baking_on.is_some() {
+                pen.text(&t::TRACING_ON.with(&[("on", &state.baking_on_said())]), LEFT, y, WIDE, SEGOE, 12.0, DWRITE_FONT_WEIGHT_NORMAL, TEXT, DWRITE_WORD_WRAPPING_WRAP)?;
+            }
+        }
         Page::Done { ms, rays } => {
             if state.limited() {
                 y += limited(y, None)? + 10.0;
@@ -854,6 +947,11 @@ fn draw(rt: &ID2D1RenderTarget, writes: &Writes, state: &State, sheen: f32) -> w
             let mut said = t::DONE_BODY.with(&[("time", &clock(*ms)), ("on", &state.on_said())]);
             if let Some((times, teapot)) = state.cores_times() {
                 said = format!("{said} {}", t::CORES_DONE.with(&[("times", &times), ("teapot", &teapot)]));
+            }
+            let [stage, arena] = state.baking;
+            if stage.made() && arena.made() {
+                let took = |b: Baking| short_time(b.ms.saturating_sub(b.from));
+                said = format!("{said} {}", t::STAGE_DONE.with(&[("stage", &took(stage)), ("arena", &took(arena)), ("on", &state.baking_on_said())]));
             }
             y += body(y, &said, TEXT)? + 14.0;
             y += views(y)? + 16.0;
@@ -1326,7 +1424,7 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
                 });
             }
             // Redrawn while something on it moves: buttons arming, or a bar filling.
-            let moving = with_window(|w| !w.state.armed() || matches!(w.state.page, Page::Download { .. } | Page::Trace { .. })).unwrap_or(false);
+            let moving = with_window(|w| !w.state.armed() || matches!(w.state.page, Page::Download { .. } | Page::Trace { .. } | Page::Musical { .. })).unwrap_or(false);
             if id == TIMER_TICK && moving {
                 let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
             }
@@ -1451,10 +1549,23 @@ mod tests {
         s.heard("failed the tracer ended before it was done");
         assert_eq!(s.page, Page::Failed { why: "the tracer ended before it was done".into(), traced: true });
         assert_eq!(s.buttons(), vec![Button::Retry, Button::Close]);
+        s.heard("musical-on card nvidia Example Card 9000");
+        s.heard("musical stage 1000 20000 5000000 30000");
+        s.heard("musical stage 20000 20000 25000000 30400");
+        assert_eq!((s.page.clone(), s.step(), s.buttons()), (Page::Musical { job: 0 }, 3, Vec::new()));
+        assert_eq!(s.baking[0], Baking { done: 20_000, of: 20_000, rays: 25_000_000, from: 30_000, ms: 30_400 });
+        assert_eq!(s.baking_on_said(), t::ON_CARD_PLAIN.with(&[("card", &"Example Card 9000")]), "the card's compute: its cores aren't said to");
+        s.heard("musical arena 1572864 1572864 28000000 30700");
+        assert_eq!(s.page, Page::Musical { job: 1 });
+        assert!(s.baking[0].made() && s.baking[1].made());
+        s.heard("musical-on processor 8");
+        assert_eq!(s.baking_on, Some(On::Processor(8)));
         s.heard("done 29000 195705658");
         assert_eq!(s.page, Page::Done { ms: 29_000, rays: 195_705_658 });
+        assert_eq!(s.step(), 4);
         assert_eq!(grouped(98_304), "98,304");
         assert_eq!(clock(83_000), "1:23");
+        assert_eq!((short_time(83_000), short_time(11_150)), ("1:23".to_string(), t::SECONDS.with(&[("secs", &"11.2")])));
     }
 
     #[test]
@@ -1514,6 +1625,8 @@ mod tests {
             ("4-paths", Page::Trace { photons: 2_600_000, texels: 8 * 393_216 + 160_000, rays: 2_150_000_000, ms: 12_900, pixels: 8 * 331_776 }),
             ("5-photo", Page::Trace { photons: 2_600_000, texels: 12 * 393_216, rays: 3_140_000_000, ms: 17_300, pixels: 11 * 331_776 + 120_000 }),
             ("5b-more", Page::Trace { photons: 2_600_000, texels: 2 * 393_216 + 90_000, rays: 230_000_000, ms: 22_900, pixels: 2 * 331_776 }),
+            ("5c-stage", Page::Musical { job: 0 }),
+            ("5d-arena", Page::Musical { job: 1 }),
             ("6-done", Page::Done { ms: 22_100, rays: 4_196_646_360 }),
             ("7-failed", Page::Failed { why: "the Internet Archive answered HTTP 503".into(), traced: false }),
         ];
@@ -1563,6 +1676,21 @@ mod tests {
             if let ([pstate, core, memory, busy, watts, celsius], Page::Trace { texels: 1.., .. }) = (&g[..], &page) {
                 let _ = memory;
                 state.gpu = Some(crate::nvml::Stats { pstate: Some(*pstate), core_mhz: Some(*core), busy: Some(*busy), watts: Some(*watts as f32), celsius: Some(*celsius) });
+            }
+            // The musical's jobs, as a bake on the card goes: the stage done, the arena half way.
+            if matches!(page, Page::Musical { .. } | Page::Done { .. }) {
+                let stage = 20_000;
+                state.baking[0] = Baking { done: stage, of: stage, rays: 25_400_000, from: 22_100, ms: 33_250 };
+                let arena = 1_572_864;
+                let done = if matches!(page, Page::Musical { job: 1 }) { arena / 2 } else { arena };
+                state.baking[1] = Baking { done, of: arena, rays: 28_300_000 * done / arena, from: 33_260, ms: 33_260 + 2_110 * done / arena };
+                if matches!(page, Page::Musical { job: 0 }) {
+                    state.baking[0] = Baking { done: stage * 6 / 10, rays: 15_200_000, ms: 28_790, ..state.baking[0] };
+                    state.baking[1] = Baking::default();
+                }
+                let on = std::env::var("PMS_NOVIDEO_ON").unwrap_or_else(|_| "processor 4".into());
+                let on = on.strip_prefix("query ").or_else(|| on.strip_prefix("compute ")).map_or_else(|| on.clone(), |rest| format!("card {rest}"));
+                state.heard(&format!("musical-on {on}"));
             }
             state.hover = if name == "1-ask" { Some(Button::Yes(2)) } else { None };
             state.page = page;

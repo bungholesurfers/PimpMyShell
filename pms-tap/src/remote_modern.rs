@@ -750,6 +750,17 @@ fn build(root: &XamlRoot) -> R<Remote> {
     down.SetMargin(thickness(0.0, 0.0, 0.0, 0.0)).map_err(w)?;
     let keys = across(&[ui(&power)?, ui(&mute)?, ui(&up)?, ui(&down)?])?;
     keys.SetMargin(thickness(0.0, 10.0, 0.0, 0.0)).map_err(w)?;
+    // Under them, the TwaTV big, in Twaterama, and what it's playing on Twitch: a click on the set itself does neither.
+    let rama_words = kept(&mut said, t::TWATERAMA, 12.0, BODY)?;
+    rama_words.SetFontWeight(windows::UI::Text::FontWeight { Weight: 600 }).map_err(w)?;
+    let rama = colored_key(&rama_words, Button::Twaterama, [ACCENT, ACCENT_OVER, ACCENT_DOWN])?;
+    let page = key(&kept(&mut said, t::TWITCH_PAGE, 12.0, TEXT)?, Button::TwitchPage)?;
+    for k in [&rama, &page] {
+        k.SetWidth((INSIDE - 5.0) / 2.0).map_err(w)?;
+    }
+    page.SetMargin(thickness(0.0, 0.0, 0.0, 0.0)).map_err(w)?;
+    let big = across(&[ui(&rama)?, ui(&page)?])?;
+    big.SetMargin(thickness(0.0, 5.0, 0.0, 0.0)).map_err(w)?;
 
     let (follow, stay, only) = (way(&mut said, t::FOLLOW, Button::Follow, 66.0, false)?, way(&mut said, t::STAY, Button::Stay, 74.0, false)?, way(&mut said, t::ONLY, Button::Only, INSIDE - 66.0 - 74.0 - 2.0 * 5.0, true)?);
     let ways = across(&[ui(&follow)?, ui(&stay)?, ui(&only)?])?;
@@ -763,7 +774,7 @@ fn build(root: &XamlRoot) -> R<Remote> {
     for (i, k) in [&follow, &stay, &only].into_iter().enumerate() {
         hints(k, i, &way_hint)?;
     }
-    for (k, says) in [(&power, t::POWER_SAYS), (&mute, t::SOUND_SAYS), (&up, t::UP_SAYS), (&down, t::DOWN_SAYS)] {
+    for (k, says) in [(&power, t::POWER_SAYS), (&mute, t::SOUND_SAYS), (&up, t::UP_SAYS), (&down, t::DOWN_SAYS), (&rama, t::TWATERAMA_SAYS), (&page, t::TWITCH_PAGE_SAYS)] {
         explains(k, says, &way_hint)?;
     }
 
@@ -863,7 +874,7 @@ fn build(root: &XamlRoot) -> R<Remote> {
     preview.SetMargin(thickness(0.0, 8.0, 0.0, 4.0)).map_err(w)?;
     preview.SetVisibility(Visibility::Collapsed).map_err(w)?;
     let head = panel(&[ui(&top)?, ui(&who)?, ui(&title)?, ui(&about)?, ui(&lowered)?, ui(&fallback)?, ui(&preview)?, ui(&via)?, ui(&warn)?])?;
-    let controls = panel(&[ui(&keys)?, ui(&plays)?, ui(&ways)?, ui(&way_hint)?, ui(&every)?, ui(&quality)?, ui(&loudness)?, ui(&first)?, ui(&heading_row)?, ui(&list)?, ui(&nuke_key)?])?;
+    let controls = panel(&[ui(&keys)?, ui(&big)?, ui(&plays)?, ui(&ways)?, ui(&way_hint)?, ui(&every)?, ui(&quality)?, ui(&loudness)?, ui(&first)?, ui(&heading_row)?, ui(&list)?, ui(&nuke_key)?])?;
     let (sets, [sets_name, sets_value, switch_name, switch_state], [fewer, more, track, knob]) = sets_part()?;
     let body = panel(&[logo()?, ui(&head)?, ui(&plan)?, ui(&sets)?, ui(&controls)?])?;
     let whole = Border::new().map_err(w)?;

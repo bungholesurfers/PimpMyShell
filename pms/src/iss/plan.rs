@@ -182,7 +182,7 @@ impl Plan {
         }
         let eta = (level - BOTTOM).max(0.0) * self.rate(at);
         // Live by the lowest it's been at this bottom, not by where it is this minute: it wavers on its way down (6, 7, 6, 7,
-        // 6, 5 on 17 November), and a session ended and made again at each waver is more to ask than one kept.
+        // 6, 5), and a session ended and made again at each waver is more to ask than one kept.
         let last_percent = self.low.map_or(level, |low| low.min(level)) - BOTTOM <= LIVE_WITHIN;
         let mode = if self.lost_since.is_some() {
             Mode::Every(LOST * slow)

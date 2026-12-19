@@ -46,10 +46,16 @@ pub enum Helper {
     Rock,
     /// NOVIDEO's ray tracer (pms-novideo.exe): Lena's picture, read and traced into the room Jetsung Wang's jacket reflects.
     Novideo,
+    /// The TVs' studio (pms-studio.exe): every channel but Twatch's, drawn. It draws on the graphics card, so its container isn't the
+    /// stricter kind, and it reaches the network only through the daemon.
+    Studio,
+    /// Twaterama (pms-twaterama.exe): the TVs shown big over every display. It shows the players' surfaces, handed to it, and draws
+    /// what the streams say they're playing (Twitch's words) with the graphics card, so its container isn't the stricter kind.
+    Twaterama,
 }
 
 impl Helper {
-    pub const ALL: [Helper; 6] = [Helper::Fetch, Helper::Twatch, Helper::Streamlink, Helper::Poom, Helper::Rock, Helper::Novideo];
+    pub const ALL: [Helper; 8] = [Helper::Fetch, Helper::Twatch, Helper::Streamlink, Helper::Poom, Helper::Rock, Helper::Novideo, Helper::Studio, Helper::Twaterama];
 
     /// Its name in the settings, and in its container's.
     pub fn key(self) -> &'static str {
@@ -60,6 +66,8 @@ impl Helper {
             Helper::Fetch => "fetch",
             Helper::Rock => "rock",
             Helper::Novideo => "novideo",
+            Helper::Studio => "studio",
+            Helper::Twaterama => "twaterama",
         }
     }
 
@@ -77,14 +85,16 @@ impl Helper {
             Helper::Fetch => "PimpMyShell: pictures and playlists",
             Helper::Rock => "PimpMyShell: ROCK, in the PIMPBOX",
             Helper::Novideo => "PimpMyShell: NOVIDEO's ray tracer",
+            Helper::Studio => "PimpMyShell: the TVs' studio",
+            Helper::Twaterama => "PimpMyShell: Twaterama",
         }
     }
 
     /// Whether its container is the stricter kind (LPAC), which ALL APPLICATION PACKAGES doesn't count for: most of Windows'
     /// own registry and COM are closed to it, but for what it's given. Never ROCK's: in one, the graphics card's OpenGL driver
-    /// doesn't load, and OpenGL quietly becomes Microsoft's in software, a whole core's worth (tried 2026-11-29). NOVIDEO's is,
+    /// doesn't load, and OpenGL quietly becomes Microsoft's in software, a whole core's worth. NOVIDEO's is,
     /// but for its tracer on the graphics card (novideo.rs's `run`), which takes it as an AppContainer: in an LPAC, the card's
-    /// Vulkan driver doesn't load either (tried 2026-12-06).
+    /// Vulkan driver doesn't load either.
     fn lpac(self) -> bool {
         matches!(self, Helper::Poom | Helper::Fetch | Helper::Novideo)
     }
@@ -235,10 +245,11 @@ fn take_away(name: &str, folders: &[&Path]) -> Result<(), String> {
 /// an old one's, takes back. (Its own copy's program folder is given to the capability, not to it.)
 fn shared_folders(helper: Helper) -> Vec<PathBuf> {
     match helper {
-        Helper::Twatch | Helper::Fetch | Helper::Novideo => Vec::new(),
+        Helper::Twatch | Helper::Fetch | Helper::Novideo | Helper::Twaterama => Vec::new(),
         Helper::Streamlink => vec![crate::streamlink::home()],
         Helper::Poom => vec![crate::wads::dir(), crate::wads::saves()],
         Helper::Rock => vec![crate::rock::home(), crate::rock::saves()],
+        Helper::Studio => crate::studio::shared_folders(),
     }
 }
 
@@ -816,7 +827,7 @@ mod tests {
     }
 
     /// Several TwaTVs asking Streamlink at once each want its container: all of them get it, made once, and none finds it
-    /// half-made (as six did on 2026-11-18, with four different errors between them).
+    /// half-made (several at once did, each with an error of its own).
     #[test]
     fn a_container_wanted_from_many_threads_at_once_is_made_once_for_all_of_them() {
         let name = format!("PimpMyShell.testrace.{}", std::process::id());

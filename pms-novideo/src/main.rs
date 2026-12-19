@@ -22,6 +22,10 @@
 //! With `--lena` on its command line, it only reads her: it hands back `lena <bytes>` and Lena as the walls show her, and
 //! traces nothing. That's for the tracer on the graphics card (pms-novideo-gpu), which isn't sandboxed as strictly as this is
 //! (it draws), and so is never given her file.
+//!
+//! With `--stage` or `--arena` on its command line, it reads nothing from stdin and makes the stage's light or the arena's cube
+//! map for P&D's musical (pms-livinginabox's `musical`), where the graphics card couldn't: `progress` lines as above (receivers or
+//! texels done as texels, and rays), then `stage <bytes>` and the stage's file, or `arena <bytes>` and the arena's.
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
 use std::fmt::Write as _;
@@ -49,9 +53,50 @@ fn recording() {
     });
 }
 
+/// The stage's light (`stage`), or the arena's cube map, made and handed back as `main` says.
+fn musical(stage: bool) {
+    use pms_livinginabox::musical;
+    let progress = pms_livinginabox::Progress::default();
+    let done = AtomicBool::new(false);
+    let said = |p: &pms_livinginabox::Progress| format!("progress 0 {} {} 0", p.texels.load(Ordering::Relaxed), p.rays.load(Ordering::Relaxed));
+    let threads = if std::env::args().any(|a| a == "--watched") { pms_livinginabox::Effort::watched() } else { pms_livinginabox::Effort::quiet() }.threads;
+    let made = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !done.load(Ordering::Acquire) {
+                // Nobody's listening: there's no one to make it for.
+                if writeln!(std::io::stdout().lock(), "{}", said(&progress)).is_err() {
+                    std::process::exit(1);
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        });
+        let made = if stage { musical::stage::bake(musical::stage::Numbers::FULL, threads, &progress).map(|s| s.file()) } else { musical::jacket::trace(threads, &progress, &|_, _, _| {}) };
+        done.store(true, Ordering::Release);
+        made
+    });
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "{}", said(&progress));
+    match made {
+        Some(bytes) => {
+            let _ = writeln!(out, "{} {}", if stage { "stage" } else { "arena" }, bytes.len());
+            let _ = out.write_all(&bytes);
+        }
+        None => {
+            let _ = writeln!(out, "failed it was stopped");
+        }
+    }
+    let _ = out.flush();
+}
+
 fn main() {
     #[cfg(pms_pgo)]
     recording();
+    for (asked, stage) in [("--stage", true), ("--arena", false)] {
+        if std::env::args().any(|a| a == asked) {
+            musical(stage);
+            return;
+        }
+    }
     let mut tiff = Vec::new();
     // No more than her file is: anything longer isn't her.
     let read = std::io::stdin().lock().take(pms_livinginabox::LENA_BYTES + 1).read_to_end(&mut tiff);

@@ -1,32 +1,22 @@
-//! PTV's 3D on the graphics card, for the Media Pimper's feed (feed.rs): the bumps', shows' and ads' frames that solid.rs would
-//! draw on the feeds' thread at twice the feed's 640 by 480, drawn by gpu3d.rs (the drawing P&D's studio has too) as solid draws
-//! them, and read back halved, where solid's halved picture would have been. What's done to the picture after that (the letters,
-//! the bug, the crawls, the signal) stays as it is. The sets stay on solid: their pictures are too small for a graphics card to
-//! save anything on.
+//! PTV's 3D on the graphics card, for the Media Pimper's feed (feed.rs): the bumps', shows' and ads' frames that solid would draw on
+//! the feeds' thread at twice the feed's 640 by 480, drawn by the graphics card as solid draws them (pms-draw's card.rs, which says
+//! how, and when solid draws them after all). What's done to the picture after that (the letters, the bug, the crawls, the signal)
+//! stays as it is.
 //!
-//! While the feed draws (`drawing_with`), a frame keeps what it's asked to do over its background (solid.rs's `Op`): faces, spots
-//! and balls, outlines, and passes over the whole picture (a fisheye, a whip's blur, a window's wall, fog). It's all handed to the
-//! graphics card at once when the frame's halved, as gpu3d's `Step`s: the background as solid painted it (still on the processor,
-//! so it looks the same), or as the shaders paint it themselves for the busiest (bumps.rs's `Paint`, gpu/paint.hlsl), then each in
-//! order. This is PTV's part of the shaders: every texture of PTV's has a twin there (`twins`, gpu/*.hlsl); a frame with one that
-//! hasn't is solid's.
-//!
-//! solid draws, for the same moment, whatever the graphics card can't: with no device or a software one, while its shaders compile,
-//! a frame it isn't done with in time, and for a while after anything fails, or after three frames in a row it wasn't done with
-//! (gpu.rs's `Life`). `PMS_SOLID=cpu` has solid draw it always.
+//! This is PTV's part of the shaders: every texture of PTV's has a twin there (`twins`, gpu/*.hlsl), and a frame with one that
+//! hasn't is solid's; and the busiest backgrounds, painted there too (bumps.rs's `Paint`, gpu/paint.hlsl).
 
-use std::cell::{Cell, RefCell};
+use pms_draw::gpu3d::{Backdrop, Gpu3d, Program};
+use pms_draw::solid::{Rgb, Tex};
+
+pub(crate) use pms_draw::card::{Renderer, drawing_with, wanted};
+#[cfg(test)]
+pub(crate) use pms_draw::card::{cycles, painted, seeing};
 
 use super::bumps::Paint;
-#[cfg(test)]
-use super::solid::Face;
-use super::solid::{Frame, Op, Rgb, Tex};
-use crate::gpu3d::{Back, Backdrop, Drawn, Gpu3d, Job, Out, Program, Step};
 
 /// How far a face may be and still be drawn: further than anything PTV has.
-const FAR: f32 = 10_000.0;
-/// How many frames late in a row is a failure.
-const LATE_MOST: u32 = 3;
+const FAR: f32 = 20_000.0;
 
 /// The texture twins, each solid's texture and the shader's function for it (named for its module and itself): gpu/<module>.hlsl.
 macro_rules! twins {
@@ -48,7 +38,7 @@ pub(crate) fn twins() -> Vec<(Tex, &'static str)> {
         crib::module_wall, crib::tiles, crib::checks, crib::hatch_face, crib::water_bag, crib::fridge_door, crib::solar, crib::poster,
         crib::bag, crib::crypt_tiles, crib::pads,
         ads::books, ads::law_desk, ads::cloth, ads::plaid, ads::pouch_front, ads::bottle, ads::board, ads::lid, ads::lid_fine, ads::pouch_fine,
-        skate::worm,
+        skate::worm, skate::container, skate::container_fine, skate::city_facade, skate::city_facade_fine,
     ]
 }
 
@@ -64,6 +54,7 @@ fn source(twins: &[(Tex, &str)]) -> String {
     let mut s = format!("static const uint GLYPH_DOLLAR = {}u;\nstatic const uint GLYPH_1 = {}u;\n", packed(crate::tv::glyph('$')), packed(crate::tv::glyph('1')));
     // What the feed sets in type on PTV's 3D (ads.rs's `Typed`), as its textures sample it.
     s += &super::ads::typed_with(super::ads::Typed::hlsl);
+    let city = super::skate::data::city().hlsl();
     for part in [
         include_str!("gpu/helpers.hlsl"),
         include_str!("gpu/bumps.hlsl"),
@@ -72,6 +63,8 @@ fn source(twins: &[(Tex, &str)]) -> String {
         include_str!("gpu/news.hlsl"),
         include_str!("gpu/crib.hlsl"),
         include_str!("gpu/ads.hlsl"),
+        // The city's constants, from its file (skate/data.rs), before the city's twins that read them.
+        &city,
         include_str!("gpu/skate.hlsl"),
         include_str!("gpu/earth.hlsl"),
     ] {
@@ -94,204 +87,19 @@ fn program() -> Program {
     Program { name: "ptv", who: "PTV's 3D on the feed", hlsl: source(&twins), textures }
 }
 
-// --- The feed's renderer ------------------------------------------------------------------------------------------------------
-
-/// PTV's 3D on the graphics card, for one feed, or not: whatever it holds of the device goes when this does.
-pub(crate) struct Renderer {
-    gpu: Gpu3d,
-    /// How many frames in a row it wasn't done with in time.
-    late: u32,
-    /// How many frames it's drawn, and how many solid drew instead while it was asked to.
-    drawn: u64,
-    fell: u64,
+/// PTV's renderer, for one feed, its shaders kept in `%LOCALAPPDATA%\PimpMyShell\studio\shaders` (in a test, nowhere).
+pub(crate) fn renderer() -> Renderer {
+    Renderer::new(Gpu3d::new(program()).with_maps(super::earth::maps()).with_live(super::clouds::now), words, FAR)
 }
 
-impl Default for Renderer {
-    fn default() -> Self {
-        Renderer::new()
-    }
-}
-
-impl Renderer {
-    /// PTV's renderer, its shaders kept in `%LOCALAPPDATA%\PimpMyShell\shaders` (in a test, nowhere).
-    pub fn new() -> Renderer {
-        Renderer { gpu: Gpu3d::new(program()).with_maps(super::earth::maps()).with_live(super::clouds::now), late: 0, drawn: 0, fell: 0 }
-    }
-
-    /// Whether it can draw now (and if not, whatever it needs is seen to for a later frame).
-    fn ready(&mut self) -> bool {
-        self.gpu.ready()
-    }
-
-    /// `fr` drawn by the graphics card and halved to `w` by `h`: None if it can't be, for solid to draw.
-    fn halved(&mut self, fr: &Frame, w: usize, h: usize) -> Option<Vec<Rgb>> {
-        let ops = fr.ops()?;
-        let drew = match words() {
-            Ok(words) => {
-                let back = match fr.paint() {
-                    Some(paint) => Back::Backdrop(backdrop(paint)),
-                    None => Back::Painted(&fr.c),
-                };
-                // Earth in its sky is drawn from the maps (earth.rs).
-                let maps = matches!(fr.paint(), Some(Paint::Sky { earth: Some(_), .. }));
-                let job = Job { rw: fr.rw, rh: fr.rh, w, h, back, steps: ops.iter().map(step).collect(), bend: 0.0, words, far: FAR, maps };
-                let mut px = Vec::new();
-                match self.gpu.job(&job, Out::Rgb(&mut px)) {
-                    Drawn::Fresh => {
-                        self.late = 0;
-                        self.drawn += 1;
-                        return Some(px);
-                    }
-                    drew => drew,
-                }
-            }
-            Err(too) => {
-                self.gpu.say("too", || format!("TV: a picture of PTV's 3D on the feed is drawn by the processor: {too}"));
-                Drawn::No
-            }
-        };
-        if drew == Drawn::Late {
-            self.late += 1;
-            if self.late >= LATE_MOST {
-                self.late = 0;
-                self.gpu.fail(&format!("{LATE_MOST} frames in a row weren't done in time"));
-            }
-        }
-        // Gone (it failed): solid draws the rest of this moment's frames too.
-        if !self.gpu.is_ready() {
-            READY.set(false);
-        }
-        self.fell += 1;
-        None
-    }
-}
-
+/// One drawing on `gpu` (a test's), its shaders compiled, and ready to draw if it can be.
 #[cfg(test)]
-impl Renderer {
-    /// One drawing on `gpu` (a test's), its shaders compiled, and ready to draw if it can be.
-    pub fn on(gpu: std::sync::Arc<crate::straight::Gpu>) -> Renderer {
-        Renderer { gpu: Gpu3d::on(program(), gpu, None).with_maps(super::earth::maps()).with_live(super::clouds::now), late: 0, drawn: 0, fell: 0 }
-    }
-
-    pub fn is_ready(&self) -> bool {
-        self.gpu.is_ready()
-    }
-
-    /// How many frames it's drawn, and how many solid drew while it was asked to.
-    pub fn counts(&self) -> (u64, u64) {
-        (self.drawn, self.fell)
-    }
-
-    /// Its next frame fails, as a driver's going would have it.
-    pub fn fail_next(&mut self) {
-        self.gpu.fail_next();
-    }
-
-    pub fn backing_off(&self) -> bool {
-        self.gpu.backing_off()
-    }
-
-    /// How much of the graphics card's memory it holds, in bytes.
-    pub fn memory(&self) -> usize {
-        self.gpu.memory()
-    }
-
-    /// Ready to draw, waiting for its shaders as long as they take (two minutes at most): whether it is.
-    pub fn warm(&mut self) -> bool {
-        self.gpu.warm()
-    }
-}
-
-thread_local! {
-    /// The renderer the feed draws with on this thread, while it draws (`drawing_with`); and whether it's ready to.
-    static ON: RefCell<Option<Box<Renderer>>> = const { RefCell::new(None) };
-    static READY: Cell<bool> = const { Cell::new(false) };
-}
-
-/// `draw`, with the frames it makes drawn on the graphics card by `renderer` where they can be (and by solid where they can't).
-pub(crate) fn drawing_with<T>(renderer: &mut Option<Box<Renderer>>, draw: impl FnOnce() -> T) -> T {
-    let Some(mut r) = renderer.take() else { return draw() };
-    READY.set(r.ready());
-    ON.set(Some(r));
-    let out = draw();
-    READY.set(false);
-    *renderer = ON.take();
-    out
-}
-
-/// Whether a frame made now is the graphics card's to draw (solid.rs's `Frame::new`).
-pub(crate) fn wanted() -> bool {
-    READY.get()
-}
-
-/// `fr`, the graphics card's to draw, drawn and halved to `w` by `h`: None if it can't be.
-pub(crate) fn halved(fr: &Frame, w: usize, h: usize) -> Option<Vec<Rgb>> {
-    ON.with(|on| on.borrow_mut().as_mut().and_then(|r| r.halved(fr, w, h)))
-}
-
-/// A frame's background being painted (solid.rs's `Frame::new`): in a test, its cost counted (`painted`).
-pub(crate) fn background(paint: impl FnOnce()) {
-    #[cfg(test)]
-    let began = cycles();
-    paint();
-    #[cfg(test)]
-    PAINTED.set(PAINTED.get() + cycles() - began);
-}
-
-#[cfg(test)]
-thread_local! {
-    static PAINTED: Cell<u64> = const { Cell::new(0) };
-    static SEEN: RefCell<Option<Vec<Tex>>> = const { RefCell::new(None) };
-}
-
-/// This thread's cycles.
-#[cfg(test)]
-pub(crate) fn cycles() -> u64 {
-    use windows::Win32::System::{Threading::GetCurrentThread, WindowsProgramming::QueryThreadCycleTime};
-    let mut c = 0u64;
-    let _ = unsafe { QueryThreadCycleTime(GetCurrentThread(), &mut c) };
-    c
-}
-
-/// The cycles this thread's spent painting frames' backgrounds, so far.
-#[cfg(test)]
-pub(crate) fn painted() -> u64 {
-    PAINTED.get()
-}
-
-/// The textures of faces drawn on this thread, while a test's counting them (`seeing`).
-#[cfg(test)]
-pub(crate) fn seen(faces: &[Face]) {
-    SEEN.with(|s| {
-        if let Some(seen) = s.borrow_mut().as_mut() {
-            for t in faces.iter().filter_map(|f| f.mat.tex) {
-                if !seen.iter().any(|o| std::ptr::fn_addr_eq(*o, t)) {
-                    seen.push(t);
-                }
-            }
-        }
-    });
-}
-
-/// `draw`, and every texture the faces it draws have.
-#[cfg(test)]
-fn seeing(draw: impl FnOnce()) -> Vec<Tex> {
-    SEEN.set(Some(Vec::new()));
-    draw();
-    SEEN.take().unwrap_or_default()
+pub(crate) fn renderer_on(gpu: std::sync::Arc<pms_draw::straight::Gpu>) -> Renderer {
+    // Its shaders kept where `PMS_SHADERS` says (a folder), if it says: `cargo xtask look`'s, whose next run needn't compile them again.
+    Renderer::new(Gpu3d::on(program(), gpu, std::env::var_os("PMS_SHADERS").map(std::path::PathBuf::from)).with_maps(super::earth::maps()).with_live(super::clouds::now), words, FAR)
 }
 
 // --- What's handed over -------------------------------------------------------------------------------------------------------
-
-/// What a frame was asked to do, as gpu3d draws it.
-fn step(op: &Op) -> Step<'_> {
-    match op {
-        Op::Draw { faces, cam, ambient, ctx } => Step::Faces { faces, cam, ambient: *ambient, ctx: ctx.clone(), kept: false },
-        Op::Spot { x, y, r, col, hidden, each } => Step::Spot { x: *x, y: *y, r: *r, col: *col, hidden: *hidden, each: *each },
-        Op::Outline { t, col } => Step::Outline { t: *t, col: *col },
-        Op::Effect(e) => Step::Effect(*e),
-    }
-}
 
 fn rgb(c: Rgb) -> u32 {
     u32::from(c[0]) << 16 | u32::from(c[1]) << 8 | u32::from(c[2])
@@ -314,7 +122,7 @@ fn words() -> Result<[[u32; 4]; 9], String> {
 }
 
 /// `paint`, as gpu/paint.hlsl's `backdrop` takes it.
-fn backdrop(paint: Paint) -> Backdrop {
+pub(super) fn backdrop(paint: Paint) -> Backdrop {
     let c = |c: Rgb| rgb(c) as i32;
     let mut b = Backdrop::default();
     match paint {
@@ -380,6 +188,8 @@ fn backdrop(paint: Paint) -> Backdrop {
 #[cfg(test)]
 mod tests {
     use super::super::{Bump, Now, Playing, SHOWS, ads, bumps, crib, show, throne};
+    use pms_draw::solid::Frame;
+
     use super::*;
     use crate::tv::Canvas;
     use std::sync::Arc;
@@ -458,8 +268,8 @@ mod tests {
     }
 
     fn the_graphics_card_draws_as_solid_does_on(pick: impl Fn(&str) -> bool, fine: bool) {
-        let Ok(warp) = crate::straight::warp() else { return };
-        let mut gpu = Some(Box::new(Renderer::on(warp)));
+        let Ok(warp) = pms_draw::straight::warp() else { return };
+        let mut gpu = Some(Box::new(renderer_on(warp)));
         assert!(gpu.as_ref().is_some_and(|g| g.is_ready()), "the shaders compiled");
         let now = Now { online: true, ..Now::default() };
         let mut bad = Vec::new();
@@ -506,8 +316,8 @@ mod tests {
     /// draws it, on the feed, where it's typed.
     #[test]
     fn the_feeds_type_on_ptvs_3d_is_drawn_by_the_graphics_card_as_by_solid() {
-        let Ok(warp) = crate::straight::warp() else { return };
-        let mut gpu = Some(Box::new(Renderer::on(warp)));
+        let Ok(warp) = pms_draw::straight::warp() else { return };
+        let mut gpu = Some(Box::new(renderer_on(warp)));
         let now = Now { online: true, ..Now::default() };
         let (w, h) = (320, 240);
         let mut compared = 0;
@@ -536,19 +346,19 @@ mod tests {
     /// Every background the graphics card paints itself (bumps.rs's `Paint`), as solid paints it: whatever shot they're in.
     #[test]
     fn the_graphics_card_paints_every_background_as_solid_does() {
-        let Ok(warp) = crate::straight::warp() else { return };
-        let mut gpu = Some(Box::new(Renderer::on(warp)));
+        let Ok(warp) = pms_draw::straight::warp() else { return };
+        let mut gpu = Some(Box::new(renderer_on(warp)));
         let sc = bumps::Sc::new(320, 240);
         let cam = sc.cam([0.3, 0.2, -3.0], [0.0; 3], 50.0);
         let paints = [
             Paint::Flat([12, 200, 30]),
             bumps::gradient(&sc, [40, 80, 190], [170, 210, 245]),
             bumps::sunburst(&sc, [255, 70, 170], [140, 40, 210], 0.7, 14.0),
-            bumps::sky(&cam, Some(super::super::solid::norm([0.1, -0.3, 0.9])), 0.4),
+            bumps::sky(&cam, Some(pms_draw::solid::norm([0.1, -0.3, 0.9])), 0.4),
             bumps::sky(&cam, None, 0.0),
             // As the feed has it: soft stars, and Earth smooth, near and far, and seen from over its pole.
-            super::super::fine::drawing(None, || bumps::sky(&cam, Some(super::super::solid::norm([0.1, -0.3, 0.9])), 0.4)),
-            super::super::fine::drawing(None, || bumps::sky(&cam, Some(super::super::solid::norm([0.3, -0.9, 0.3])), 0.95)),
+            super::super::fine::drawing(None, || bumps::sky(&cam, Some(pms_draw::solid::norm([0.1, -0.3, 0.9])), 0.4)),
+            super::super::fine::drawing(None, || bumps::sky(&cam, Some(pms_draw::solid::norm([0.3, -0.9, 0.3])), 0.95)),
             super::super::fine::drawing(None, || bumps::sky(&sc.cam([0.0, 2.0, -0.6], [0.0, -1.0, 0.0], 70.0), Some([0.0, -1.0, 0.0]), 0.8)),
             super::super::fine::drawing(None, || bumps::sky(&cam, None, 0.0)),
             bumps::synthwave(&sc, 1.3),
@@ -575,7 +385,7 @@ mod tests {
     /// night over a continent's lights; within the same tolerance.
     #[test]
     fn the_graphics_card_paints_earth_as_solid_does() {
-        let Ok(warp) = crate::straight::warp() else { return };
+        let Ok(warp) = pms_draw::straight::warp() else { return };
         earth_by(warp);
     }
 
@@ -585,15 +395,15 @@ mod tests {
     #[test]
     #[ignore = "this PC's graphics card"]
     fn this_pcs_graphics_card_paints_earth_as_solid_does() {
-        let surface = crate::straight::Straight::new(720, 480).map_err(|e| println!("no surface: {e}")).ok();
-        let Some(card) = surface.as_ref().and_then(|_| crate::straight::held()) else { return println!("no graphics card") };
+        let surface = pms_draw::straight::Straight::new(720, 480).map_err(|e| println!("no surface: {e}")).ok();
+        let Some(card) = surface.as_ref().and_then(|_| pms_draw::straight::held()) else { return println!("no graphics card") };
         earth_by(card);
         drop(surface);
     }
 
-    fn earth_by(device: Arc<crate::straight::Gpu>) {
+    fn earth_by(device: Arc<pms_draw::straight::Gpu>) {
         use super::super::earth;
-        let mut gpu = Some(Box::new(Renderer::on(device)));
+        let mut gpu = Some(Box::new(renderer_on(device)));
         let sc = bumps::Sc::new(320, 240);
         let moments = [
             ("Africa by day", earth::when_over(20.0, 15.0, true)),
@@ -619,7 +429,7 @@ mod tests {
             assert!(moment > 0, "{name}");
             for (cam, e, erad) in cams {
                 for fine in [false, true] {
-                    let sky = || bumps::sky(&cam, Some(super::super::solid::norm(e)), erad);
+                    let sky = || bumps::sky(&cam, Some(pms_draw::solid::norm(e)), erad);
                     let paint = earth::at(moment, || if fine { super::super::fine::drawing(None, sky) } else { sky() });
                     let cpu = bytes(Frame::new(sc.rw, sc.rh, paint).halved(sc.w, sc.h));
                     let on = bytes(drawing_with(&mut gpu, || Frame::new(sc.rw, sc.rh, paint).halved(sc.w, sc.h)));
@@ -645,8 +455,8 @@ mod tests {
 
     #[test]
     fn a_frame_the_graphics_card_fails_is_drawn_by_solid_and_it_waits_a_while() {
-        let Ok(warp) = crate::straight::warp() else { return };
-        let mut gpu = Some(Box::new(Renderer::on(warp)));
+        let Ok(warp) = pms_draw::straight::warp() else { return };
+        let mut gpu = Some(Box::new(renderer_on(warp)));
         let (w, h) = (160, 120);
         let (mut cpu, mut on) = (Playing::new(bumps::Kind::Squash, 0.4), Playing::new(bumps::Kind::Squash, 0.4));
         let (mut a, mut b) = (vec![0u8; w * h * 4], vec![0u8; w * h * 4]);
@@ -712,7 +522,7 @@ mod tests {
     #[ignore = "writes pictures somewhere to look at"]
     fn ptv_on_the_graphics_card_beside_solid() {
         let Some(out) = std::env::var_os("PMS_PREVIEW_OUT").map(std::path::PathBuf::from) else { return };
-        let mut gpu = Some(Box::new(Renderer::on(crate::straight::warp().expect("WARP"))));
+        let mut gpu = Some(Box::new(renderer_on(pms_draw::straight::warp().expect("WARP"))));
         let now = Now { online: true, ..Now::default() };
         let all = everything(&now);
         // Which, how far in, and where the crop goes (its top left, at the feed's size).
@@ -785,19 +595,19 @@ mod tests {
     fn what_ptv_costs_the_feed() {
         use super::super::feed::{Feeder, Moment, tests_dues, tests_recipe};
         use crate::feed::signal::Signal;
-        let surface = crate::straight::Straight::new(720, 480).map_err(|e| println!("no surface: {e}")).ok();
-        let hardware = surface.as_ref().and_then(|_| crate::straight::held());
-        let device = hardware.clone().or_else(|| crate::straight::warp().ok());
+        let surface = pms_draw::straight::Straight::new(720, 480).map_err(|e| println!("no surface: {e}")).ok();
+        let hardware = surface.as_ref().and_then(|_| pms_draw::straight::held());
+        let device = hardware.clone().or_else(|| pms_draw::straight::warp().ok());
         println!("graphics card: {}", if hardware.is_some() { "this PC's" } else { "WARP" });
         if let Some(d) = device.clone() {
             let began = Instant::now();
-            let r = Renderer::on(d);
+            let r = renderer_on(d);
             println!("its shaders compiled afresh in {} ms (ready: {})", began.elapsed().as_millis(), r.is_ready());
         }
         let only = std::env::var("PMS_PTV_ONLY").unwrap_or_default();
         let now = Now { online: true, ..Now::default() };
         for (label, dev) in [("solid", None), ("GPU", device.clone())].into_iter().filter(|(l, _)| only.is_empty() || only.eq_ignore_ascii_case(l)) {
-            crate::gpu::give(dev.clone());
+            pms_draw::gpu::give(dev.clone());
             let fresh = || {
                 let mut f = Feeder::new();
                 if dev.is_some() {
@@ -837,7 +647,7 @@ mod tests {
             }
             // Every bump, show and ad at the feed's size, a picture every half second of a bump and every second and a half of the
             // rest: what a picture costs the thread, and the backgrounds solid still paints.
-            let mut gpu = dev.clone().map(|d| Box::new(Renderer::on(d)));
+            let mut gpu = dev.clone().map(|d| Box::new(renderer_on(d)));
             for (name, make) in everything(&now) {
                 let (w, h) = (640, 480);
                 let mut px = vec![0u8; w * h * 4];
@@ -856,7 +666,7 @@ mod tests {
                 println!("{label:5} {name:18} {n:4} pictures: {:6.1} M cycles a picture, {:5.1} M of it backgrounds", (cycles() - c) as f64 / 1e6 / n, (painted() - p) as f64 / 1e6 / n);
             }
         }
-        crate::gpu::give(None);
+        pms_draw::gpu::give(None);
         drop(surface);
     }
 }

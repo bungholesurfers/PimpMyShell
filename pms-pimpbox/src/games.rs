@@ -13,8 +13,8 @@
 //! ROCK sees for itself what the card's hasn't got, and does without it a step at a time (pms-pimpbox/rock's sdl_stand_in.c);
 //! what it can't see coming is a driver that falls over. So when ROCK falls over with the card's OpenGL before it's shown
 //! anything (or only just), the console starts it again at once in software, once, and keeps it there until the console itself
-//! starts again. One fall can be bad luck (on 2026-11-30 the card's OpenGL hung as it started, beside eight video players starting
-//! on the same card, once in 54 starts): so that's only remembered in ROCK's home (`card-fell-once.txt`), for a week. Falling
+//! starts again. One fall can be bad luck (a card's OpenGL can hang as it starts, while other programs start video on the
+//! same card): so that's only remembered in ROCK's home (`card-fell-once.txt`), for a week. Falling
 //! over so a second time within that week, with the same graphics driver and ROCK's sandbox as it was, is no bad luck: then
 //! later starts go straight to software (`software.txt`) until a week's gone by from the second, the graphics driver changes, or
 //! ROCK's sandbox is switched on or off. Either way it's said (the daemon raises a notice, the settings and the PIMPBOX card
@@ -64,7 +64,7 @@ impl Kind {
     /// ROCK draws with OpenGL, which needs it; but it does without fonts other than Windows' own, and images marked low, both
     /// tried with the graphics card's driver. Never without dynamic code (ACG): NVIDIA's driver falls over making its context.
     /// And ROCK's strict handle checks aren't set as it starts but by ROCK itself, once its OpenGL has started, as Chromium and
-    /// Firefox do for their GPU processes: a graphics driver may trip them while it starts (AMD's and Intel's are untried here).
+    /// Firefox do for their GPU processes: a graphics driver may trip them while it starts.
     /// Once on they stay on: nothing can turn them off again.
     pub fn mitigations(self) -> u64 {
         use pms_spawn::mitigate::*;
@@ -75,7 +75,7 @@ impl Kind {
     }
 
     /// Whether it's kept out of efficiency mode until it's showing something that moves: ROCK, until it says it's racing. One
-    /// start in efficiency mode took 46 s to load beside two builds, where it takes a second otherwise.
+    /// start in efficiency mode took most of a minute to load on a busy PC, where it takes a second otherwise.
     pub fn loads_in_a_hurry(self) -> bool {
         self == Kind::Rock
     }
@@ -143,7 +143,7 @@ pub enum Word {
     /// ROCK's showing a race: from now on, it may be in efficiency mode.
     Racing,
     /// It's shown its `n`th demo or race to its end (`Kind::show`): ROCK a race of its self-running demo, POOM a demo of its title
-    /// loop, whichever (since 2026-11-30: its whole title loop until then). ATTRACT's round is so many.
+    /// loop, whichever. ATTRACT's round is so many.
     Shown(u32),
     /// Something's happened in a game somebody's playing, for the PIMPBOX's achievements: `kill monster=troop weapon=pistol`,
     /// `finished place=1 ...` (the interface's section 5 has them all), as it was said.
@@ -376,7 +376,7 @@ fn this_console() -> (u32, u64) {
     (std::process::id(), (u64::from(started.dwHighDateTime) << 32) | u64::from(started.dwLowDateTime))
 }
 
-/// A day as `2026-11-29`, from seconds since 1970, as it is here (Windows' time zone, with its summer time on that day); in UTC,
+/// A day as `2001-02-03`, from seconds since 1970, as it is here (Windows' time zone, with its summer time on that day); in UTC,
 /// and saying so, if Windows can't say.
 fn local_day(seconds: u64) -> String {
     let ticks = (seconds + 11_644_473_600) * 10_000_000;
@@ -393,7 +393,7 @@ unsafe extern "system" {
     fn SystemTimeToTzSpecificLocalTime(zone: *const std::ffi::c_void, utc: *const u16, local: *mut u16) -> i32;
 }
 
-/// A day as `2026-11-29` (UTC), from seconds since 1970.
+/// A day as `2001-02-03` (UTC), from seconds since 1970.
 fn day(seconds: u64) -> String {
     // Howard Hinnant's days-to-civil, for the days since 1970.
     let z = (seconds / 86_400) as i64 + 719_468;
@@ -679,7 +679,7 @@ mod tests {
         assert_ne!(Kind::Poom.mitigations() & STRICT_HANDLES, 0);
     }
 
-    /// The words, as pimpbox-games-interface.md writes them down.
+    /// The words, as pms-pimpbox/LINK.md writes them down.
     #[test]
     fn a_games_words_are_read_as_the_interface_says() {
         assert_eq!(word(Kind::Poom, "pms-poom: showing demo 2"), Word::Demo(Some(2)));

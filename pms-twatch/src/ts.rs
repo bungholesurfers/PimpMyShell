@@ -117,7 +117,7 @@ fn checksum(data: &[u8]) -> u32 {
 mod tests {
     use super::*;
 
-    /// The start of a segment of Twitch's, 2026-11-26: its table of programmes, and its map, which has AAC on PID 0x100, H.264
+    /// The start of a segment as Twitch sends them: its table of programmes, and its map, which has AAC on PID 0x100, H.264
     /// on 0x101 (with the clock) and timed metadata on 0x102.
     const PAT: &str = "4740001c0000b00d0001c100000001f0002ab104b2";
     const PMT: &str = "4750001c0002b03c0001c10000e101f011250fffff49443320ff49443320001f00010fe100f0001be101f00015e102f00f260dffff49443320ff49443320000fc14fa2ed";

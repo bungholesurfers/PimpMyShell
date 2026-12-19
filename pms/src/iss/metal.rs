@@ -12,7 +12,7 @@ use std::sync::LazyLock;
 
 use super::bumps::{Rows, Sc, halved, solid};
 use super::news::{Beat, Hair, Look, PEE, Paint, Pose, RED, Show, WHITE, band, chrome_text, host, still, text_width};
-use super::solid::{Cam, Ctx, Frame, Mesh, Rgb, Side, add, all, color, cube, ease, mix, noise, one, place, textured, turn};
+use pms_draw::solid::{Cam, Ctx, Frame, Mesh, Rgb, Side, add, all, color, cube, ease, mix, noise, one, place, textured, turn};
 use super::{Bump, DISTILLING, Now};
 use crate::lang::ptv_news as t;
 
@@ -250,7 +250,7 @@ impl Metal {
         let t = f as f32 / 6.0;
         let w = super::reel::handheld(t, 1.4);
         let bob = 0.05 * (t * PI * 3.0).sin().abs();
-        let cam = sc.cam(add([0.1, 0.5 + bob, -4.4], super::solid::mul(w, 2.0)), [0.0, 0.62, 0.0], 55.0);
+        let cam = sc.cam(add([0.1, 0.5 + bob, -4.4], pms_draw::solid::mul(w, 2.0)), [0.0, 0.62, 0.0], 55.0);
         let mut fr = sc.frame(glow(sc, f % 6 < 2));
         let mut mesh = STAGE_SET.clone();
         mesh.extend(place(&host(&RIKI, &Pose { nod: -0.4, swing: -0.6, arms: [(2.85, 0.3, 0.1); 2], horns: [true; 2], ..Pose::default() }), [1.0; 3], [0.0; 3], [0.0, 0.42, 0.0]));
@@ -306,7 +306,7 @@ impl Metal {
             let k = (foot - y) as f32 / (foot - top) as f32;
             let col = if y < lit { [40, 30, 36] } else if k > 0.8 { RED } else if k > 0.5 { PEE } else { [60, 220, 90] };
             for x in x0..x0 + 4 * d {
-                rows.set(x, y, if (y - top) % (2 * d) < d / 2 + 1 && y >= lit { super::solid::shade(col, 0.7) } else { col });
+                rows.set(x, y, if (y - top) % (2 * d) < d / 2 + 1 && y >= lit { pms_draw::solid::shade(col, 0.7) } else { col });
             }
         }
         rows

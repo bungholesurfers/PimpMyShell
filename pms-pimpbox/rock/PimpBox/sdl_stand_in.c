@@ -745,7 +745,7 @@ static bool StartDrawing(void)
 		PimpBox_Say("OpenGL: nothing to draw with");
 		return false;
 	}
-	// The interface's words, exactly: which, the size, and then how (pimpbox-games-interface.md).
+	// The interface's words, exactly: which, the size, and then how (pms-pimpbox/LINK.md).
 	if (gSoftware)
 		PimpBox_Say("software, because %s", gWhySoftware[0] ? gWhySoftware : "it's all there is");
 	PimpBox_Say("drawing %s %dx%d", gSoftware ? "software" : "gpu", gAcross, gDown);

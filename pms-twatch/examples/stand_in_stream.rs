@@ -630,7 +630,7 @@ impl Served {
     }
 }
 
-/// A time (ms since 1970) as a playlist says it: 2026-11-26T09:05:04.231Z.
+/// A time (ms since 1970) as a playlist says it: 2024-01-13T16:03:47.085Z.
 fn iso(ms: u64) -> String {
     let (secs, ms) = (ms / 1000, ms % 1000);
     let days = (secs / 86_400) as i64;

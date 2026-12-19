@@ -11,7 +11,7 @@ use super::Now;
 use super::bumps::{CABINET, GOLD, INK, PEE, PEE_DARK, Pose, Prop, RED, Rows, SEAT, SKINS, SUIT, Sc, WHITE, astronaut, held, screen_mat, seat_top, solid, sunburst, with};
 use super::reel::{self, Reel, Water};
 use super::news;
-use super::solid::{Ctx, Frame, Mat, Mesh, Rgb, Side, V3, add, all, at, color, cube, ease, mix, mul, noise, one, only, place, shade, textured};
+use pms_draw::solid::{Ctx, Frame, Mat, Mesh, Rgb, Side, V3, add, all, at, color, cube, ease, mix, mul, noise, one, only, place, shade, textured};
 use crate::lang::ptv_shows as t;
 
 const BEIGE: Rgb = [200, 186, 150];
@@ -196,7 +196,7 @@ static BAY: LazyLock<Mesh> = LazyLock::new(|| {
 });
 
 /// What's worn over the suit (on the helmet, and on the chest), turned and moved as `astronaut` turns and moves him.
-pub(super) fn worn(p: &Pose, pos: V3, head: &[super::solid::Face], chest: &[super::solid::Face]) -> Mesh {
+pub(super) fn worn(p: &Pose, pos: V3, head: &[pms_draw::solid::Face], chest: &[pms_draw::solid::Face]) -> Mesh {
     let mut upper = place(head, [1.0; 3], [p.nod, p.look, -p.sway * 0.7], [0.0, 1.34, 0.0]);
     upper.extend_from_slice(chest);
     let body = place(&at(&upper, [0.0, -0.72, 0.0]), [1.0; 3], [p.lean, 0.0, p.sway], [0.0, 0.72, 0.0]);
@@ -227,7 +227,7 @@ pub(super) static CHAIN: LazyLock<Mesh> = LazyLock::new(|| {
 
 /// `mesh` with its suit (what's the suit's white) in `suit` instead: a crowd's colors, candy paint, grime.
 pub(super) fn suited(mesh: Mesh, suit: Mat) -> Mesh {
-    mesh.into_iter().map(|f| if f.mat.tex.is_none() && f.mat.color == SUIT { super::solid::Face { mat: Mat { lit: f.mat.lit && suit.lit, ..suit }, ..f } } else { f }).collect()
+    mesh.into_iter().map(|f| if f.mat.tex.is_none() && f.mat.color == SUIT { pms_draw::solid::Face { mat: Mat { lit: f.mat.lit && suit.lit, ..suit }, ..f } } else { f }).collect()
 }
 
 /// The host: the astronaut, in a cap and a chain.
@@ -620,8 +620,8 @@ fn soyuz_in_bay(t: f32, when: f32, lift: f32, yaw: f32, gauged: bool) -> Mesh {
 }
 
 /// The fish tank in the Soyuz's window, once it's got one: the water a floating ball, as water is up there, orange fish in it.
-fn fish_tank(fr: &mut Frame, cam: &super::solid::Cam, lift: f32, yaw: f32, t: f32) {
-    let at = add(super::solid::turn(mul([-1.18, 0.01, -0.44], BAY_SCALE), [0.0, yaw, 0.0]), [0.0, BAY_UP + lift, 0.0]);
+fn fish_tank(fr: &mut Frame, cam: &pms_draw::solid::Cam, lift: f32, yaw: f32, t: f32) {
+    let at = add(pms_draw::solid::turn(mul([-1.18, 0.01, -0.44], BAY_SCALE), [0.0, yaw, 0.0]), [0.0, BAY_UP + lift, 0.0]);
     fr.blob(cam, at, 0.1, [40, 120, 220]);
     fr.blob(cam, add(at, [-0.03, 0.035, -0.02]), 0.03, [170, 220, 255]);
     for i in 0..3 {
@@ -736,8 +736,8 @@ fn stamped_before(rows: &mut Rows, sc: &Sc, ep: Pimp, t: f32) {
 }
 
 /// Space round the station, Earth below: for the Soyuz's scenes outside.
-fn outside(sc: &Sc, cam: &super::solid::Cam) -> Frame {
-    sc.frame(super::bumps::sky(cam, Some(super::solid::norm([0.2, -0.9, 0.3])), 0.9))
+fn outside(sc: &Sc, cam: &pms_draw::solid::Cam) -> Frame {
+    sc.frame(super::bumps::sky(cam, Some(pms_draw::solid::norm([0.2, -0.9, 0.3])), 0.9))
 }
 
 /// The station's port the Soyuz is docked at, by its nose.
@@ -863,7 +863,7 @@ fn garage(sc: &Sc, fr: &Frame, k: f32, sign: bool) -> Rows {
 }
 
 /// The garage's camera, from in front.
-fn front_cam(sc: &Sc) -> super::solid::Cam {
+fn front_cam(sc: &Sc) -> pms_draw::solid::Cam {
     sc.cam([0.0, 1.0, -3.4], [0.0, 0.75, 0.0], 45.0)
 }
 
@@ -1194,7 +1194,7 @@ mod tests {
             assert!(pee(&px(0.9)) > pee(&px(0.1)) + 10, "{ep:?}: fuller, more pee in the gauge");
             // Before, grimy; done, it's not.
             let (grimy, done_up) = (subject(ep, 0.0, 0.0, None), subject(ep, 30.0, LENGTH, None));
-            let has = |m: &Mesh, t: super::super::solid::Tex| m.iter().any(|f| f.mat.tex.is_some_and(|x| std::ptr::fn_addr_eq(x, t)));
+            let has = |m: &Mesh, t: pms_draw::solid::Tex| m.iter().any(|f| f.mat.tex.is_some_and(|x| std::ptr::fn_addr_eq(x, t)));
             assert!(has(&grimy, busted) && !has(&done_up, busted), "{ep:?}");
         }
         assert!(zero_g_hop(0.8) > 0.5 && zero_g_hop(1.9) < 0.01, "up it stays, till it's pulled down");

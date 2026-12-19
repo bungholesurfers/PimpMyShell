@@ -1734,6 +1734,32 @@ fn twatch(ui: &mut egui::Ui, m: &mut model::Model) {
         });
     });
     ui.horizontal(|ui| {
+        let (name, help) = copy::setting("twatch.twaterama_quality");
+        ui.label(name).on_hover_text(help);
+        egui::ComboBox::from_id_salt("twatch-twaterama-quality").selected_text(t.twaterama_quality.clone()).show_ui(ui, |ui| {
+            for (value, label) in copy::TWATCH_TWATERAMA_QUALITIES {
+                ui.selectable_value(&mut t.twaterama_quality, value.to_string(), label.t());
+            }
+        });
+    });
+    ui.horizontal(|ui| {
+        let (name, help) = copy::setting("twatch.twaterama_view");
+        ui.label(name).on_hover_text(help);
+        let shown = copy::TWATCH_TWATERAMA_VIEWS.iter().find(|(v, _)| *v == t.twaterama_view).map_or("", |(_, l)| l.t());
+        egui::ComboBox::from_id_salt("twatch-twaterama-view").selected_text(shown).show_ui(ui, |ui| {
+            for (value, label) in copy::TWATCH_TWATERAMA_VIEWS {
+                ui.selectable_value(&mut t.twaterama_view, value.to_string(), label.t());
+            }
+        });
+    });
+    let (name, help) = copy::setting("twatch.twaterama_favorites");
+    ui.checkbox(&mut t.twaterama_favorites, name).on_hover_text(help);
+    ui.horizontal(|ui| {
+        let (name, help) = copy::setting("twatch.twaterama_key");
+        ui.label(name).on_hover_text(help);
+        ui.add(egui::TextEdit::singleline(&mut t.twaterama_key).hint_text("Ctrl+Alt+T").desired_width(160.0));
+    });
+    ui.horizontal(|ui| {
         ui.label(copy::setting("twatch.media_controls").0).on_hover_text(copy::setting("twatch.media_controls").1);
         egui::ComboBox::from_id_salt("twatch-media").selected_text(copy::TWATCH_MEDIA_CONTROLS.iter().find(|(v, _)| *v == t.media_controls).map_or("", |(_, l)| l.t())).show_ui(ui, |ui| {
             for (value, label) in copy::TWATCH_MEDIA_CONTROLS {

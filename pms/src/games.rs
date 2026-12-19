@@ -32,8 +32,10 @@ const PLAYED_WITHIN: Duration = Duration::from_secs(60);
 const COUNTS_AFTER: Duration = Duration::from_secs(10);
 const OVER_AFTER: Duration = Duration::from_secs(20);
 
-/// What's on the desktop rather than in front of it: never a game, however it fills the screen.
-const SHELL: [&str; 4] = ["Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"];
+/// What's on the desktop rather than in front of it: never a game, however it fills the screen. And Twaterama's window
+/// (pms-twaterama's window.rs), which fills every screen but shows the TVs themselves: under it they're seen, not covered, and
+/// keep playing.
+const SHELL: [&str; 5] = ["Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "PimpMyShellTwaterama"];
 
 /// The window in front, its process, and whether it fills the screen it's on.
 fn in_front() -> Option<(u32, bool)> {

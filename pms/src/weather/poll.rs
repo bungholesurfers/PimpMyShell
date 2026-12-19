@@ -51,7 +51,13 @@ static FILE: Mutex<Option<(Option<SystemTime>, Option<Place>)>> = Mutex::new(Non
 /// won't do is none, and said once (never what's in it).
 fn place(path: &Path) -> Option<Place> {
     let file = crate::config::place_path(path);
-    let written = std::fs::metadata(&file).and_then(|m| m.modified()).ok();
+    // In the studio, what the file says as the daemon last said it, which it does each time it's written: the studio can't read the
+    // settings' folder. The times it's said, for when it was written.
+    let given = crate::studio::inside().then(crate::studio::place);
+    let written = match &given {
+        Some((said, _)) => Some(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(*said)),
+        None => std::fs::metadata(&file).and_then(|m| m.modified()).ok(),
+    };
     let mut known = FILE.lock().ok()?;
     if let Some((at, place)) = known.as_ref()
         && *at == written
@@ -59,7 +65,11 @@ fn place(path: &Path) -> Option<Place> {
         return place.clone();
     }
     let had = known.as_ref().and_then(|(_, p)| p.clone());
-    let place = match super::place::read(path) {
+    let read = match given {
+        Some((_, text)) => super::place::parsed(text.as_deref()),
+        None => super::place::read(path),
+    };
+    let place = match read {
         Ok(place) => place,
         Err(e) => {
             crate::log(format!("THC: {} won't do ({e}): no weather is fetched until it's chosen again under Settings > TV", file.file_name().unwrap_or_default().to_string_lossy()));

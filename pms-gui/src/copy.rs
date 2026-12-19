@@ -81,6 +81,10 @@ pub fn setting(id: &str) -> (&str, &str) {
         "twatch.faces" => (s::TWATCH_FACES.t(), s::TWATCH_FACES_HELP.t()),
         "twatch.top_quality" => (s::TWATCH_TOP_QUALITY.t(), s::TWATCH_TOP_QUALITY_HELP.t()),
         "twatch.frame_rate" => (s::TWATCH_FRAME_RATE.t(), s::TWATCH_FRAME_RATE_HELP.t()),
+        "twatch.twaterama_quality" => (s::TWATCH_TWATERAMA_QUALITY.t(), s::TWATCH_TWATERAMA_QUALITY_HELP.t()),
+        "twatch.twaterama_key" => (s::TWATCH_TWATERAMA_KEY.t(), s::TWATCH_TWATERAMA_KEY_HELP.t()),
+        "twatch.twaterama_view" => (s::TWATCH_TWATERAMA_VIEW.t(), s::TWATCH_TWATERAMA_VIEW_HELP.t()),
+        "twatch.twaterama_favorites" => (s::TWATCH_TWATERAMA_FAVORITES.t(), s::TWATCH_TWATERAMA_FAVORITES_HELP.t()),
         "twatch.more_sets" => (s::TWATCH_MORE_SETS.t(), s::TWATCH_MORE_SETS_HELP.t()),
         "twatch.more_sets_on" => (s::TWATCH_MORE_SETS_ON.t(), s::TWATCH_MORE_SETS_ON_HELP.t()),
         "twatch.higher_favorite" => (s::TWATCH_HIGHER_FAVORITE.t(), s::TWATCH_HIGHER_FAVORITE_HELP.t()),
@@ -174,6 +178,8 @@ pub fn setting(id: &str) -> (&str, &str) {
         "sandbox.poom" => ("pms-poom.exe", s::SANDBOX_POOM_HELP.t()),
         "sandbox.rock" => ("pms-rock.exe", s::SANDBOX_ROCK_HELP.t()),
         "sandbox.novideo" => ("pms-novideo.exe", s::SANDBOX_NOVIDEO_HELP.t()),
+        "sandbox.studio" => ("pms-studio.exe", s::SANDBOX_STUDIO_HELP.t()),
+        "sandbox.twaterama" => ("pms-twaterama.exe", s::SANDBOX_TWATERAMA_HELP.t()),
         "efficiency.daemon" => (s::EFFICIENCY_DAEMON.t(), s::EFFICIENCY_DAEMON_HELP.t()),
         "efficiency.twatch" => (s::EFFICIENCY_TWATCH.t(), s::EFFICIENCY_TWATCH_HELP.t()),
         "efficiency.helpers" => (s::EFFICIENCY_HELPERS.t(), s::EFFICIENCY_HELPERS_HELP.t()),
@@ -616,6 +622,10 @@ pub const TWATCH_HIGHER: [(&str, Id); 2] = [("switch", s::TWATCH_HIGHER_SWITCH),
 pub const TWATCH_CHECKS: [(&str, Id); 6] = [("60", s::TWATCH_CHECKS_60), ("120", s::TWATCH_CHECKS_120), ("300", s::TWATCH_CHECKS_300), ("600", s::TWATCH_CHECKS_600), ("900", s::TWATCH_CHECKS_900), ("1800", s::TWATCH_CHECKS_1800)];
 pub const TWATCH_CHECK_EXTRAS: [(&str, Id); 5] = [("0", s::TWATCH_CHECK_EXTRAS_0), ("60", s::TWATCH_CHECK_EXTRAS_60), ("120", s::TWATCH_CHECK_EXTRAS_120), ("300", s::TWATCH_CHECK_EXTRAS_300), ("600", s::TWATCH_CHECK_EXTRAS_600)];
 pub const TWATCH_QUALITIES: [(&str, Id); 6] = [("1080p60", s::TWATCH_QUALITIES_1080P60), ("720p60", s::TWATCH_QUALITIES_720P60), ("720p", s::TWATCH_QUALITIES_720P), ("480p", s::TWATCH_QUALITIES_480P), ("360p", s::TWATCH_QUALITIES_360P), ("160p", s::TWATCH_QUALITIES_160P)];
+/// What Twaterama raises the streams to at the least (pms::config::TWATERAMA_QUALITIES): always sixty frames a second.
+pub const TWATCH_TWATERAMA_QUALITIES: [(&str, Id); 2] = [("1080p60", s::TWATCH_QUALITIES_1080P60), ("720p60", s::TWATCH_QUALITIES_720P60)];
+/// How Twaterama first shows the TVs, as the settings name the ways.
+pub const TWATCH_TWATERAMA_VIEWS: [(&str, Id); 4] = [("row", s::TWATCH_TWATERAMA_VIEWS_ROW), ("grid", s::TWATCH_TWATERAMA_VIEWS_GRID), ("mosaic", s::TWATCH_TWATERAMA_VIEWS_MOSAIC), ("float", s::TWATCH_TWATERAMA_VIEWS_FLOAT)];
 pub const TWATCH_FRAME_RATES: [(&str, Id); 3] = [("0", s::TWATCH_FRAME_RATES_0), ("30", s::TWATCH_FRAME_RATES_30), ("15", s::TWATCH_FRAME_RATES_15)];
 /// When the PIMPBOX is in efficiency mode.
 pub const EFFICIENCY_PIMPBOX: [(&str, Id); 3] = [("closed", s::EFFICIENCY_PIMPBOX_CLOSED), ("always", s::EFFICIENCY_PIMPBOX_ALWAYS), ("never", s::EFFICIENCY_PIMPBOX_NEVER)];

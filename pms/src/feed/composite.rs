@@ -21,7 +21,7 @@
 //! decoded once in each colour frame and put in the two rasters of the four that have it (`out`), so a channel holding still costs
 //! no more than showing them in turn. Deterministic: the same screen and output frame always make the same raster.
 //!
-//! Room is left for what's to come as options (the notes' to-do): interlace (each field from a moment of its own), noise and
+//! Room is left for options to come: interlace (each field from a moment of its own), noise and
 //! ghosts (the channel, `Rx`), and tape's wobble (the decoder's timing).
 
 pub(crate) mod circuits;

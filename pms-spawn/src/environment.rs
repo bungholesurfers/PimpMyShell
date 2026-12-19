@@ -19,7 +19,7 @@
 //! no certificate bundle or TLS key log of somebody's choosing, no `PMS_*` meant for the daemon. It's the list Chromium keeps
 //! for its own sandboxed processes (`SetFilterEnvironment`, in its sandbox_policy.h).
 //!
-//! Each is there for what was seen to go wrong without it (2026-11-28, Windows 11 26H2: each helper started with less, until
+//! Each is there for what was seen to go wrong without it (each helper started with less, until
 //! it broke):
 //!
 //! - `SystemRoot`: Winsock won't start (10106), nor look a name up (11003): no fetching, and no Streamlink.

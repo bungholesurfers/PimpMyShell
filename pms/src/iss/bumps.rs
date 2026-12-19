@@ -1,8 +1,8 @@
 //! PTV's bumps: what Number One shows between its pictures of the tank, as a channel's idents ran between its programmes. Eleven
 //! idents (the P as a thing in the world, after MTV's early IDs, a few seconds each) and seven homages to a 1985 music video, 10 s
 //! each, with the same astronaut. The newer ones move the camera as that video's crew did (reel.rs): reverse tracking at knee
-//! height, a face in the lens, cranes, orbits, a dolly zoom, a banking chase. Scenes as code, frame by frame, as the design's Python prototype has them, drawn
-//! by solid.rs at the screen's real size: a bigger display scale gets more detail, not bigger pixels. The letters and PTV's bug
+//! height, a face in the lens, cranes, orbits, a dolly zoom, a banking chase. Scenes as code, frame by frame, drawn
+//! by pms-draw's solid.rs at the screen's real size: a bigger display scale gets more detail, not bigger pixels. The letters and PTV's bug
 //! are in whole pixels, one a dot below 200%, two from there; on the feed, drawn for its size (fine.rs). 15 frames a second.
 //!
 //! Nothing's random: what looks it (the flames, the smoke, the static, the blocks flying in) is `noise` of where and when.
@@ -10,7 +10,8 @@
 use std::f32::consts::PI;
 use std::sync::LazyLock;
 
-use super::solid::{Cam, Ctx, Frame, Mat, Mesh, Rgb, Side, V3, add, all, at, clamp01, color, cube, dot, ease, hue, lerp, mix, mul, noise, norm, one, only, place, shade, sub, textured, turn};
+use pms_draw::gpu3d::Backdrop;
+use pms_draw::solid::{Cam, Ctx, Frame, Mat, Mesh, Painter, Rgb, Side, V3, add, all, at, clamp01, color, cube, dot, ease, hue, lerp, mix, mul, noise, norm, one, only, place, shade, sub, textured, turn};
 
 pub(crate) const FPS: usize = 15;
 
@@ -95,7 +96,7 @@ impl Kind {
     /// The homages on a toilet, for a flush.
     pub const TOILETS: [Kind; 3] = [Kind::Throne, Kind::Orbit, Kind::Funnel];
 
-    /// As the prototype named it: `ident-tumble`, `homage-orbit`.
+    /// Its name: `ident-tumble`, `homage-orbit`.
     pub fn name(self) -> &'static str {
         match self {
             Kind::Tumble => "ident-tumble",
@@ -171,12 +172,7 @@ impl Sc {
         Cam::new(eye, target, fov, self.rw, self.rh)
     }
 
-    /// The same with its picture's up as near `up` as it can be (`Cam::up`).
-    pub(crate) fn cam_up(&self, eye: V3, target: V3, up: V3, fov: f32) -> Cam {
-        Cam::up(eye, target, up, fov, self.rw, self.rh)
-    }
-
-    pub(crate) fn frame(&self, bg: impl super::solid::Background) -> Frame {
+    pub(crate) fn frame(&self, bg: impl pms_draw::solid::Background) -> Frame {
         Frame::new(self.rw, self.rh, bg)
     }
 }
@@ -349,9 +345,25 @@ pub(crate) enum Paint {
     Rays { cx: f32, cy: f32, reach: f32, c1: Rgb, c2: Rgb },
 }
 
-impl super::solid::Background for Paint {
-    /// Each pixel painted a pixel at a time, by the processor: what's worked out once a picture, once.
+impl pms_draw::solid::Background for Paint {
     fn fill(&self, rw: usize, rh: usize, out: &mut Vec<Rgb>) {
+        self.fill_open(rw, rh, &[], out);
+    }
+
+    fn painter(&self) -> Option<Box<dyn Painter>> {
+        Some(Box::new(*self))
+    }
+}
+
+impl Painter for Paint {
+    fn on_card(&self) -> (Backdrop, bool) {
+        // Earth in its sky is drawn from the maps (earth.rs).
+        (super::gpu::backdrop(*self), matches!(self, Paint::Sky { earth: Some(_), .. }))
+    }
+
+    /// What's worked out once a picture, once. Where something's in front, a set's sky is left black.
+    fn fill_open(&self, rw: usize, rh: usize, z: &[f32], out: &mut Vec<Rgb>) {
+        use pms_draw::solid::Background;
         match *self {
             Paint::Flat(c) => (move |_: usize, _: usize| -> Rgb { c }).fill(rw, rh, out),
             Paint::Gradient { rh: n, top, bottom } => {
@@ -426,6 +438,9 @@ impl super::solid::Background for Paint {
                 }
                 let px = 1.0 / big_f;
                 (move |x: usize, y: usize| -> Rgb {
+                    if z.get(y * rw + x).is_some_and(|z| *z < f32::MAX) {
+                        return [0; 3];
+                    }
                     let (keep, over) = looks.get((y / 2) * hw + x / 2).copied().unwrap_or((1.0, [0.0; 3]));
                     if keep <= 0.0 {
                         return over.map(|v| (v + 0.5).clamp(0.0, 255.0) as u8);
@@ -523,10 +538,6 @@ impl super::solid::Background for Paint {
                 .fill(rw, rh, out);
             }
         }
-    }
-
-    fn paint(&self) -> Option<Paint> {
-        Some(*self)
     }
 }
 
@@ -1088,7 +1099,7 @@ pub(super) fn drops(_: &Ctx, _: [i32; 2], _u: f32, _v: f32, o: V3) -> Rgb {
 }
 
 /// A skin, the background that clashes with it, and its sides' color.
-pub(super) const SKINS: [(super::solid::Tex, Rgb, Rgb); 7] = [
+pub(super) const SKINS: [(pms_draw::solid::Tex, Rgb, Rgb); 7] = [
     (zebra, [255, 60, 160], [60, 60, 60]),
     (leopard, [40, 170, 90], [150, 80, 20]),
     (checks, [255, 230, 40], [120, 30, 170]),
@@ -1314,9 +1325,17 @@ pub(super) fn tv_screen_fine(c: &Ctx, param: [i32; 2], u: f32, v: f32, _o: V3) -
     [g, g, g.saturating_add(12)]
 }
 
-/// A texture's twin drawn for the feed's size, if it has one (solid.rs's `Frame::draw` uses it while the feed draws, fine.rs).
-pub(crate) fn fine_twin(tex: super::solid::Tex) -> super::solid::Tex {
-    if std::ptr::fn_addr_eq(tex, tv_screen as super::solid::Tex) { tv_screen_fine } else { tex }
+/// A texture's twin drawn for the feed's size, if it has one (solid.rs draws with it while the feed draws, fine.rs's `drawing`).
+pub(crate) fn fine_twin(tex: pms_draw::solid::Tex) -> pms_draw::solid::Tex {
+    if std::ptr::fn_addr_eq(tex, tv_screen as pms_draw::solid::Tex) {
+        tv_screen_fine
+    } else if std::ptr::fn_addr_eq(tex, super::skate::container as pms_draw::solid::Tex) {
+        super::skate::container_fine
+    } else if std::ptr::fn_addr_eq(tex, super::skate::city_facade as pms_draw::solid::Tex) {
+        super::skate::city_facade_fine
+    } else {
+        tex
+    }
 }
 
 pub(super) fn screen_mat(col: i32, row: i32) -> Mat {

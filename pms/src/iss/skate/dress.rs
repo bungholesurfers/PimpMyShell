@@ -1,26 +1,23 @@
 //! What makes the park a place people use, and what's round it out to the rim, so that it never looks empty from anywhere a
-//! camera stands. All of it our own, in flat colours (no textures: nothing new for the graphics card's twins).
+//! camera is. All of it our own, in flat colours (no textures: nothing new for the graphics card's twins).
 //!
-//! - **Near, in the park:** more to skate (a pyramid, a gap with its kicker and landing, a flat bar and a kinked rail, a manual
-//!   pad and cones behind his spot, a bowl, a bench and picnic tables people skate as ledges, a quarter pipe being built out of
-//!   plywood with its sawhorses and stack), and what people leave about (trash cans, a boombox on the ledge, a snack kiosk and its
-//!   vending machines, parked rovers, string lights, banners, paint and stickers on the ramps, abstract shapes of our own).
+//! - **In the park**, where the game has them (the level's `props`: nobody skates or walks through any of it): along the north,
+//!   where people sit and watch, a snack kiosk and its machines, picnic tables under strings of lights, a bench, bins, the bottom
+//!   half of a lander; a sofa by the plaza; a boombox by his spot; banners, pennants, paint and stickers on the ramps.
+//! - **Past its fences:** a quarter pipe being built out of plywood with its sawhorses and stack, rovers parked by the road.
 //! - **Far, past the road:** a habitat town of domes and blocks with their windows lit, tubes between them, masts with lights on
 //!   top, a landing pad with its ship standing on it, another little park off to the right, out to the rim.
-//! - **Moving, drawn each picture:** the masts' and the pad's blinking lights (`blinks`). Who's in the park is street.rs's.
-//!
-//! Where each thing stands is chosen clear of his three lines (park.rs's `skate_map` draws them, and the street riders' tests
-//! check every way stays clear of what stands, park.rs's `blocked`).
+//! - **Moving, drawn each picture:** the masts' and the pad's blinking lights (`blinks`).
 
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 use super::super::bumps::{BOOT, NAVY, PEE, RED, WHITE};
-use super::super::solid::{Mesh, Rgb, Side, V3, all, color, cube, one, only};
-use super::park::{self, CONCRETE, CONCRETE_DARK, LAMP, STEEL, beam, polygon, prism, quad};
+use pms_draw::solid::{Mesh, Rgb, Side, V3, all, color, cube, one, only};
+use pms_skate::level::{Kind, Outline, Piece};
+
+use super::park::{self, CONCRETE_DARK, LAMP, PLY, PLY_DARK, STEEL, beam, polygon, put_at, quad};
 use super::rig::{Xf, put};
 
-const PLY: Rgb = [198, 160, 108];
-const PLY_DARK: Rgb = [150, 116, 74];
 const CONE: Rgb = [246, 118, 34];
 const TEAL: Rgb = [44, 176, 176];
 const VIOLET: Rgb = [156, 92, 214];
@@ -28,24 +25,19 @@ const PINK: Rgb = [236, 96, 168];
 const GREEN: Rgb = [92, 196, 96];
 const SKY_BLUE: Rgb = [70, 160, 230];
 const BIN: Rgb = [70, 104, 92];
+const SOFA: Rgb = [150, 78, 52];
+const SOFA_LIGHT: Rgb = [176, 98, 66];
+const FOIL: Rgb = [214, 170, 70];
+const FOIL_TOP: Rgb = [236, 198, 104];
 const HAB: Rgb = [196, 198, 210];
 const HAB_DARK: Rgb = [150, 152, 166];
-const WINDOW: Rgb = [255, 222, 150];
-const WINDOW_BLUE: Rgb = [150, 220, 255];
+pub(super) const WINDOW: Rgb = [255, 222, 150];
+pub(super) const WINDOW_BLUE: Rgb = [150, 220, 255];
 const TUBE: Rgb = [170, 172, 186];
 const MAST: Rgb = [120, 122, 136];
 /// What the paint and stickers on the ramps are, in turn.
 const PAINTS: [Rgb; 6] = [PEE, TEAL, PINK, VIOLET, CONE, SKY_BLUE];
 
-/// Where the street riders' cones and pad are, behind his spot (street.rs rides over them): along z = `BAND`.
-pub(super) const BAND: f32 = 8.6;
-pub(super) const CONES: [f32; 2] = [-6.6, 5.6];
-/// The manual pad behind him: from x to x, and how high.
-pub(super) const PAD_X: (f32, f32) = (-4.6, -1.8);
-pub(super) const PAD_HIGH: f32 = 0.16;
-/// A bench people sit on and skate, by the mini ramp; the home ledge's top, where somebody sits watching him.
-pub(super) const BENCH: V3 = [3.6, 0.0, 30.0];
-pub(super) const LEDGE_TOP: f32 = 0.42;
 /// The masts' tops, and the pad's corners, where the lights blink.
 const MASTS: [(V3, f32); 4] = [([-46.0, 0.0, 146.0], 34.0), ([58.0, 0.0, 178.0], 44.0), ([126.0, 0.0, 124.0], 28.0), ([-150.0, 0.0, 218.0], 40.0)];
 const LANDING: V3 = [-72.0, 0.0, 156.0];
@@ -101,10 +93,11 @@ pub(super) fn block(c: V3, w: f32, d: f32, h: f32, out: &mut Mesh) {
     use super::shops::{COOL, WARM};
     let (x0, x1, z0, z1) = (c[0] - w / 2.0, c[0] + w / 2.0, c[2] - d / 2.0, c[2] + d / 2.0);
     let ground = 3.4f32.min(h * 0.4);
-    let seed = |k: &[i64]| super::super::solid::noise(&[&[c[0] as i64, c[2] as i64, 91], k].concat());
+    let seed = |k: &[i64]| pms_draw::solid::noise(&[&[c[0] as i64, c[2] as i64, 91], k].concat());
     // The ground floor, set back, and the body over it.
     out.extend(cube([x0 + 0.6, 0.0, z0 + 0.8], [x1 - 0.6, ground, z1 - 0.6], one(Side::Front, color([34, 40, 50]), color(HAB_DARK)), false));
-    out.extend(cube([x0, ground, z0], [x1, h, z1], one(Side::Top, color(HAB_DARK), color(HAB)), false));
+    // Its underside's the first floor's slab, under it.
+    out.extend(cube([x0, ground, z0], [x1, h, z1], |s| (s != Side::Bottom).then(|| color(if s == Side::Top { HAB_DARK } else { HAB })), false));
     // Piers along its front, the lobby's light behind the glass, the canopy over the door, lit under.
     let piers = ((w / 4.0) as i32).max(2);
     for k in 0..=piers {
@@ -239,23 +232,26 @@ fn town(out: &mut Mesh) {
     }
     landing(out);
     // The little park over to the right, past the side road: a half pipe, two quarter pipes and a fence.
-    put(&park::half_pipe(&park::MINI), &Xf::at([78.0, 0.0, 30.0]).then(Xf::ry(0.3)), out);
-    let qp = park::quarter_pipe(1.4, 4.0);
-    put(&qp, &Xf::at([66.0, 0.0, 12.0]).then(Xf::ry(PI)), out);
-    put(&qp, &Xf::at([86.0, 0.0, 6.0]), out);
+    let quarter = |r: f32, up: f32, half: f32, at: V3, h: f32| Piece::wide("", Kind::Ramp, at, h, Outline::quarter(r, FRAC_PI_2, up, 1.6), half);
+    for (x, h) in [(-1.3f32, PI), (1.3, 0.0)] {
+        park::piece(&quarter(1.7, 0.2, 3.0, Xf::at([94.0, 0.0, 30.0]).then(Xf::ry(0.3)).pt([x, 0.0, 0.0]), 0.3 + h), park::WOOD, out);
+    }
+    park::piece(&quarter(1.4, 0.0, 2.0, [82.0, 0.0, 12.0], PI), park::WOOD, out);
+    park::piece(&quarter(1.4, 0.0, 2.0, [102.0, 0.0, 6.0], 0.0), park::WOOD, out);
     for k in 0..6 {
-        let x = 62.0 + k as f32 * 6.0;
+        let x = 78.0 + k as f32 * 6.0;
         out.extend(cube([x - 0.06, 0.0, -4.0], [x + 0.06, 1.6, -3.9], all(color(STEEL)), false));
     }
-    out.extend(cube([62.0, 1.4, -4.02], [92.0, 1.5, -3.88], all(color(STEEL)), false));
+    out.extend(cube([78.0, 1.4, -4.02], [108.0, 1.5, -3.88], all(color(STEEL)), false));
 }
 
-/// A string of lights between two poles: the poles, the line sagging between, and a bulb every so far along it in turn of colour.
+/// How high the lights strung from pole to pole are hung.
+const LIGHTS_HIGH: f32 = 3.4;
+
+/// A string of lights between two poles (each put up once, however many strings it holds): the line sagging between, and a bulb every so
+/// far along it in turn of colour.
 fn lights(a: V3, b: V3, out: &mut Mesh) {
-    let high = 3.4;
-    for p in [a, b] {
-        out.extend(cube([p[0] - 0.06, 0.0, p[2] - 0.06], [p[0] + 0.06, high + 0.1, p[2] + 0.06], all(color(BOOT)), false));
-    }
+    let high = LIGHTS_HIGH;
     let n = 16;
     let at = |u: f32| [a[0] + (b[0] - a[0]) * u, high - 0.9 * 4.0 * u * (1.0 - u), a[2] + (b[2] - a[2]) * u];
     for i in 0..n {
@@ -309,9 +305,9 @@ fn sticker(c: V3, across: V3, n: V3, size: f32, k: usize, out: &mut Mesh) {
     };
     // Wound round the way that faces `n`.
     let first = pts[0];
-    let cross_n = super::super::solid::cross(super::super::solid::sub(pts[1], first), super::super::solid::sub(pts[2], first));
+    let cross_n = pms_draw::solid::cross(pms_draw::solid::sub(pts[1], first), pms_draw::solid::sub(pts[2], first));
     let mut pts = pts;
-    if super::super::solid::dot(cross_n, n) < 0.0 {
+    if pms_draw::solid::dot(cross_n, n) < 0.0 {
         pts.reverse();
     }
     if k % 3 == 2 {
@@ -357,9 +353,14 @@ fn bin(at: V3, out: &mut Mesh) {
     out.extend(cube([x - 0.33, 0.78, z - 0.33], [x + 0.33, 0.88, z + 0.33], all(color([92, 130, 116])), false));
 }
 
-/// A boombox on its side on the ledge, its two speakers to us.
+/// A boombox on a milk crate, its two speakers to us.
 fn boombox(at: V3, out: &mut Mesh) {
-    let [x, y, z] = at;
+    let [x, _, z] = at;
+    let y = 0.36;
+    out.extend(cube([x - 0.24, 0.0, z - 0.2], [x + 0.24, y, z + 0.2], one(Side::Top, color(NAVY), color(SKY_BLUE)), false));
+    for dy in [0.1f32, 0.22] {
+        out.extend(cube([x - 0.2, dy, z - 0.205], [x + 0.2, dy + 0.06, z - 0.2], all(color(NAVY)), false));
+    }
     out.extend(cube([x - 0.32, y, z - 0.1], [x + 0.32, y + 0.26, z + 0.1], all(color([52, 54, 64])), false));
     for dx in [-0.18f32, 0.18] {
         let disc: Vec<V3> = (0..8).map(|i| { let a = -(i as f32) / 8.0 * TAU; [x + dx + 0.09 * a.cos(), y + 0.13 + 0.09 * a.sin(), z - 0.102] }).collect();
@@ -371,7 +372,7 @@ fn boombox(at: V3, out: &mut Mesh) {
     beam([x - 0.2, y + 0.38, z], [x + 0.2, y + 0.38, z], 0.012, STEEL, out);
 }
 
-/// The snack kiosk and its two vending machines, lit, at `at` facing -z.
+/// The snack kiosk, lit, at `at` facing -z.
 fn kiosk(at: V3, out: &mut Mesh) {
     let [x, _, z] = at;
     out.extend(cube([x - 1.6, 0.0, z - 1.0], [x + 1.6, 1.1, z + 1.0], one(Side::Front, color(RED), color(HAB)), false));
@@ -386,15 +387,47 @@ fn kiosk(at: V3, out: &mut Mesh) {
         let p = |xx: f32, y: f32, zz: f32| [xx, y, zz];
         out.push(quad([p(x0, 2.3, z - 1.5), p(x0 + 0.6, 2.3, z - 1.5), p(x0 + 0.6, 2.75, z + 1.0), p(x0, 2.75, z + 1.0)], [0.0, 1.0, -0.45], if k % 2 == 0 { WHITE } else { RED }));
     }
-    for (dx, c) in [(2.4f32, SKY_BLUE), (3.4, GREEN)] {
+}
+
+/// Two vending machines, lit, their middle at `at`, facing -z.
+fn machines(at: V3, out: &mut Mesh) {
+    let [x, _, z] = at;
+    for (dx, c) in [(-0.5f32, SKY_BLUE), (0.5, GREEN)] {
         out.extend(cube([x + dx - 0.45, 0.0, z - 0.4], [x + dx + 0.45, 1.9, z + 0.4], one(Side::Front, color(NAVY), color(c)), false));
         out.extend(cube([x + dx - 0.36, 0.7, z - 0.43], [x + dx + 0.2, 1.75, z - 0.4], all(color(c).unlit()), false));
         out.extend(cube([x + dx + 0.24, 1.1, z - 0.43], [x + dx + 0.36, 1.5, z - 0.4], all(color(PEE).unlit()), false));
     }
 }
 
+/// A sofa somebody's dragged out here, its back to +x, at `at`: two cushions on it, one of them another sofa's.
+fn sofa(at: V3, out: &mut Mesh) {
+    let part = |lo: V3, hi: V3, c: Rgb, out: &mut Mesh| out.extend(cube([at[0] + lo[0], lo[1], at[2] + lo[2]], [at[0] + hi[0], hi[1], at[2] + hi[2]], all(color(c)), false));
+    part([-0.42, 0.06, -0.98], [0.42, 0.3, 0.98], SOFA, out);
+    part([0.22, 0.3, -0.98], [0.45, 0.82, 0.98], SOFA, out);
+    for z in [-1.0f32, 0.8] {
+        part([-0.42, 0.06, z], [0.42, 0.56, z + 0.2], SOFA, out);
+    }
+    part([-0.4, 0.3, -0.78], [0.2, 0.43, -0.01], SOFA_LIGHT, out);
+    part([-0.4, 0.3, 0.01], [0.2, 0.43, 0.78], TEAL, out);
+    for (x, z) in [(-0.36f32, -0.9f32), (0.36, -0.9), (-0.36, 0.9), (0.36, 0.9)] {
+        part([x - 0.04, 0.0, z - 0.04], [x + 0.04, 0.06, z + 0.04], BOOT, out);
+    }
+}
+
+/// The bottom half of a lander, its legs out and its foil still on.
+fn lander(at: V3, out: &mut Mesh) {
+    let foil = one(Side::Top, color(FOIL_TOP), color(FOIL));
+    let off = |p: V3| [at[0] + p[0], p[1], at[2] + p[2]];
+    out.extend(cube(off([-0.8, 0.55, -0.8]), off([0.8, 1.45, 0.8]), &foil, false));
+    out.extend(cube(off([-0.4, 1.45, -0.4]), off([0.4, 1.6, 0.4]), all(color(BOOT)), false));
+    for (x, z) in [(-1.1f32, -1.1f32), (1.1, -1.1), (-1.1, 1.1), (1.1, 1.1)] {
+        beam(off([x * 0.7, 1.2, z * 0.7]), off([x, 0.05, z]), 0.05, STEEL, out);
+        out.extend(cube(off([x - 0.22, 0.0, z - 0.22]), off([x + 0.22, 0.05, z + 0.22]), &foil, false));
+    }
+}
+
 /// A parked rover: a low chassis on six wheels, two seats, a dish on a mast, turned `h`.
-pub(super) fn rover(at: V3, h: f32, body: Rgb, out: &mut Mesh) {
+pub(super) fn rover(at: V3, h: f32, body: Rgb, mast: bool, out: &mut Mesh) {
     let mut m = cube([-1.5, 0.5, -0.8], [1.5, 0.75, 0.8], one(Side::Top, color(body), color(HAB_DARK)), false);
     for x in [-1.1f32, 0.0, 1.1] {
         for z in [-0.95f32, 0.95] {
@@ -405,8 +438,10 @@ pub(super) fn rover(at: V3, h: f32, body: Rgb, out: &mut Mesh) {
         m.extend(cube([-0.4, 0.75, z - 0.25], [0.1, 0.95, z + 0.25], all(color(BOOT)), false));
         m.extend(cube([-0.45, 0.95, z - 0.25], [-0.32, 1.4, z + 0.25], all(color(BOOT)), false));
     }
-    m.extend(cube([0.9, 0.75, -0.04], [0.98, 2.1, 0.04], all(color(STEEL)), false));
-    m.extend(cube([0.65, 2.0, -0.45], [0.72, 2.6, 0.45], one(Side::Right, color(WHITE), color(STEEL)), false));
+    if mast {
+        m.extend(cube([0.9, 0.75, -0.04], [0.98, 2.1, 0.04], all(color(STEEL)), false));
+        m.extend(cube([0.65, 2.0, -0.45], [0.72, 2.6, 0.45], one(Side::Right, color(WHITE), color(STEEL)), false));
+    }
     m.extend(cube([1.42, 0.55, -0.6], [1.52, 0.7, -0.35], all(color(LAMP).unlit()), false));
     m.extend(cube([1.42, 0.55, 0.35], [1.52, 0.7, 0.6], all(color(LAMP).unlit()), false));
     put(&m, &Xf::at(at).then(Xf::ry(h)), out);
@@ -457,123 +492,61 @@ fn building(at: V3, h: f32, out: &mut Mesh) {
     }
 }
 
-/// An above-ground bowl: an octagon, its wall curving down inside from a coping to a flat, its outside a wall.
-fn bowl(c: V3, out: &mut Mesh) {
-    let (r, flat, high) = (5.4f32, 2.6f32, 1.7f32);
-    let rings = [(flat, 0.0f32), (flat + 1.0, 0.18), (flat + 1.9, 0.62), (flat + 2.5, 1.2), (r, high)];
-    for w in rings.windows(2) {
-        let ((r0, y0), (r1, y1)) = (w[0], w[1]);
-        for i in 0..8 {
-            let (a0, a1) = (i as f32 / 8.0 * TAU, (i + 1) as f32 / 8.0 * TAU);
-            let q = |a: f32, rr: f32, y: f32| [c[0] + a.cos() * rr, y + 0.01, c[2] + a.sin() * rr];
-            let mid = (a0 + a1) / 2.0;
-            let (dr, dy) = (r1 - r0, y1 - y0);
-            let n = [-mid.cos() * dy, dr, -mid.sin() * dy];
-            out.push(quad([q(a0, r0, y0), q(a0, r1, y1), q(a1, r1, y1), q(a1, r0, y0)], n, CONCRETE));
-        }
-    }
-    let floor: Vec<V3> = (0..8).map(|i| { let a = -(i as f32) / 8.0 * TAU; [c[0] + a.cos() * flat, 0.012, c[2] + a.sin() * flat] }).collect();
-    polygon(&floor, [0.0, 1.0, 0.0], CONCRETE, false, out);
-    ring(c, r + 0.9, 0.0, r + 0.9, high, 8, CONCRETE_DARK, out);
-    for i in 0..8 {
-        let (a0, a1) = (i as f32 / 8.0 * TAU, (i + 1) as f32 / 8.0 * TAU);
-        let q = |a: f32, rr: f32| [c[0] + a.cos() * rr, high, c[2] + a.sin() * rr];
-        out.push(quad([q(a0, r), q(a1, r), q(a1, r + 0.9), q(a0, r + 0.9)], [0.0, 1.0, 0.0], CONCRETE));
-        beam(q(a0, r + 0.05), q(a1, r + 0.05), 0.05, STEEL, out);
-    }
-    sticker([c[0], 0.5, c[2] - r - 0.9], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0], 0.5, 1, out);
-}
-
-/// A pyramid: a flat top, a bank down each of its four sides; at `c`, turned `h`.
-fn pyramid(c: V3, h: f32, top: f32, high: f32, run: f32, out: &mut Mesh) {
-    let (t, b) = (top / 2.0, top / 2.0 + run);
-    let mut m = Vec::new();
-    let corners = [[-1.0f32, -1.0f32], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
-    for i in 0..4 {
-        let (p, q) = (corners[i], corners[(i + 1) % 4]);
-        let n = [(p[0] + q[0]) / 2.0 * high, run, (p[1] + q[1]) / 2.0 * high];
-        m.push(quad([[p[0] * b, 0.0, p[1] * b], [p[0] * t, high, p[1] * t], [q[0] * t, high, q[1] * t], [q[0] * b, 0.0, q[1] * b]], n, if i % 2 == 0 { CONCRETE } else { CONCRETE_DARK }));
-    }
-    m.push(quad([[-t, high, -t], [-t, high, t], [t, high, t], [t, high, -t]], [0.0, 1.0, 0.0], CONCRETE));
-    m.extend(cube([-t - 0.02, high, -t - 0.02], [t + 0.02, high + 0.03, -t + 0.05], all(color(PEE)), false));
-    put(&m, &Xf::at(c).then(Xf::ry(h)), out);
-}
-
-/// A gap: a kicker, a stretch of nothing, and a landing ramp down, along +z from `c`.
-fn gap(c: V3, out: &mut Mesh) {
-    put(&park::kicker(2.4, 2.4, 0.55), &Xf::at(c).then(Xf::ry(-FRAC_PI_2)), out);
-    let land = [c[0], 0.0, c[2] + 4.6];
-    let mut m = Vec::new();
-    prism(&[[0.0, 0.0], [0.0, 0.75], [-0.9, 0.75], [-3.2, 0.0]], 2.6, CONCRETE, CONCRETE_DARK, &mut m);
-    put(&m, &Xf::at(land).then(Xf::ry(FRAC_PI_2)), out);
-    for dx in [-1.6f32, 1.6] {
-        cone([c[0] + dx, 0.0, c[2] + 2.6], out);
-    }
-}
-
-/// A kinked rail: down, flat, down, on legs, along x from `c`.
-fn kinked(c: V3, out: &mut Mesh) {
-    let pts = [[0.0f32, 0.8f32], [2.0, 0.5], [3.6, 0.5], [5.6, 0.2]];
-    for w in pts.windows(2) {
-        let (a, b) = (w[0], w[1]);
-        beam([c[0] + a[0], a[1], c[2]], [c[0] + b[0], b[1], c[2]], 0.04, STEEL, out);
-    }
-    for p in pts {
-        out.extend(cube([c[0] + p[0] - 0.035, 0.0, c[2] - 0.035], [c[0] + p[0] + 0.035, p[1] - 0.04, c[2] + 0.035], all(color(CONCRETE_DARK)), false));
-    }
-    // Its run up: a little stair-height block it drops from.
-    out.extend(cube([c[0] - 2.6, 0.0, c[2] - 1.0], [c[0] - 0.3, 0.75, c[2] + 1.0], one(Side::Top, color(CONCRETE), color(CONCRETE_DARK)), false));
-}
-
 /// Everything here that stands still, onto the park.
 pub(super) fn dress(m: &mut Mesh) {
-    // Behind his spot, where the street riders go by: two cones, a low manual pad, a bin, and on the home ledge, a boombox.
-    // (The first behind the riders' lanes, where they turn; the second in it, to ollie.)
-    cone([CONES[0], 0.0, BAND + 1.1], m);
-    cone([CONES[1], 0.0, BAND], m);
-    m.extend(cube([PAD_X.0, 0.0, BAND - 0.5], [PAD_X.1, PAD_HIGH, BAND + 0.5], one(Side::Top, color(CONCRETE), color(CONCRETE_DARK)), false));
-    m.extend(cube([PAD_X.0, PAD_HIGH - 0.03, BAND - 0.52], [PAD_X.1, PAD_HIGH, BAND - 0.5], all(color(PINK)), false));
-    bin([-7.0, 0.0, 5.4], m);
-    bin([9.6, 0.0, 14.6], m);
-    boombox([-4.15, LEDGE_TOP, 3.95], m);
-    // Round the street: picnic tables and a bench, the kiosk, string lights, a pyramid.
-    picnic([-11.6, 0.0, 23.0], 0.2, m);
-    picnic([-8.4, 0.0, 24.4], -0.1, m);
-    bench(BENCH, 0.0, 2.2, m);
-    kiosk([-4.6, 0.0, 27.4], m);
-    lights([-11.2, 0.0, 24.2], [-2.2, 0.0, 29.6], m);
-    lights([-2.2, 0.0, 29.6], [6.8, 0.0, 28.6], m);
-    pyramid([-25.4, 0.0, 21.2], 0.35, 1.6, 0.5, 1.3, m);
-    // Pennants over the vert, from deck rail to deck rail at the near end, and along its far end.
-    for z in [25.2f32, 36.8] {
-        pennants([-12.2, 5.6, z], [-29.8, 5.6, z], m);
+    for (name, build) in [("bin", bin as fn(V3, &mut Mesh)), ("boombox", boombox), ("kiosk", kiosk), ("machines", machines), ("sofa", sofa), ("lander", lander)] {
+        for (at, _) in put_at(name) {
+            build(at, m);
+        }
     }
-    banner([-15.4, 0.0, 40.6], TEAL, m);
-    banner([10.4, 0.0, 40.6], PINK, m);
-    banner([-31.0, 0.0, 40.0], CONE, m);
-    // Paint on the ramps: the vert's near end, the mini ramp's, the home quarter pipe's side, the funbox's.
-    for (i, (c, size)) in [([-14.6f32, 1.6f32, 24.98f32], 0.7f32), ([-27.4, 2.3, 24.98], 0.6), ([-13.0, 3.4, 24.98], 0.35), ([-28.5, 0.9, 24.98], 0.4)].into_iter().enumerate() {
+    for (at, h) in put_at("picnic") {
+        picnic(at, h, m);
+    }
+    for (at, h) in put_at("bench") {
+        bench(at, h, 2.2, m);
+    }
+    // Lights from pole to pole over the tables and the kiosk.
+    let poles: Vec<V3> = put_at("pole").map(|(at, _)| at).collect();
+    for p in &poles {
+        m.extend(cube([p[0] - 0.06, 0.0, p[2] - 0.06], [p[0] + 0.06, LIGHTS_HIGH + 0.1, p[2] + 0.06], all(color(BOOT)), false));
+    }
+    for two in poles.windows(2) {
+        lights(two[0], two[1], m);
+    }
+    // Pennants along the backs of the decks, over the fences; banners by the tables, and past the fences.
+    for (a, b) in [([-42.0, 5.6, -46.7], [-20.0, 5.6, -46.7]), ([-10.0, 5.6, -46.7], [17.0, 5.6, -46.7]), ([27.0, 6.9, -47.9], [47.0, 6.9, -47.9]), ([-55.7, 5.6, 17.0], [-55.7, 5.6, 33.0]), ([60.7, 5.6, 0.0], [60.7, 5.6, 28.0])] {
+        for p in [a, b] {
+            beam([p[0], p[1] - 2.2, p[2]], [p[0], p[1] + 0.05, p[2]], 0.035, STEEL, m);
+        }
+        pennants(a, b, m);
+    }
+    for (at, _) in put_at("banner") {
+        banner(at, PINK, m);
+    }
+    banner([-39.0, 0.0, 51.4], TEAL, m);
+    banner([64.0, 0.0, -14.5], CONE, m);
+    // Paint on the ramps' ends and the plaza's side.
+    for (i, (c, size)) in [([-14.6f32, 1.6f32, 24.98f32], 0.7f32), ([-27.4, 2.3, 24.98], 0.6), ([-13.0, 3.4, 24.98], 0.35), ([-28.5, 0.9, 24.98], 0.4), ([3.1, 0.6, 25.98], 0.4), ([21.1, 1.1, 25.98], 0.3), ([20.7, 0.35, 25.98], 0.26), ([19.8, 0.6, 5.98], 0.36), ([16.4, 0.62, 5.98], 0.42)].into_iter().enumerate() {
         sticker(c, [1.0, 0.0, 0.0], [0.0, 0.0, -1.0], size, i, m);
     }
-    for (i, c) in [[10.0f32, 0.9f32, 26.99f32], [16.2, 1.2, 26.99]].into_iter().enumerate() {
-        sticker(c, [1.0, 0.0, 0.0], [0.0, 0.0, -1.0], 0.35, i + 3, m);
+    // A few cones, where nobody goes: by the road, and round what's being built past the fence.
+    for at in [[30.4f32, 0.0f32, 51.6f32], [29.6, 0.0, 52.4], [31.4, 0.0, 51.2]] {
+        cone(at, m);
     }
-    // Rovers parked by the lander, a bowl, a quarter pipe being built, the gap, a flat bar and a kinked rail.
+    building([69.2, 0.0, -31.0], FRAC_PI_2, m);
     // The space trade's brands: signs in the town, stickers on the ramps.
     super::brands::brands(m);
-    rover([7.2, 0.0, 45.0], 0.5, [214, 46, 58], m);
-    rover([-11.0, 0.0, 47.5], -0.3, [244, 226, 186], m);
-    bowl(super::street::BOWL, m);
-    building([26.0, 0.0, 40.0], PI, m);
-    gap([-47.0, 0.0, 4.0], m);
-    kinked([-19.0, 0.0, -5.5], m);
-    m.extend(cube([4.4, 0.32, -4.6], [8.6, 0.38, -4.54], all(color(STEEL)), false));
-    for x in [4.6f32, 8.4] {
-        m.extend(cube([x - 0.03, 0.0, -4.6], [x + 0.03, 0.32, -4.54], all(color(CONCRETE_DARK)), false));
+    // Rovers, parked by the road.
+    rover([39.0, 0.0, 49.4], 0.15, [214, 46, 58], true, m);
+    rover([-44.0, 0.0, 49.4], -0.2, [244, 226, 186], true, m);
+    // And the one in the gap: its mast's off, because they jump over it.
+    for (at, h) in put_at("parked") {
+        rover(at, h, CONE, false, m);
     }
     town(m);
     super::life::life(m);
     super::shops::strip(m);
+    super::lots::lots(m);
     super::outskirts::outskirts(m);
 }
 

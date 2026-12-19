@@ -8,6 +8,10 @@ license.workspace = true
 pms-tap = { path = "../pms-tap" }
 pms-lang = { path = "../pms-lang" }
 pms-spawn = { path = "../pms-spawn" }
+# The skating on PTV, as a game: it knows nothing of Windows or of drawing.
+pms-skate = { path = "../pms-skate" }
+# The channels' 3D, and the graphics card it and the sets' pictures are drawn with.
+pms-draw = { path = "../pms-draw" }
 # The room Jetsung Wang's jacket reflects: only its missing-texture checks and its file's layout here. It's traced by
 # pms-novideo's tracer, never in the daemon (novideo.rs).
 pms-livinginabox = { path = "../pms-livinginabox" }
@@ -85,6 +89,9 @@ ed25519-dalek = { version = "=3.0.0", default-features = false, features = ["zer
 sha2 = "=0.11.1"
 getrandom = "=0.4.3"
 toml = "1.1.8"
+
+[dev-dependencies]
+pms-draw = { path = "../pms-draw", features = ["testing"] }
 
 [build-dependencies]
 pms-res = { path = "../pms-res" }

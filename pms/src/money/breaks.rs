@@ -340,11 +340,6 @@ pub(super) fn clip(n: i64, k: u8, ms: i64) -> Option<String> {
     }
 }
 
-/// When what's on `ms` into a break began, from its start: the ad, or the break itself.
-pub(super) fn part_start(ms: i64) -> i64 {
-    CUES[cue::index(&CUES, ms)].at
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -70,6 +70,8 @@ Name: "desktopicon"; Description: "Add a PimpMyShell shortcut to the desktop"; F
 
 [Files]
 Source: "{#Bin}\pmsd.exe"; DestDir: "{app}"; Flags: ignoreversion
+; The TVs, drawn in a process of their own, which the daemon starts.
+Source: "{#Bin}\pms-studio.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Bin}\pms.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Bin}\pms-gui.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Bin}\pms_tap.dll"; DestDir: "{app}"; Flags: ignoreversion
@@ -86,6 +88,8 @@ Source: "{#Bin}\pms-twatch.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Bin}\pms-fetch.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Bin}\pms-novideo.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Bin}\pms-novideo-gpu.exe"; DestDir: "{app}"; Flags: ignoreversion
+; Twaterama: the TVs shown big over every display, which the daemon starts.
+Source: "{#Bin}\pms-twaterama.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\pms-pimpbox\COPYING"; DestDir: "{app}"; DestName: "pms-pimpbox-COPYING.txt"; Flags: ignoreversion
 Source: "..\pms-pimpbox\engine\NOTICE.md"; DestDir: "{app}"; DestName: "pms-pimpbox-NOTICE.md"; Flags: ignoreversion
 Source: "..\pms.example.toml"; DestDir: "{app}"; Flags: ignoreversion
@@ -116,6 +120,9 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 [UninstallRun]
 ; The helpers' sandboxes: their containers, and the permissions given to PimpMyShell's folders for them.
 Filename: "{app}\pms.exe"; Parameters: "sandbox off"; Flags: runhidden waituntilterminated; RunOnceId: "SandboxOff"
+; ROCK's data, which the settings fetched and can fetch again: the files it unpacked, by the list it kept of them (rock.rs), its
+; licence, and what the console noted of the graphics card. Its saved games stay.
+Filename: "{app}\pms.exe"; Parameters: "rock remove"; Flags: runhidden waituntilterminated; RunOnceId: "RockRemove"
 
 [UninstallDelete]
 ; What the updater downloads: the last installer it fetched, its log, tried.txt; then the folder, if that emptied it.
@@ -150,6 +157,13 @@ Type: files; Name: "{localappdata}\PimpMyShell\logs\tap.1.log"
 Type: files; Name: "{localappdata}\PimpMyShell\logs\tap.2.log"
 Type: files; Name: "{localappdata}\PimpMyShell\logs\pms-report.txt"
 Type: dirifempty; Name: "{localappdata}\PimpMyShell\logs"
+; The defaults of PTV's files, which PimpMyShell writes again whenever they're not its own; yours, beside them, stay, as the
+; settings do.
+Type: files; Name: "{userappdata}\PimpMyShell\ptv\city.defaults.toml"
+Type: files; Name: "{userappdata}\PimpMyShell\ptv\park.defaults.toml"
+Type: files; Name: "{userappdata}\PimpMyShell\ptv\traffic.defaults.toml"
+Type: files; Name: "{userappdata}\PimpMyShell\ptv\level.defaults.toml"
+Type: dirifempty; Name: "{userappdata}\PimpMyShell\ptv"
 ; What Settings > TV fetched, which can be fetched again. A WAD you put there yourself stays, as do saved games.
 Type: files; Name: "{localappdata}\PimpMyShell\wads\freedoom1.wad"
 Type: files; Name: "{localappdata}\PimpMyShell\wads\doom1.wad"
@@ -178,14 +192,34 @@ Type: files; Name: "{localappdata}\PimpMyShell\vidya\pimpbox\shaders\boot-*-writ
 Type: dirifempty; Name: "{localappdata}\PimpMyShell\vidya\pimpbox\shaders"
 Type: dirifempty; Name: "{localappdata}\PimpMyShell\vidya\pimpbox"
 Type: dirifempty; Name: "{localappdata}\PimpMyShell\vidya\poom"
-; Number One's skate park's light, as last baked (skate/gi.rs), which it bakes again whenever it isn't there.
+; Number One's skate park's light, as last baked (skate/gi.rs), which it bakes again whenever it isn't there: in the TVs' own
+; folder, and where 0.1.11 kept it.
+Type: files; Name: "{localappdata}\PimpMyShell\studio\skate-light.bin"
+Type: files; Name: "{localappdata}\PimpMyShell\studio\skate-light.bin-writing"
 Type: files; Name: "{localappdata}\PimpMyShell\skate-light.bin"
 Type: files; Name: "{localappdata}\PimpMyShell\skate-light.bin-writing"
 Type: dirifempty; Name: "{localappdata}\PimpMyShell\vidya"
-; The shaders P&D's pop-out feed draws its studio with on the graphics card (gpu3d.rs), which it compiles again whenever
-; they aren't there: its own files by name, and the folder only if that leaves it empty.
+; The shaders the graphics card draws the TVs with (pms-draw's gpu.rs), which are compiled again whenever they aren't there:
+; P&D's studio, PTV, its light and the pop-out's composite signal, each its own files by name, and the folders only if that
+; leaves them empty. In the TVs' own folder, and where 0.1.11 kept them.
+Type: files; Name: "{localappdata}\PimpMyShell\studio\shaders\studio-*.bin"
+Type: files; Name: "{localappdata}\PimpMyShell\studio\shaders\studio-*-writing"
+Type: files; Name: "{localappdata}\PimpMyShell\studio\shaders\ptv-*.bin"
+Type: files; Name: "{localappdata}\PimpMyShell\studio\shaders\ptv-*-writing"
+Type: files; Name: "{localappdata}\PimpMyShell\studio\shaders\skate-light-*.bin"
+Type: files; Name: "{localappdata}\PimpMyShell\studio\shaders\skate-light-*-writing"
+Type: files; Name: "{localappdata}\PimpMyShell\studio\shaders\composite-*.bin"
+Type: files; Name: "{localappdata}\PimpMyShell\studio\shaders\composite-*-writing"
+Type: dirifempty; Name: "{localappdata}\PimpMyShell\studio\shaders"
+Type: dirifempty; Name: "{localappdata}\PimpMyShell\studio"
 Type: files; Name: "{localappdata}\PimpMyShell\shaders\studio-*.bin"
 Type: files; Name: "{localappdata}\PimpMyShell\shaders\studio-*-writing"
+Type: files; Name: "{localappdata}\PimpMyShell\shaders\ptv-*.bin"
+Type: files; Name: "{localappdata}\PimpMyShell\shaders\ptv-*-writing"
+Type: files; Name: "{localappdata}\PimpMyShell\shaders\skate-light-*.bin"
+Type: files; Name: "{localappdata}\PimpMyShell\shaders\skate-light-*-writing"
+Type: files; Name: "{localappdata}\PimpMyShell\shaders\composite-*.bin"
+Type: files; Name: "{localappdata}\PimpMyShell\shaders\composite-*-writing"
 Type: dirifempty; Name: "{localappdata}\PimpMyShell\shaders"
 ; Streamlink, fetched the same way, and the settings folder PimpMyShell gives it (its own, and each run's).
 Type: filesandordirs; Name: "{localappdata}\PimpMyShell\streamlink"
@@ -201,10 +235,36 @@ Type: dirifempty; Name: "{localappdata}\PimpMyShell\faces"
 ; What the sandboxes last said went wrong, and the made-up logins each use goes to the SOCKS proxy as (net.rs).
 Type: files; Name: "{localappdata}\PimpMyShell\sandbox.txt"
 Type: files; Name: "{localappdata}\PimpMyShell\socks-logins.txt"
-; The welcome's news already shown, the programs the tray icon was put on the taskbar for, and the logo notifications show.
+; The welcome's news already shown, the programs the tray icon was put on the taskbar for, and the logos notifications show:
+; PimpMyShell's, PTV's and the PIMPBOX's. And the pictures in PTV's cards (tray.rs's PTV_ART), all named ptv-.
 Type: files; Name: "{localappdata}\PimpMyShell\news.txt"
 Type: files; Name: "{localappdata}\PimpMyShell\tray-pinned.txt"
 Type: files; Name: "{localappdata}\PimpMyShell\pms-128.png"
+Type: files; Name: "{localappdata}\PimpMyShell\pimpbox-128.png"
+Type: files; Name: "{localappdata}\PimpMyShell\ptv-*.png"
+; How the last run ended (lastrun.rs), the most each of PimpMyShell's programs has held (leaks.rs), and the last crash's record
+; (crash.rs), beside the logs: the logs' folder goes, if that leaves it empty.
+Type: files; Name: "{localappdata}\PimpMyShell\run.txt"
+Type: files; Name: "{localappdata}\PimpMyShell\run.txt.tmp"
+Type: files; Name: "{localappdata}\PimpMyShell\memory.txt"
+Type: files; Name: "{localappdata}\PimpMyShell\logs\crash.txt"
+Type: dirifempty; Name: "{localappdata}\PimpMyShell\logs"
+; NOVIDEO's (novideo.rs): Lena as fetched, the room and its photograph as traced, the musical's stage and arena, their pictures,
+; and whatever of them was being written. Not asked.txt, your answer, which stays, and the folder with it.
+Type: files; Name: "{localappdata}\PimpMyShell\novideo\lena_std.tif"
+Type: files; Name: "{localappdata}\PimpMyShell\novideo\room-*.dds"
+Type: files; Name: "{localappdata}\PimpMyShell\novideo\photo-*.rgb"
+Type: files; Name: "{localappdata}\PimpMyShell\novideo\lena-*.rgb"
+Type: files; Name: "{localappdata}\PimpMyShell\novideo\stage-*.bin"
+Type: files; Name: "{localappdata}\PimpMyShell\novideo\arena-*.dds"
+Type: files; Name: "{localappdata}\PimpMyShell\novideo\room.png"
+Type: files; Name: "{localappdata}\PimpMyShell\novideo\photo.png"
+Type: files; Name: "{localappdata}\PimpMyShell\novideo\lena.png"
+Type: files; Name: "{localappdata}\PimpMyShell\novideo\stage.png"
+Type: files; Name: "{localappdata}\PimpMyShell\novideo\arena.png"
+Type: files; Name: "{localappdata}\PimpMyShell\novideo\musical-tried.txt"
+Type: files; Name: "{localappdata}\PimpMyShell\novideo\*.part"
+Type: dirifempty; Name: "{localappdata}\PimpMyShell\novideo"
 ; The TAP copies Explorer loaded, one name each (lib.rs). One Explorer still has loaded stays until it restarts.
 Type: files; Name: "{localappdata}\PimpMyShell\tap\pms_tap*.dll"
 Type: dirifempty; Name: "{localappdata}\PimpMyShell\tap"
@@ -353,6 +413,9 @@ begin
     Sleep(1500);
   end;
   EndOurs('pmsd.exe');
+  // The command line, which can be a daemon in a console, or anything else that holds its file.
+  EndOurs('pms.exe');
+  EndOurs('pms-studio.exe');
   EndOurs('pms-pimpbox.exe');
   // The console's games; and what the console was called before 0.1.7, for an update from one of those.
   EndOurs('pms-poom.exe');
@@ -362,6 +425,7 @@ begin
   EndOurs('pms-fetch.exe');
   EndOurs('pms-novideo.exe');
   EndOurs('pms-novideo-gpu.exe');
+  EndOurs('pms-twaterama.exe');
   if EndOurs('pms-gui.exe') then
     SettingsWereOpen := True;
   Sleep(300);

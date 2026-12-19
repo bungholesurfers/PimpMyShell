@@ -7,8 +7,8 @@
 //! with `LastUsedTimeStart`/`LastUsedTimeStop` FILETIMEs; while the app holds the mic open,
 //! `LastUsedTimeStop` is 0. A registry change notification wakes the daemon on every change.
 //!
-//! And from Windows' audio sessions (`capturing`): since the updates of 2026-11-10 (build 26300.9974) Windows has written nothing
-//! there on the owner's PC, though its own tray indicator still lights up, so the store alone found nobody. The sessions are
+//! And from Windows' audio sessions (`capturing`): on some builds of Windows 11, Windows writes nothing there, though its own
+//! tray indicator still lights up, so the store alone can find nobody. The sessions are
 //! asked once a second, and the apps either finds are the ones holding the mic.
 
 use std::cell::RefCell;

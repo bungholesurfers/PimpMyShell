@@ -30,7 +30,7 @@ use super::signal::Signal;
 use super::{FEED_H, FEED_W, SCREEN_H, SCREEN_W};
 use crate::config::PIMPER_SIGNALS;
 use crate::lang::pimper as t;
-use crate::straight::Frame;
+use pms_draw::straight::Frame;
 
 /// The signal, by its place in `PIMPER_SIGNALS`: what the settings say, or the card's View menu said since. Till they're read,
 /// the usual one (config.rs's `USUAL_PIMPER_SIGNAL`, the older tuner's: a test holds the two together).
@@ -503,7 +503,7 @@ pub(crate) mod tests {
         bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3))
     }
 
-    /// Today's signal, as it was before any other was added (hashes taken 2026-11-30, before composite.rs): byte for byte the
+    /// Today's signal, as it was before any other was added (hashes taken before composite.rs): byte for byte the
     /// same rasters for the same screens, whole and changed in parts.
     #[test]
     fn todays_signal_is_byte_for_byte_as_it_was() {
@@ -700,7 +700,7 @@ pub(crate) mod tests {
         window(&mut c, 0.0, 1, false);
         assert!(c.ladder.step == STEPS.len() - 2 && matches!(c.which, Which::Composite(..)), "{:?} {:?}", c.ladder, c.which);
         // On the graphics card: at the top, whatever it costs.
-        let Ok(warp) = crate::straight::warp() else { return };
+        let Ok(warp) = pms_draw::straight::warp() else { return };
         c.gpu = GpuSignal::on(warp);
         window(&mut c, 5.0, 2 * WINDOW, true);
         assert!(c.ladder.step == 0 && matches!(c.frame(), Frame::Texture(..)), "{:?}", c.ladder);
@@ -711,7 +711,7 @@ pub(crate) mod tests {
     /// of draws, whole and changed in parts, in each colour frame. On WARP, a test's own device.
     #[test]
     fn a_twin_let_go_of_and_made_again_draws_what_one_kept_does() {
-        let Ok(warp) = crate::straight::warp() else { return };
+        let Ok(warp) = pms_draw::straight::warp() else { return };
         let comb = Which::Composite(Tuner::Matched, Decoder::Comb);
         let mut c = Chain::new();
         (c.pinned, c.which, c.gpu) = (Some(comb), comb, GpuSignal::on(warp.clone()));

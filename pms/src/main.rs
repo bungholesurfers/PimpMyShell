@@ -9,11 +9,13 @@
 //!   pms daemon stop              stop a running daemon (restores the stock taskbar)
 //!   pms sandbox off              take every helper's sandbox down, and give PimpMyShell's folder back as it was (the
 //!                                uninstaller runs this)
+//!   pms rock remove              take ROCK's data away, as fetched, but not its saved games (the uninstaller runs it)
 //!   pms gui [file]               settings window (edits the config live)
 //!   pms bump [<name>|next] [<tv>]
 //!                                one of Number One's bumps on TV channel 37, now: ident-tumble, homage-orbit and so on (or
 //!                                just tumble, orbit), a show (news, metal, throne, crib), or the next of them all; on the
 //!                                TV called <tv>, or every TV
+//!   pms twaterama                Twaterama opened on the TwaTVs that are playing, or left if it's open (as its keys do)
 //!   pms attract [<tv>]           ATTRACT's key on the PIMPBOX card, pressed: on, or off (on the TV called <tv>, or the first)
 //!   pms attract key [<number>]   a key at the PIMPBOX's game, as if pressed at its window (the game's number for it: Enter,
 //!                                13, unless it's said), for trying what playing does to ATTRACT
@@ -118,7 +120,9 @@ fn run() -> Result<()> {
         Some("restart-explorer") => pms::explorer::ask().map_err(Into::into),
         Some("daemon") if arg(1) == Some("stop") => daemon::stop().map(|s| println!("{s}")).map_err(Into::into),
         Some("sandbox") if arg(1) == Some("off") => pms::sandbox::take_all_down().map(|()| println!("every sandbox is taken down")).map_err(Into::into),
+        Some("rock") if arg(1) == Some("remove") => pms::rock::remove().map(|()| println!("ROCK's data is removed; its saved games stay")).map_err(Into::into),
         Some("demo") => demo(arg(1)),
+        Some("twaterama") => pms::twatch::ask_twaterama().map(|()| println!("Twaterama: asked")).map_err(Into::into),
         Some("bump") => pms::iss::bump_now(arg(1), arg(2)).map(|s| println!("{s}")).map_err(Into::into),
         Some("attract") => pms::tv::attract_by_hand(arg(1), arg(2)).map(|s| println!("{s}")).map_err(Into::into),
         Some("card") => match arg(1).and_then(pms::notices::Sample::from_name) {

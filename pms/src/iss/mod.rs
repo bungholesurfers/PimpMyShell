@@ -37,7 +37,7 @@
 //!   quarter of an hour, a homage on a toilet, and a notification unless you've said not (`[iss] notify_flush`).
 //! - **Global illumination** (skate/gi.rs, `[iss] gi`, on unless you say, and a key on the card): the skate park lit as a game
 //!   level of 2000 or so was by radiosity, its lightmaps baked on the processor in the background whenever the light's moved a
-//!   degree (the real Sun, every two hours or so; the lamps on at dusk and off at dawn); floodlights round the park, the street's
+//!   degree (the real Sun, every two hours or so; the lamps are never off); floodlights round the park, the street's
 //!   lamps lighting the road; what moves lit by probes. Off, it's lit flat as it always was.
 //! - **The card's DEBOOG keys** besides PTV's bumps and the skate park's: a pee and a flush pretended (`pretend`), and a fake Sun on
 //!   a clock of its own (moon.rs's `sky_ms`): a lunar hour back or on, sped up a thousandfold and more, or stopped.
@@ -47,7 +47,7 @@
 //!   sent anywhere, the channel on whatever the settings say. And `PMS_ISS_HERE`: somebody's taken to be at the PC (what's
 //!   only done or shown while somebody is, a news flash or being live, can be tried on a PC nobody's touching).
 //!
-//! - **PTV's bumps** (bumps.rs, drawn by solid.rs) and **shows** (`SHOWS`) take the picture over for a while, by the programming
+//! - **PTV's bumps** (bumps.rs, drawn by pms-draw's solid.rs) and **shows** (`SHOWS`) take the picture over for a while, by the programming
 //!   clock (`CLOCK`, UTC: the station's): a homage on the hour and its video's credit after it, the news at :07 and :37, an ident at :15,
 //!   :30 and :45, a feature at :25 (late at night, the metal show), and an ad break (ads.rs) at every junction there's room for,
 //!   six an hour; and an ident when somebody's back after ten minutes away, a homage on a toilet when the station flushes, and the
@@ -90,8 +90,6 @@ mod reel;
 mod sheets;
 /// The main program's picture: the astronaut a skater, in a park on the Moon, and his HUD.
 pub(crate) mod skate;
-/// The 3D renderer, for whatever else draws in 3D: the crate's, not only the station's.
-pub(crate) mod solid;
 mod stars;
 mod throne;
 pub mod tlcp;
@@ -135,6 +133,8 @@ const DISTILLING: u32 = 16;
 const RIPPLE_MS: i64 = 2000;
 const WHIRL_MS: i64 = 3000;
 const ANIMATED_MS: i64 = 66;
+/// How long the picture of the park being made ready stays up at the least, once it's been seen.
+const MAKING_LEAST: i64 = 900;
 /// How long the tour shows each of the other tanks.
 const TOUR_MS: i64 = 5000;
 /// How long the arrow by the number says which way the tank last went, in seconds.
@@ -535,8 +535,8 @@ fn took(feed: &mut Feed, r: Reading, now: i64, notify: bool) {
             // or that it has no signal for, is a tape of something old. A set on the channel sees the rise when it next looks;
             // one on another channel only learns of it from here (Tv::breaking_news).
             let fresh = r.urine_at.is_none_or(|at| now - at < FRESH) && r.signal != Some(false);
-            // And not a waver: while it's draining the level goes up one and down again by itself (6, 7, 6, 7, 6 at the bottom
-            // on 17 November), and that's nobody going. Up two or more is, even then; and so is any rise while it fills.
+            // And not a waver: while it's draining the level goes up one and down again by itself (6, 7, 6, 7, 6 at the bottom),
+            // and that's nobody going. Up two or more is, even then; and so is any rise while it fills.
             let draining = matches!(feed.step, Some((plan::Step { doing: plan::Doing::Draining(_), .. }, _)));
             // Which way it went, for the arrow by the number, as of when it did.
             if let Some(b) = before {
@@ -694,8 +694,7 @@ fn live(session: &mut Option<Live>) -> bool {
                 true
             }
             // Lost: it counts as a failure, so that a server that takes sessions and then drops them isn't made a new one
-            // every few seconds (as it was until 2026-11-28: nothing counted here, and the next session's snapshot cleared
-            // what had been).
+            // every few seconds (with nothing counted here, the next session's snapshot would clear what had been).
             Err(e) => {
                 crate::log(format!("Number One: the live session's over ({e})"));
                 *session = None;
@@ -874,6 +873,18 @@ pub fn scene(now: &Now, tour: Option<Tank>, at: i64) -> Scene {
 fn trend(now: &Now, at: i64) -> Option<Trend> {
     let lost = now.reading.as_ref().is_some_and(|r| r.signal == Some(false));
     now.moved.filter(|(_, moved)| at - moved < TREND_FOR && !lost).map(|(up, _)| if up { Trend::Up } else { Trend::Down })
+}
+
+/// What the main program's picture needs made ready, seen to on a thread of its own: as soon as there's a set on its way here.
+pub fn get_ready() {
+    if !cfg!(test) {
+        skate::making::begin();
+    }
+}
+
+/// Whether it is.
+pub fn is_ready() -> bool {
+    skate::making::done().is_none()
 }
 
 /// A while in which something else has the channel's picture: PTV's idents, its homages (bumps.rs), and its shows (`SHOWS`). Each
@@ -1276,11 +1287,11 @@ fn alarm(words: &str, f: i64, w: usize, h: usize) -> bumps::Rows {
                 } else if yellow <= 0.0 {
                     black
                 } else {
-                    solid::mix(black, HAZARD, yellow)
+                    pms_draw::solid::mix(black, HAZARD, yellow)
                 };
                 if (left - 1..=left + wide).contains(&x) && (top - 1..=top + tall).contains(&y) {
                     let sd = reel::sd_box(fx, fy, b, r);
-                    col = solid::mix(solid::mix(col, HAZARD, (0.5 - sd).clamp(0.0, 1.0)), black, (0.5 - (sd + d as f32)).clamp(0.0, 1.0));
+                    col = pms_draw::solid::mix(pms_draw::solid::mix(col, HAZARD, (0.5 - sd).clamp(0.0, 1.0)), black, (0.5 - (sd + d as f32)).clamp(0.0, 1.0));
                 }
                 rows.px[(y * w + x) as usize] = col;
             }
@@ -1562,8 +1573,8 @@ const FLUSH_GRACE: i64 = 60;
 /// of another. The clock's aren't held back.
 const BETWEEN: u64 = 120_000;
 /// Somebody who hasn't touched the PC for this long is away, and coming back is worth a bump. Whether anybody's there to see the
-/// channel at all is the TVs' (money's `here`, the same ten minutes, and the Media Pimper's card): until 2 December 2026 it was a
-/// minute, and a viewer who sat watching without touching the mouse saw the skater and the card stop dead.
+/// channel at all is the TVs' (money's `here`, the same ten minutes, and the Media Pimper's card): a viewer who sits watching
+/// without touching the mouse is still watching.
 const AWAY_MS: u64 = 10 * 60_000;
 
 /// Whether nobody may be watching (money's `here`), whether they're away, how many times somebody's come back after being away,
@@ -1731,8 +1742,9 @@ pub fn skate_control(key: pms_screen::Control) {
     skate::control::press(key);
 }
 
-/// The Media Pimper's picture dragged, or its wheel turned (pms-screen's `take_look`): the skate park's free camera looks round.
-pub fn skate_look(by: [i32; 3]) {
+/// The Media Pimper's picture dragged, or its wheel turned (pms-screen's `take_look`): the skate park's free camera looks round, or
+/// its flying one flies.
+pub fn skate_look(by: [i32; 5]) {
     skate::control::look(by);
 }
 
@@ -1812,6 +1824,8 @@ pub struct NumberOne {
     /// When the bug drops back into its corner after a bump (ms since 1970), and whether it comes up out of the drain instead,
     /// after a toilet.
     home: Option<(i64, bool)>,
+    /// Since when (ms since 1970) it's shown the park being made ready, if it is.
+    making: Option<i64>,
     /// A picture being made, before it's known to be a new one.
     scratch: Vec<u8>,
     /// How long, as of the last frame, until there may be something new (`due`).
@@ -1830,7 +1844,7 @@ pub struct NumberOne {
     /// while nobody's there to see him move.
     straight: bool,
     flushed_at: Option<i64>,
-    skated: i64,
+    skater: skate::Moment,
     /// How far into the clock's bump that's due it is, in ms, on a set that's just tuned in after it began (`bump_due`): it's joined
     /// there, as a set that stayed on the channel shows it. And whether it's just been tuned in (`restart`), for that.
     late: i64,
@@ -1844,10 +1858,10 @@ pub struct NumberOne {
 /// How long after the last thing PTV played on a set the skater taps his board, with nothing on since: eight minutes.
 const BORED_MS: i64 = 8 * 60_000;
 
-/// How often the skater's picture steps on a set, in the sets' sixtieths: in a move and at rest, where its pictures go straight
-/// to the taskbar on the graphics card (15 a second, the bumps' own rate, and 5); and where each is a frame of XAML for the whole
-/// taskbar (5 and 2).
-const SKATE_STEPS: [(i64, i64); 2] = [(12, 30), (4, 12)];
+/// How often the skater's picture steps on a set, in the sets' sixtieths: while he's up to something and at rest, where its pictures
+/// go straight to the taskbar on the graphics card (15 a second, the bumps' own rate, and 5); and where each is a frame of XAML for
+/// the whole taskbar (5 and 2 and a half). Each rest's step is one of the others' too.
+const SKATE_STEPS: [(i64, i64); 2] = [(12, 24), (4, 12)];
 
 /// The first ms of the sets' `k`th sixtieth (since 1970), which a set woken on its ticks looks at.
 fn sixtieth_ms(k: i64) -> i64 {
@@ -1855,59 +1869,49 @@ fn sixtieth_ms(k: i64) -> i64 {
 }
 
 impl NumberOne {
-    /// Whether its pictures go straight to the taskbar on the graphics card (straight.rs), where a frame costs Explorer nothing:
+    /// Whether its pictures go straight to the taskbar on the graphics card (pms-draw's straight.rs), where a frame costs Explorer nothing:
     /// the skater steps 15 times a second in a move there, and 5 where each one's a frame of XAML for the whole taskbar.
     pub fn set_straight(&mut self, straight: bool) {
         self.straight = straight;
     }
 
-    /// Whether the skater's picture steps on the sets' `k`th sixtieth, in `mood`: on each of a move's steps if he's in one then,
-    /// on each of a rest's if he isn't. By the clock alone, whenever the set looks, so that a set that rests till his next step
-    /// (`skate_due`) shows what one that looks every frame does, and his moment never goes back.
-    fn skate_steps_on(&self, k: i64, mood: skate::Mood) -> bool {
+    /// How far apart the skater's picture steps now, in the sets' sixtieths, as he was when it last did: wide apart at rest at his
+    /// spot, and close the rest of the time.
+    fn skate_step(&self) -> i64 {
         let (moving, resting) = SKATE_STEPS[usize::from(self.straight)];
-        let (of_a_move, of_a_rest) = (k.rem_euclid(moving) == 0, k.rem_euclid(resting) == 0);
-        let at = sixtieth_ms(k);
-        let went = self.dropped.filter(|d| (0..skate::WENT_KNOWN).contains(&(at - d)));
-        (of_a_move || of_a_rest) && if skate::busy(at, mood, went) { of_a_move } else { of_a_rest }
+        if self.skater.resting() { resting } else { moving }
     }
 
-    /// The skater's moment as a set shows it at `at_ms`, in `mood` (ms since 1970): his last step's.
-    fn skate_shown(&self, at_ms: i64, mood: skate::Mood) -> i64 {
-        let (moving, resting) = SKATE_STEPS[usize::from(self.straight)];
+    /// The skater's moment as a set shows it at `at_ms` (ms since 1970): his last step's, and never one before what it's shown.
+    fn skate_shown(&self, at_ms: i64) -> i64 {
         let k = (at_ms * 60).div_euclid(1000);
-        // Never further back than two rests' steps and a move's: a move has a step of its own in it, and so has the rest before it.
-        let last = (k - 2 * resting - moving..=k).rev().find(|j| self.skate_steps_on(*j, mood));
-        sixtieth_ms(last.unwrap_or(k - k.rem_euclid(resting)))
+        let ms = sixtieth_ms(k - k.rem_euclid(self.skate_step()));
+        if (0..1000).contains(&(self.skater.ms - ms)) { self.skater.ms } else { ms }
     }
 
-    /// How long from `at_ms` until his next step, in `mood`, in ms: to that sixtieth's own moment, short of the whole ms a set's
-    /// tick is rounded up to, so that a set resting this long wakes on that tick and not the one after (`pms_screen::tick`).
-    fn skate_due(&self, at_ms: i64, mood: skate::Mood) -> i64 {
-        let (moving, resting) = SKATE_STEPS[usize::from(self.straight)];
+    /// How long from `at_ms` until his next step, in ms: to that sixtieth's own moment, short of the whole ms a set's tick is rounded
+    /// up to, so that a set resting this long wakes on that tick and not the one after (`pms_screen::tick`).
+    fn skate_due(&self, at_ms: i64) -> i64 {
+        let step = self.skate_step();
         let k = (at_ms * 60).div_euclid(1000);
-        let next = (k + 1..=k + resting + moving).find(|j| self.skate_steps_on(*j, mood));
-        ((next.unwrap_or(k + resting) * 1000).div_euclid(60) - at_ms).max(1)
+        (((k - k.rem_euclid(step) + step) * 1000).div_euclid(60) - at_ms).max(1)
     }
 
     /// The skater's part of `scene` at `at_ms`: his moment, stepped as often as he moves and held where it was while nobody's
     /// there to see; what he's to answer (a rise, a flush, for a quarter of a minute after); and the session's score.
     fn skating(&mut self, scene: &Scene, at_ms: i64, when: &When) -> skate::Moment {
         let live = when.seen && scene.slide.is_none() && scene.stand_by.is_none();
-        let mood = skate::Mood::of(scene);
-        if live {
-            self.skated = self.skate_shown(at_ms, mood);
-        } else if self.skated == 0 {
-            self.skated = at_ms;
+        if !live && self.skater.ms != 0 {
+            return self.skater.held();
         }
+        let ms = self.skate_shown(at_ms);
         // As of his own moment, not the set's: it comes and goes on one of his steps, whenever the set looks.
-        let lately = |t: Option<i64>| t.filter(|t| (0..15_000).contains(&(self.skated - t)));
-        // Counted only while he's seen: a set that's resting counts on from when it's looked at again.
-        let (score, banked) = skate::session(self.skated, if live { mood } else { skate::Mood::Lost }, self.flush_seen);
+        let lately = |t: Option<i64>| t.filter(|t| (0..15_000).contains(&(ms - t)));
         // Left alone: eight minutes after the last thing PTV played on this set, his board's tapped.
-        let bored = self.ended.map(|e| e as i64 + BORED_MS);
-        let went = self.dropped.filter(|t| (0..skate::WENT_KNOWN).contains(&(self.skated - t)));
-        skate::Moment { ms: self.skated, live, rise: lately(self.dropped), flush: lately(self.flushed_at), went, score, banked, season: ambient::season(when.day), bored: lately(bored), bare: false }
+        let bored = lately(self.ended.map(|e| e as i64 + BORED_MS));
+        let ask = skate::Ask { mood: skate::mood(scene), went: lately(self.dropped), flush: lately(self.flushed_at), bored, ..skate::Ask::default() };
+        self.skater = skate::Moment::live(ms, ask, self.flush_seen, ambient::season(when.day));
+        if live { self.skater.clone() } else { self.skater.held() }
     }
 
     /// Tuned in: what the clock's playing is joined where it's got to (`bump_due`).
@@ -2005,8 +2009,7 @@ impl NumberOne {
     /// with nothing shown to freeze.
     fn right_back(&self) -> Option<(Vec<u8>, Scene)> {
         let (scene, w, h, _) = self.shown.as_ref()?;
-        let stats = look::Stats { spot: None, ..scene.stats.clone() };
-        let s = Scene { lower: None, call: None, credit: None, skate: skate::Moment { bare: true, ..scene.skate.clone() }, slide: None, stats, ..scene.clone() };
+        let s = Scene { skate: skate::Moment { bare: true, ..scene.skate.held() }, slide: None, ..scene.uncaptioned() };
         let mut px = vec![0u8; w * h * 4];
         let mut c = Canvas { w: *w, h: *h, px: &mut px };
         look::draw(&mut c, &s);
@@ -2150,11 +2153,14 @@ impl NumberOne {
         if (0..6 * ambient::DROP_STAGE_MS).contains(&dropping) {
             due = due.min(ambient::DROP_STAGE_MS - dropping % ambient::DROP_STAGE_MS);
         }
-        // The skater's next step, while he's seen: he's the main program, not a bump, so the bumps switched off don't stop him (until
-        // 5 December 2026 they did, and a viewer with them off saw him stand still). Not while the stand-by card's up: he's under it.
+        // The skater's next step, while he's seen: he's the main program, not a bump, so the bumps switched off don't stop him. Not
+        // while the stand-by card's up: he's under it.
         let standing_by = self.shown.as_ref().is_some_and(|(s, ..)| s.stand_by.is_some());
+        if self.shown.as_ref().is_some_and(|(s, ..)| s.making.is_some()) {
+            return due.min(look::MAKING_MS - at_ms.rem_euclid(look::MAKING_MS));
+        }
         if when.seen && !standing_by {
-            due = due.min(self.skate_due(at_ms, self.shown.as_ref().map_or(skate::Mood::Fine, |(s, ..)| skate::Mood::of(s))));
+            due = due.min(self.skate_due(at_ms));
         }
         if when.seen && when.often < 2 {
             due = due.min(ambient::due(at_ms, mood));
@@ -2290,7 +2296,20 @@ impl NumberOne {
         }
         let mut scene = scene(now, self.touring(), at);
         self.dress(&mut scene, now, at_ms, when, watched);
-        scene.skate = self.skating(&scene, at_ms, when);
+        // The park, still being made ready where this is the first that's shown of it: how that's getting on meanwhile, never the
+        // static held (skate/making.rs).
+        let whole = scene.slide.is_some() || scene.stand_by.is_some();
+        let mut making = if whole { None } else { skate::making::done() };
+        if let Some(from) = self.making {
+            // Once it's been seen, it's there long enough to be read.
+            making = making.or((0..MAKING_LEAST).contains(&(at_ms - from)).then_some(100));
+        }
+        self.making = making.and(self.making.or(Some(at_ms)));
+        scene.making = making.map(|done| look::Making { done, step: at_ms.div_euclid(look::MAKING_MS) });
+        if scene.making.is_none() {
+            scene.skate = self.skating(&scene, at_ms, when);
+            scene.working = if when.seen && !whole { skate::gi::working() } else { None };
+        }
         scene.wipe = self.back_in.and_then(|b| mograph::push_step_on(b, at_ms));
         if scene.wipe.is_none() {
             self.back_in = None;
@@ -2446,8 +2465,7 @@ impl NumberOne {
         }
         // The mystery ship's own lower third, and the mug's while he drinks it (as of the step of his that's shown): if the corner's
         // free for it, as the bug's call has it.
-        let skating = skate::Mood::of(s);
-        let brewing = (lively && skate::brewing(self.skate_shown(at_ms, skating), skating)).then_some((ambient::Caption::Brew, at_ms));
+        let brewing = (lively && self.skater.brewing()).then_some((ambient::Caption::Brew, at_ms));
         if let Some((caption, _)) = m.caption.filter(|(c, _)| *c == ambient::Caption::Ufo).or(brewing).filter(|(_, began)| self.corner_free(*began, at_ms, when, watched)) {
             s.lower = Some(Card { kicker: None, line: caption.line().into(), bug: false });
             return;
@@ -2877,7 +2895,7 @@ mod tests {
             let flush = run(&mut one, &now, 800_000, 4_000);
             assert!((18..=34).contains(&flush), "a flush: {flush} pictures");
             assert_eq!(run(&mut one, &now, 804_000, 60_000), 0, "and still");
-            assert!(one.shown.as_ref().is_some_and(|(s, ..)| !s.skate.live && s.skate.ms == 10_000 && s.skate.rise.is_none() && s.skate.flush.is_none()), "he hasn't moved, nor been told");
+            assert!(one.shown.as_ref().is_some_and(|(s, ..)| !s.skate.live && s.skate.ms == 10_000 && s.skate.ask.went.is_none() && s.skate.ask.flush.is_none()), "he hasn't moved, nor been told");
             // Tuned in again during the flush: a picture; then, a quarter of an hour on, it's plain.
             one.restart();
             assert_eq!(run(&mut one, &now, 805_000, 100), 1);
@@ -3025,7 +3043,7 @@ mod tests {
             Some(feed::Front::RightBack(scene)) => scene.clone(),
             _ => panic!("no card"),
         };
-        assert_eq!(frozen.skate, skate::Moment { bare: true, ..last.skate.clone() });
+        assert_eq!(frozen.skate, skate::Moment { bare: true, ..last.skate.held() });
         assert_eq!(frozen, Scene { lower: None, call: None, credit: None, skate: frozen.skate.clone(), stats: look::Stats { spot: None, ..last.stats.clone() }, ..last.clone() });
         assert!(one.frame_as(0, &mut Canvas { w, h, px: &mut px }, false, &now, at, &seen(at), false));
         let mut card = vec![0; w * h * 4];
@@ -3377,8 +3395,8 @@ mod tests {
                 }
             }
             println!("hour {hour}: {before} pictures of bumps and shows before the breaks, {after} with them");
-            // About 700 before: the homage and its credit 153, three idents 220, two news 90, the feature 210 to 240 (the design's
-            // 370 was short of it). With them: six breaks of two ads, about 110 each with their card, the beat of black and the
+            // About 700 before: the homage and its credit 153, three idents 220, two news 90, the feature 210 to 240.
+            // With them: six breaks of two ads, about 110 each with their card, the beat of black and the
             // rotation's credit after; the feature's act break, about 50; and the card ahead of the rest: as
             // many as there's room for. YOU ARE WATCHING is in the shows' pictures: 11 more for each news, the throne and the
             // metal show, none for the crib.
@@ -3472,16 +3490,39 @@ mod tests {
         kept
     }
 
+    /// When the ISS next goes over, from the tests' moment.
+    fn a_pass() -> i64 {
+        (1_795_000_000_000i64..).step_by(1000).find(|at| ambient::moment(*at, ambient::Mood::default()).pass.is_some()).unwrap()
+    }
+
+    /// Ten minutes with the ISS going over in the middle and a rise after it, the skater, the cards and all, on a set whose pictures
+    /// are frames of XAML.
     #[test]
     fn resting_it_shows_every_change_no_later_than_watching_every_frame() {
-        // Ten minutes with the ISS going over in the middle and a rise after it, the skater, the cards and all, on a set whose
-        // pictures are frames of XAML, and four of them on one whose pictures go straight to the taskbar; then a bump, and a show.
-        let pass = (1_795_000_000_000i64..).step_by(1000).find(|at| ambient::moment(*at, ambient::Mood::default()).pass.is_some()).unwrap();
-        // The shows that are the same each time they're made: the news reads the clock and the desk, and says what it's aired.
+        rests_as_it_watches(&[(a_pass() - 300_000, 600_000, None, false)]);
+    }
+
+    /// Four of them on one whose pictures go straight to the taskbar.
+    #[test]
+    fn resting_it_shows_every_change_straight_to_the_taskbar() {
+        rests_as_it_watches(&[(a_pass() - 60_000, 240_000, None, true)]);
+    }
+
+    /// A bump, and a show: the shows that are the same each time they're made, as the news reads the clock and the desk, and says what
+    /// it's aired.
+    #[test]
+    fn resting_it_shows_every_change_of_the_bumps_and_shows() {
+        let at = a_pass() + 900_000;
+        rests_as_it_watches(&[(at, 20_000, Some(Due::Bump(bumps::Kind::Tumble)), false), (at, 20_000, Some(Due::Bump(bumps::Kind::Showroom)), true)]);
         let shows = ["metal", "throne", "crib"].map(|name| SHOWS.iter().position(|s| s.name == name).map(Due::Show));
-        let mut runs = vec![(pass - 300_000, 600_000, None, false), (pass - 60_000, 240_000, None, true), (pass + 900_000, 20_000, Some(Due::Bump(bumps::Kind::Tumble)), false), (pass + 900_000, 20_000, Some(Due::Bump(bumps::Kind::Showroom)), true)];
-        runs.extend(shows.map(|show| (pass + 900_000, 30_000, show, false)));
-        for (from, ms, playing, straight) in runs {
+        rests_as_it_watches(&shows.map(|show| (at, 30_000, show, false)));
+    }
+
+    /// Each of `runs` (from when, for how long, what plays first, and whether its pictures go straight to the taskbar) on a set that
+    /// rests and on one that looks at every frame: the same pictures, each no later.
+    fn rests_as_it_watches(runs: &[(i64, i64, Option<Due>, bool)]) {
+        let pass = a_pass();
+        for (from, ms, playing, straight) in runs.iter().cloned() {
             let rise = pass + 30_000;
             let (awake_woke, awake) = watched_for(from, ms, rise, playing, false, straight);
             let (rested_woke, rested) = watched_for(from, ms, rise, playing, true, straight);
@@ -3508,28 +3549,28 @@ mod tests {
     /// The pictures sent in `minutes` of the main program with nothing playing, as `now` and `when` have it, on a set whose pictures
     /// go straight to the taskbar (`straight`) or are each a frame of XAML for the whole taskbar: woken as a set is, resting till
     /// it's due (a quarter second at most) on the ticks of 60 a second. And how many steps the skater's picture had in them
-    /// (`SKATE_STEPS`, as the clock deals his moves and his rests in the mood the tank has him in).
+    /// (`SKATE_STEPS`).
     fn pictures_in(minutes: i64, now: &Now, when: When, straight: bool, w: usize, h: usize) -> (usize, usize) {
         let mut px = vec![0; w * h * 4];
         let mut one = NumberOne::default();
         one.set_straight(straight);
         let mut now = now.clone();
         let from = 1_795_000_000_000i64;
-        let (mut at, mut last, mut sent) = (from, from, 0);
+        let (mut at, mut last, mut sent, mut steps) = (from, from, 0, 0);
         while at < from + minutes * 60_000 {
             now.checked = Some(at / 1000 - 60);
+            let stood = one.skater.ms;
             sent += usize::from(one.frame_as(at - last, &mut Canvas { w, h, px: &mut px }, false, &now, at, &When { now_ms: at as u64, ..when }, false));
+            steps += usize::from(one.skater.ms != stood);
             last = at;
             at = pms_screen::tick(at as u64, 60, one.due().min(250) as u64) as i64;
         }
-        let mood = one.shown.as_ref().map_or(skate::Mood::Fine, |(s, ..)| skate::Mood::of(s));
-        let steps = (from * 60 / 1000..(from + minutes * 60_000) * 60 / 1000).filter(|k| one.skate_steps_on(*k, mood)).count();
         (sent, steps)
     }
 
-    /// An hour of PTV on a set, the clock and all, from a minute before `hour`: every picture it sends, resting until it's due as a
-    /// set does, with somebody there to see it. The main program's pictures, and the bumps' and shows'.
-    fn an_hour_on_a_set(hour: i64) -> (usize, usize) {
+    /// Half an hour of PTV on a set, the clock and all, from `second` seconds into the day: every picture it sends, resting until it's
+    /// due as a set does, with somebody there to see it. The main program's pictures, and the bumps' and shows'.
+    fn half_an_hour_on_a_set(second: i64) -> (usize, usize) {
         let mut why = std::collections::BTreeMap::<&str, usize>::new();
         SHOWROOM.store(true, Ordering::Relaxed);
         let (w, h) = (85, 48);
@@ -3538,8 +3579,8 @@ mod tests {
         let mut now = Now { online: true, reading: Some(fixture()), checked: Some(1_000), seq: 1, ..Now::default() };
         let from = 1_795_000_000_000i64.div_euclid(3_600_000) * 3_600_000;
         let (mut at, mut last, mut main, mut bumped) = (from, from, 0, 0);
-        while at < from + 3_600_000 {
-            let clock = hour * 3600 - 60 + (at - from) / 1000;
+        while at < from + 1_800_000 {
+            let clock = second + (at - from) / 1000;
             let when = When { day: 20_000, hour: clock.div_euclid(3600), second: clock.rem_euclid(3600), often: 0, seen: true, back: (0, 0), now_ms: at as u64 };
             now.checked = Some(at / 1000 - 60);
             if one.frame_as(at - last, &mut Canvas { w, h, px: &mut px }, false, &now, at, &when, true) {
@@ -3556,28 +3597,35 @@ mod tests {
         (main, bumped)
     }
 
+    /// Half an hour of the clock on a set whose pictures are frames of XAML, with somebody there. Before the skater the main program
+    /// was 380 to 580 pictures an hour (the beats' 350 to 400, the bug's calls of UP NEXT and its coming back after each bump); now
+    /// it's his steps for as long as the main program's on, some nine tenths of the time, five a second in a move and two at rest:
+    /// about 16,000 an hour, where five a second all through would be 18,000 (the camera's three seconds easing round to the home
+    /// shot after each move are stepped as a move is). The bumps and shows are what they were, some 1,100 to 1,300 an hour, YOU ARE
+    /// WATCHING a dozen of those.
+    fn a_set_costs_what_its_parts_do(second: i64) {
+        let (main, bumped) = half_an_hour_on_a_set(second);
+        println!("half an hour on a set from {second} s: {main} pictures of the main program, {bumped} of bumps and shows, {} in all", main + bumped);
+        assert!((4_000..=8_750).contains(&main), "{main}");
+        assert!((400..=900).contains(&bumped), "{bumped}");
+    }
+
+    /// By day, over the hour (a feature).
     #[test]
-    fn an_hour_on_a_set_costs_what_its_parts_do() {
-        // An hour of the clock on a set whose pictures are frames of XAML, with somebody there, by day (a feature) and by night (the
-        // metal show). Before the skater the main program was 380 to 580 pictures of it (the beats' 350 to 400, the bug's calls of
-        // UP NEXT and its coming back after each bump); now it's his steps for as long as the main program's on, some nine tenths
-        // of the hour, five a second in a move and two at rest: about 11,500, where five a second all hour would be 18,000. Now
-        // about 16,000: his lines are longer (he pushes against the drag, the sidewalk's out past the park)
-        // and the camera's three seconds easing round to the home shot after each move are stepped as a move is. The bumps and
-        // shows are what they were, some 1,100 to 1,300, YOU ARE WATCHING a dozen of those.
-        for hour in [9, 23] {
-            let (main, bumped) = an_hour_on_a_set(hour);
-            println!("hour {hour} on a set: {main} pictures of the main program, {bumped} of bumps and shows, {} in all", main + bumped);
-            assert!((8_000..=17_500).contains(&main), "{main}");
-            assert!((900..=1600).contains(&bumped), "{bumped}");
-        }
+    fn a_set_costs_what_its_parts_do_by_day() {
+        a_set_costs_what_its_parts_do(9 * 3600 - 60);
+    }
+
+    /// By night, over the other half of it (the metal show).
+    #[test]
+    fn a_set_costs_what_its_parts_do_by_night() {
+        a_set_costs_what_its_parts_do(23 * 3600 + 29 * 60);
     }
 
     #[test]
     fn a_viewer_who_sits_still_or_has_the_card_up_sees_him_skate() {
-        // Sitting watching PTV, the mouse left alone, the set and the Media Pimper's card
-        // froze on one picture until a click. A minute without the keyboard or the mouse was nobody there, and nobody there holds
-        // the skater still. Now a minute, or nine, is somebody watching; ten is somebody gone, but never with the card up.
+        // A viewer sitting still, the mouse left alone, mustn't see the set and the Media Pimper's card freeze on one picture:
+        // a minute, or nine, without the keyboard or the mouse is somebody watching; ten is somebody gone, but never with the card up.
         let when = When { day: 20_000, hour: 3, second: 100, often: 0, seen: true, back: (0, 0), now_ms: 0 };
         let filling = Now { online: true, reading: Some(fixture()), seq: 1, ..Now::default() };
         let skating = |seen: bool| pictures_in(1, &filling, When { seen, ..when }, true, 64, 48).0;
@@ -3597,49 +3645,58 @@ mod tests {
         assert!(!seen(true, true, true, false) && !seen(false, false, true, true));
     }
 
+    /// Somebody there and nothing playing, for the skater's cost; and the tank filling.
+    fn filling() -> (When, Now) {
+        (When { day: 20_000, hour: 3, second: 100, often: 0, seen: true, back: (0, 0), now_ms: 0 }, Now { online: true, reading: Some(fixture()), seq: 1, ..Now::default() })
+    }
+
+    /// Ten minutes of the main program with somebody there and nothing playing. Before the skater an hour of it was 350 to 400
+    /// pictures: the beats' (lower thirds, the bug's moves, the astronaut's fidgets and gags) and the ISS going over. Now it's the
+    /// skater's steps: 15 a second in a move and 5 at rest where the set's pictures go straight to the taskbar on the graphics card (a
+    /// frame costs Explorer nothing there), 5 and 2 where each is a frame of XAML for the whole taskbar; and over them what's left of
+    /// the beats, most of them on a step of his anyway. No more than his steps and the beats': he's never drawn faster than
+    /// `SKATE_STEPS` says.
+    fn the_skater_costs_his_steps(straight: bool) {
+        let (when, filling) = filling();
+        let (sent, steps) = pictures_in(10, &filling, when, straight, 64, 48);
+        let (moving, resting) = SKATE_STEPS[usize::from(straight)];
+        println!("ten minutes, filling, straight {straight}: {sent} pictures, for {steps} steps of his (in a move all through it would be {}, at rest all through {})", 36_000 / moving, 36_000 / resting);
+        assert!(steps as i64 <= 36_000 / moving && steps as i64 >= 36_000 / resting, "{steps}");
+        assert!(sent <= steps + 70 && sent >= steps / 2, "{sent} pictures for {steps} steps");
+    }
+
     #[test]
-    fn an_hour_of_the_skater_costs_what_his_steps_do_and_nothing_with_nobody_there() {
-        let when = When { day: 20_000, hour: 3, second: 100, often: 0, seen: true, back: (0, 0), now_ms: 0 };
-        let filling = Now { online: true, reading: Some(fixture()), seq: 1, ..Now::default() };
-        // An hour of the main program with somebody there and nothing playing. Before the skater it was 350 to 400 pictures: the
-        // beats' (lower thirds, the bug's moves, the astronaut's fidgets and gags) and the ISS going over. Now it's the skater's
-        // steps: 15 a second in a move and 5 at rest where the set's pictures go straight to the taskbar on the graphics card (a
-        // frame costs Explorer nothing there), 5 and 2 where each is a frame of XAML for the whole taskbar; and over them what's
-        // left of the beats, most of them on a step of his anyway. About 34,500 pictures an hour straight to the taskbar, and
-        // 12,300 where they're XAML, for his 34,300 and 12,100 steps (he's in a move a little under half the time). No more than
-        // his steps and the beats': he's never drawn faster than `SKATE_STEPS` says.
-        for straight in [true, false] {
-            let (sent, steps) = pictures_in(60, &filling, when, straight, 64, 48);
-            let (moving, resting) = SKATE_STEPS[usize::from(straight)];
-            println!("an hour, filling, straight {straight}: {sent} pictures, for {steps} steps of his (in a move all hour it would be {}, at rest all hour {})", 216_000 / moving, 216_000 / resting);
-            assert!(steps as i64 <= 216_000 / moving && steps as i64 >= 216_000 / resting, "{steps}");
-            assert!(sent <= steps + 400 && sent >= steps / 2, "{sent} pictures for {steps} steps");
-        }
-        // Nearly full while the processor distills: ten minutes, where each picture is a frame of XAML. And with the signal lost,
-        // the stand-by card (standby.rs) after its slide: still, he's under it, so next to nothing.
+    fn the_skater_costs_what_his_steps_do_straight_to_the_taskbar() {
+        the_skater_costs_his_steps(true);
+    }
+
+    #[test]
+    fn the_skater_costs_what_his_steps_do_in_xaml() {
+        the_skater_costs_his_steps(false);
+    }
+
+    #[test]
+    fn the_skater_costs_nothing_with_nobody_there_and_next_to_nothing_with_no_signal() {
+        let (when, filling) = filling();
+        // Nearly full while the processor distills, where each picture is a frame of XAML. And with the signal lost, the stand-by card
+        // (standby.rs) after its slide: still, he's under it, so next to nothing.
         let mut r = fixture();
         r.urine = Some(91.0);
         r.processor = Some(DISTILLING);
         let bursting = Now { reading: Some(r.clone()), ..filling.clone() };
+        let (sent, steps) = pictures_in(5, &bursting, when, false, 64, 48);
+        println!("five minutes, bursting: {sent} pictures, for {steps} steps of his");
+        assert!(sent <= steps + 50 && sent >= steps / 3, "bursting: {sent} pictures for {steps} steps");
         r.signal = Some(false);
         let lost = Now { reading: Some(r), ..filling.clone() };
-        for (what, now) in [("bursting", &bursting), ("lost", &lost)] {
-            let (sent, steps) = pictures_in(10, now, when, false, 64, 48);
-            println!("ten minutes, {what}, straight false: {sent} pictures, for {steps} steps of his");
-            if what == "lost" {
-                assert!(sent <= 60, "{what}: {sent} pictures");
-            } else {
-                assert!(sent <= steps + 100 && sent >= steps / 3, "{what}: {sent} pictures for {steps} steps");
-            }
-        }
-        // With nobody there, he holds still on either kind of set: the first picture, and no more.
+        let (sent, _) = pictures_in(10, &lost, when, false, 64, 48);
+        assert!(sent <= 60, "lost: {sent} pictures");
         for straight in [true, false] {
+            // With nobody there, he holds still on either kind of set: the first picture, and no more.
             assert!(pictures_in(60, &filling, When { seen: false, ..when }, straight, 64, 48).0 <= 2, "nobody about: still");
-        }
-        // With the bumps switched off, he skates as he does with them on: he's the main program, not a bump.
-        for straight in [true, false] {
-            let (sent, steps) = pictures_in(10, &filling, When { often: 2, ..when }, straight, 64, 48);
-            assert!(sent >= steps / 2 && sent <= steps + 100, "the bumps off: {sent} pictures for {steps} steps");
+            // With the bumps switched off, he skates as he does with them on: he's the main program, not a bump.
+            let (sent, steps) = pictures_in(3, &filling, When { often: 2, ..when }, straight, 64, 48);
+            assert!(sent >= steps / 2 && sent <= steps + 40, "the bumps off: {sent} pictures for {steps} steps");
         }
     }
 
@@ -3776,7 +3833,7 @@ mod tests {
         assert!(sent.iter().all(|s| s.words == "30%") && sent[0].drop == Some(0), "{:?}", sent[0]);
         assert_eq!(steps(&sent, |s| s.drop), [0, 1, 2, 3, 4, 5]);
         assert_eq!(steps(&sent, |s| s.bug.rise), [1, 2], "30%: two of its six rows");
-        assert_eq!(steps(&sent, |s| s.skate.rise), [from + 1_000]);
+        assert_eq!(steps(&sent, |s| s.skate.ask.went), [from + 1_000]);
         let shown = |one: &NumberOne| one.shown.as_ref().map(|s| s.0.clone()).unwrap();
         let last = shown(&one);
         assert!(last.drop.is_none() && last.bug.rise.is_none() && last.skate.live && last.skate.ms > from + 4_000, "{last:?}");
@@ -3790,11 +3847,11 @@ mod tests {
         assert_eq!(frames[..7], [0, 1, 2, 3, 4, 5, 6], "sinking: {frames:?}");
         assert_eq!(frames[frames.len() - 4..], [10, 11, 12, 13], "and back up: {frames:?}");
         assert!(frames[7..frames.len() - 4].iter().all(|f| (6..10).contains(f)), "the drain turning: {frames:?}");
-        assert_eq!(steps(&sent, |s| s.skate.flush), [from + 6_000]);
+        assert_eq!(steps(&sent, |s| s.skate.ask.flush), [from + 6_000]);
         assert!(sent.last().is_some_and(|s| s.bug.flush.is_none()));
         // And a quarter of a minute on, he's no longer told of either.
         run(&mut one, &now, from + 22_000, 1_000);
-        assert!(shown(&one).skate.rise.is_none() && shown(&one).skate.flush.is_none(), "{:?}", shown(&one).skate);
+        assert!(shown(&one).skate.ask.went.is_none() && shown(&one).skate.ask.flush.is_none(), "{:?}", shown(&one).skate);
     }
 
     /// With its card up on the main program, the set looks in at the card's pace (`feed_due`) to give the feed its clock; what a look

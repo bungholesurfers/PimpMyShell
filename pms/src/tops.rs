@@ -4,7 +4,7 @@
 //! Nothing's done for it until somebody looks. The TAP says when the pointer has rested on a meter (a named event the daemon
 //! made, then `looking` over the pipe); from then on the daemon looks once at once, again half a second later (a rate needs two
 //! looks), and then about once a second, with the hovered meter's own push where it can; and the moment the tooltip closes, all
-//! of it is dropped (`Watch::stop`). What it looks at, per meter (the note this was built from has how each was found to work):
+//! of it is dropped (`Watch::stop`). What it looks at, per meter:
 //!
 //! - **CPU**: every process's cycles, from the list the system keeps of every process (procs.rs's `Look`, which opens none of
 //!   them), as a share of all the processors; what no process had (interrupts, programs that ended) is the rest. Under a thread's

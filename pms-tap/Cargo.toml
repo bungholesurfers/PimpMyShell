@@ -4,9 +4,6 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
-[lib]
-crate-type = ["cdylib", "rlib"]
-
 [dependencies]
 windows-core = "0.62.2"
 windows = { version = "0.62.2", features = [
@@ -43,6 +40,3 @@ windows-future = "0.3"
 # Set by `cargo xtask pgo-instrument`: an instrumented build, whose TAP can be asked to write its profile (explorer,
 # which it lives in, never exits to have it written).
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(pms_pgo)"] }
-
-[build-dependencies]
-pms-res = { path = "../pms-res" }

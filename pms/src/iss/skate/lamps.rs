@@ -6,15 +6,16 @@
 //!
 //! They come of global illumination: without it, there's nothing to say where it's dark, and they stay off.
 
-use super::super::solid::{Cam, Effect, Haze, LAMP_BRIGHT, LAMP_EDGE, LAMP_FALL, LAMP_FULL, LAMP_REACH, LAMP_WARM, Lamps, Mesh, Rgb, Side, Spot, V3, color, cube, norm, one};
-use super::gi::{Lightmaps, straight};
+use pms_draw::light::{Light, straight};
+use pms_draw::solid::{Cam, Effect, Haze, LAMP_BRIGHT, LAMP_EDGE, LAMP_FALL, LAMP_FULL, LAMP_REACH, LAMP_WARM, Lamps, Mesh, Rgb, Side, Spot, V3, color, cube, norm, one};
+
+use super::gi::Lightmaps;
 use super::rig::{Rig, put};
-use super::super::moon::Light;
 
 /// How dark it is where they come on (the light round his helmet, as a face is lit by day, on average from each way): starting at
 /// `DARK`, and all the way on by `NIGHT`.
-const DARK: f32 = 0.16;
-const NIGHT: f32 = 0.09;
+const DARK: f32 = 0.32;
+const NIGHT: f32 = 0.22;
 /// Where each lamp is on his helmet (its own space: its foot's middle at the origin, its front -z), and which way it points: ahead,
 /// down enough that each beam's middle meets the ground some four metres ahead of him, and a little out.
 const AT: [V3; 2] = [[-0.25, 0.29, -0.12], [0.25, 0.29, -0.12]];
@@ -115,7 +116,7 @@ mod tests {
         let light = light_at(night(), EARTH);
         let (_, baked) = gi::tests::baked(&light);
         for (name, shot) in super::super::tests::in_the_dark(0.0) {
-            let rig = Rig::of(&shot.pose);
+            let rig = shot.him();
             let at = rig.head.pt([0.0, 0.2, 0.0]);
             let k = darkness(&baked, &light, at);
             println!("{name}: at {at:?}, {k:.3}, on {:.2}", on_for(k));
@@ -128,32 +129,35 @@ mod tests {
     fn how_dark_the_park_is() {
         let light = light_at(night(), EARTH);
         let (_, baked) = gi::tests::baked(&light);
-        let places: [(&str, V3); 11] = [
+        let places: [(&str, V3); 13] = [
             ("his spot", [0.0, 1.6, 0.0]),
             ("the vert", [-21.0, 1.6, 31.0]),
-            ("the mini ramp", [13.0, 1.6, 30.0]),
-            ("the back lane", [24.0, 1.6, -3.0]),
-            ("the gap", [-40.0, 1.6, 4.0]),
-            ("the kinked rail", [-19.0, 1.6, -5.5]),
-            ("the street", [-14.0, 1.7, 52.0]),
-            ("the bowl", [39.5, 1.6, 33.5]),
-            ("the kiosk", [-4.6, 1.6, 24.0]),
-            ("the far corner", [44.0, 1.6, 56.0]),
-            ("behind his spot", [0.0, 1.6, -12.0]),
+            ("between the spines", [7.0, 1.6, 30.0]),
+            ("the plaza", [18.0, 2.8, 13.0]),
+            ("the south-west bowl", [-43.0, 1.6, -34.0]),
+            ("the pyramid", [-4.0, 2.7, 15.0]),
+            ("the street", [-14.0, 1.7, 55.0]),
+            ("past the east fence", [64.5, 1.6, 33.5]),
+            ("the kiosk", [-4.6, 1.6, 44.0]),
+            ("the far corner", [64.0, 1.6, 55.0]),
+            ("past the south fence", [0.0, 1.6, -51.0]),
+            // Where his helmet lamps' test has him (skate's `in_the_dark`).
+            ("past the south-east corner", [62.0, 1.6, -47.0]),
+            ("past the south-west corner", [-62.0, 1.6, -46.0]),
         ];
         for (name, at) in places {
             let k = darkness(&baked, &light, at);
             println!("{name}: {k:.3}, on {:.2}", on_for(k));
         }
         let mut grid = String::new();
-        for z in (-14..=56).rev().step_by(4) {
-            for x in (-44..=44).step_by(4) {
+        for z in (-52..=56).rev().step_by(4) {
+            for x in (-64..=64).step_by(4) {
                 let k = darkness(&baked, &light, [x as f32, 1.6, z as f32]);
                 grid.push(match on_for(k) { v if v >= 0.99 => '#', v if v > 0.0 => '+', _ => '.' });
             }
             grid.push('\n');
         }
-        println!("where they're on (# all the way, + some), x -44 to 44 across, z 56 down to -14:\n{grid}");
+        println!("where they're on (# all the way, + some), x -64 to 64 across, z 56 down to -52:\n{grid}");
     }
 
     /// Off by day; on in the dark.

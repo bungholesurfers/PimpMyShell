@@ -12,7 +12,7 @@ fn stamp() -> Option<u64> {
     *STAMP.get_or_init(|| pms::version::built_of(&std::env::current_exe().ok()?.with_file_name("pmsd.exe")))
 }
 
-/// "Built 2026-12-05 03:38 UTC", and how long ago in brackets if it's within the week; None with no pmsd.exe beside this program.
+/// "Built 2001-02-03 04:05 UTC", and how long ago in brackets if it's within the week; None with no pmsd.exe beside this program.
 pub(crate) fn line() -> Option<String> {
     let at = stamp()?;
     let date = pms::version::utc_text(at);

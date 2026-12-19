@@ -129,6 +129,7 @@ fn player_told(which: &str) {
         "no-engine" => 1,
         "no-picture" => 2,
         "stops" => 3,
+        "loses" => 4,
         _ => return,
     };
     engine::FAILS.store(fails, std::sync::atomic::Ordering::Relaxed);

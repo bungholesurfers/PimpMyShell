@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
-use crate::gpu3d::Live;
+use pms_draw::gpu3d::Live;
 
 /// The world's clouds: 1440 by 576, a quarter of a degree a texel, from 180 west to 180 east and 72 north to 72 south.
 pub(crate) const URL: &str = "https://nowcoast.noaa.gov/geoserver/observations/satellite/ows?service=WMS&version=1.3.0&request=GetMap&layers=global_longwave_imagery_mosaic&styles=&crs=EPSG:4326&bbox=-72,-180,72,180&width=1440&height=576&format=image/jpeg";

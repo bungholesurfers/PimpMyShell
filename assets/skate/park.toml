@@ -1,0 +1,147 @@
+# PTV's park: its floodlights (a change here has the park's light worked out again). Metres, x east, z north.
+
+[lights]
+# How tall a floodlight's pole is; and the light a floodlight and a street lamp throw where global illumination's on: as
+# bright as each lights what faces it square on from a metre off, the drawing's 1 being as lit as a face gets by day. Warm white over
+# the park; the street's cool, as its lamps look.
+high = 18.0
+flood = [1080.0, 1030.0, 905.0]
+street = [13.0, 18.0, 24.0]
+# A floodlight's beams: their edge and where each is as bright as it gets, as the cosines of how far off its middle; and how many
+# times as bright as `flood` it is. Wide, for most; long, for the middle, from a long way off over the top of everything.
+wide = { edge = 0.85, full = 0.95, times = 1.0 }
+long = { edge = 0.984, full = 0.995, times = 2.8 }
+
+# The floodlights over the park (as a night skate park has them): each pole's foot, past the park's fences or where the game has it
+# standing (a "flood" among the game's props), the point on the park its head is aimed at, and its beam.
+# A pole holds up a head for each that has its foot. The aims were found by trying a great many, for the light on the ground and the
+# walls to be as even as it goes: most of it as bright as daylight, the middle brightest.
+[[flood]]
+foot = [-60.0, -50.0]
+aim = [-30.3, 1.0, -45.7]
+beam = "wide"
+
+[[flood]]
+foot = [-60.0, -50.0]
+aim = [-46.2, 1.0, -21.7]
+beam = "wide"
+
+[[flood]]
+foot = [19.4, -53.0]
+aim = [-23.8, 1.0, -33.0]
+beam = "wide"
+
+[[flood]]
+foot = [19.4, -53.0]
+aim = [37.9, 1.0, -5.6]
+beam = "wide"
+
+[[flood]]
+foot = [19.4, -53.0]
+aim = [9.7, 1.0, 1.7]
+beam = "long"
+
+[[flood]]
+foot = [66.0, -50.0]
+aim = [60.3, 1.0, -22.5]
+beam = "wide"
+
+[[flood]]
+foot = [66.0, -50.0]
+aim = [35.6, 1.0, -37.6]
+beam = "wide"
+
+[[flood]]
+foot = [66.0, -50.0]
+aim = [18.3, 1.0, 2.3]
+beam = "long"
+
+[[flood]]
+foot = [66.0, -50.0]
+aim = [15.9, 1.0, -39.6]
+beam = "long"
+
+[[flood]]
+foot = [-60.0, -14.0]
+aim = [-12.4, 1.0, -29.3]
+beam = "wide"
+
+[[flood]]
+foot = [-60.0, -14.0]
+aim = [-11.2, 1.0, -2.9]
+beam = "wide"
+
+[[flood]]
+foot = [-60.0, -14.0]
+aim = [-36.1, 1.0, 19.3]
+beam = "wide"
+
+[[flood]]
+foot = [67.0, -13.0]
+aim = [40.1, 1.0, 18.4]
+beam = "wide"
+
+[[flood]]
+foot = [-60.0, 24.0]
+aim = [-57.6, 1.0, 46.0]
+beam = "wide"
+
+[[flood]]
+foot = [66.0, 20.0]
+aim = [63.6, 1.0, 50.1]
+beam = "wide"
+
+[[flood]]
+foot = [-29.5, 51.4]
+aim = [-3.7, 1.0, 14.3]
+beam = "wide"
+
+[[flood]]
+foot = [30.6, 48.4]
+aim = [23.1, 1.0, 4.8]
+beam = "wide"
+
+[[flood]]
+foot = [30.6, 48.4]
+aim = [-4.3, 1.0, 28.4]
+beam = "wide"
+
+[[flood]]
+foot = [-24.5, -19.5]
+aim = [1.6, 1.0, 12.6]
+beam = "wide"
+
+[[flood]]
+foot = [-24.5, -19.5]
+aim = [25.5, 1.0, -19.3]
+beam = "wide"
+
+[[flood]]
+foot = [-57.0, 50.0]
+aim = [-37.7, 1.0, 3.9]
+beam = "wide"
+
+[[flood]]
+foot = [-57.0, 50.0]
+aim = [-18.0, 1.0, 32.5]
+beam = "wide"
+
+[[flood]]
+foot = [62.0, 50.0]
+aim = [45.4, 1.0, 2.9]
+beam = "wide"
+
+[[flood]]
+foot = [62.0, 50.0]
+aim = [25.2, 1.0, 34.0]
+beam = "wide"
+
+[[flood]]
+foot = [51.2, -79.0]
+aim = [30.0, 1.0, -62.0]
+beam = "wide"
+
+[[flood]]
+foot = [51.2, -79.0]
+aim = [39.0, 1.0, -55.0]
+beam = "wide"

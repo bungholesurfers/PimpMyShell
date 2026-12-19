@@ -1,0 +1,11 @@
+[package]
+name = "pms-skate"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# The skating: the level, the skater's physics, and who plays him. No Windows, no drawing and no clock of its own, so that it
+# builds and is tested in a moment (its notes: src/lib.rs). The level's measures are in assets/skate/level.toml.
+[dependencies]
+serde = { version = "1.0.229", features = ["derive"] }
+toml = "1.1.8"

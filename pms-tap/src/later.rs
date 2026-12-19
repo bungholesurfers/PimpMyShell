@@ -1,7 +1,7 @@
 //! Work for later, on two threads kept for the TAP's life, rather than a thread started for each wait.
 //!
 //! Every thread a process starts can cost it for good: NVIDIA's user-mode graphics driver, which Explorer has loaded to draw the
-//! taskbar, keeps 184 bytes of Explorer's heap for each one and never frees them when the thread ends (2026-11-29: 500 threads
+//! taskbar, keeps 184 bytes of Explorer's heap for each one and never frees them when the thread ends (500 threads
 //! that did nothing left 500 such blocks, each pointing into the driver). Explorer runs for days, and the TAP used to start a
 //! thread to wait on for every tooltip, remote, glow and notification picture. So waits are queued here instead: `after` runs a
 //! job once its time has come, `every` runs one again and again until it says to stop, all of them on one thread, in the order

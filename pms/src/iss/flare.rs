@@ -8,7 +8,7 @@
 //! a square root for each pixel near the Sun; most of what's far from it is left as it was.
 
 use super::bumps::Rows;
-use super::solid::{Cam, V3};
+use pms_draw::solid::{Cam, V3};
 
 /// How far past the picture's edge the Sun still pours into it, in halves of the picture (from its middle to the edge being 1).
 const POUR: f32 = 1.4;
@@ -81,6 +81,13 @@ fn smooth(a: f32, b: f32, x: f32) -> f32 {
 fn add(rows: &mut Rows, i: usize, col: [f32; 3], k: f32) {
     let p = &mut rows.px[i];
     *p = std::array::from_fn(|c| (f32::from(p[c]) + col[c] * k).min(255.0) as u8);
+}
+
+/// Whether something as bright as the Sun, the way `dir`, would pour any of its light into a picture `w` by `h` through `cam`, with
+/// nothing in front of it.
+pub(crate) fn reaches(cam: &Cam, dir: V3, w: usize, h: usize) -> bool {
+    let (w, h) = (w as f32, h as f32);
+    seen(cam, dir, w, h).is_some_and(|(at, ahead)| ahead > 0.0 && pouring(at, w, h) > 0.0)
 }
 
 /// The Sun's flare over `rows`, seen through `cam` (the camera the picture was drawn with, at twice its size), the Sun the way

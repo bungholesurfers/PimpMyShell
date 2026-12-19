@@ -1,7 +1,7 @@
 //! A live MPEG-TS stream as a byte stream for Windows' Media Engine (engine.rs), which reads it with its own TS parser: bytes
 //! in the order they came, a read waiting for what hasn't come yet. It can't be sought past, and has no length.
 //!
-//! What Windows' parser does with one (2026-11-26): it reads in blocks of 256 KB, and after a read that gave it less it
+//! What Windows' parser does with one: it reads in blocks of 256 KB, and after a read that gave it less it
 //! goes on from where the next block would start, setting its position there, as if the rest of the block had been read;
 //! and it goes back to the start once after its first look. Waiting for a whole block isn't to be done: a block is 10 s of
 //! a 160p stream, more with its sound taken out, and the picture would start that late and stay that far behind. So where

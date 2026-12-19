@@ -128,7 +128,7 @@ pub struct Weather {
     pub alerts: Vec<Alert>,
     /// Only in the US; empty otherwise.
     pub text: Vec<Period>,
-    /// The place's own offset from UTC, in seconds, as the forecast has it (-28800 on the US west coast in winter): for saying its
+    /// The place's own offset from UTC, in seconds, as the forecast has it (-28800 for a place eight hours behind): for saying its
     /// hours and days as they are there, which needn't be where the PC is. 0 until a forecast's said.
     pub utc_offset: i32,
 }
@@ -136,7 +136,7 @@ pub struct Weather {
 impl Weather {
     /// A believable day, for tests and pictures: the same every time.
     pub fn fixture() -> Weather {
-        const NOON: i64 = 1_764_446_400; // 2025-11-29 20:00 UTC, noon on the US west coast.
+        const NOON: i64 = 1_764_446_400; // 2025-11-29 20:00 UTC, noon eight hours behind.
         Weather {
             place: "Springfield".into(),
             fetched: NOON,

@@ -1,0 +1,153 @@
+# PTV's park as the game has it: what's set by hand of where everything is and how big. The park's drawing and its light are made
+# from the game's level, so a change here moves them too (the light's worked out again for it). Metres, x east, z north; headings in
+# radians, 0 facing east (x), a quarter turn (1.5708) south, -1.5708 north.
+
+# The wall round the park: how far round its curve is, how much straight up on top of that, and how deep its deck; and the big one.
+wall = [3.0, 0.4, 2.0]
+big = [4.2, 0.5, 2.0]
+# How far round its corners are, along the foot.
+corner = 8.0
+# The walls' feet: the west one's, the east one's, the south one's and the north one's.
+west = -51.0
+east = 56.0
+south = -42.0
+north = 42.0
+# Where the big walls are: east of this x and south of this z.
+big_from = [22.5, -14.5]
+
+# The big half pipe: how far round its curves are and how much straight up, its flat, its width (along z); and its middle.
+pipe = [4.0, 0.5, 5.0, 12.0]
+pipe_at = [-21.0, 31.0]
+# The spines: how far round, through how much, and their deck; how wide; and where their feet are.
+spine = [1.9, 1.4, 0.5]
+spine_wide = 8.0
+spines = [[1.0, 30.0], [19.0, 30.0]]
+# A low quarter pipe to turn round in, in the north-west, its back to the west: the middle of its foot, how far round its curve is
+# and through how much, its deck, and how wide.
+little_quarter = [[-26.5, 43.0], 1.9, 1.4, 1.4, 7.0]
+# The divide and the big spine each make a half pipe with the wall behind them, seven or eight metres across the flat: near enough
+# that each time up gives more than the flat takes, so that he's higher every time. The divide, between the middle and the valley:
+# where its north foot is (its middle), and how wide; its deck. The big spine, at the end of the speed line: the same.
+divide = [[-6.0, -26.6], 28.0, 1.0]
+big_spine = [[38.0, -24.6], 22.0, 1.2]
+# The hill: its north foot (its middle), how long its way up is, its top, its way down, how high, how wide.
+hill = [[39.0, 22.0], 7.0, 8.0, 8.0, 3.0, 12.0]
+# The crater: its middle, how far round its foot is, and how far round it goes either side of the west (the rest's its way in).
+crater = [[-37.0, -2.0], 10.0, 2.25]
+# The pyramid: its middle, how long its banks are, how far across its top, and how high.
+pyramid = [[-4.0, 15.0], 2.8, 3.4, 1.1]
+# The plaza: its least x and z, its greatest, and how high; the stairs up to it (the middle of them, how wide, how deep); and the
+# bank down its far side, across from the stairs (how long, how wide).
+plaza = [[14.0, 6.0], [21.0, 20.0], 1.2]
+stairs = [13.0, 6.0, 3.6]
+plaza_bank = [3.8, 8.0]
+# The gap: where its two banks' tops are along x, how long each bank is, how high and how wide; and z.
+gap = [[-38.0, -32.0], 4.0, 1.4, 5.0, -30.0]
+# The railing along the road: from where to where along x, and its z.
+railing = [-36.0, 14.5, 53.4]
+# The lot out the south gate (between the south wall and the big one): its least x and z and its greatest (its north side the
+# walls' backs); a container's width and height (a long one's twelve metres, a short one's six); how wide the banks up onto the
+# roofs, the pallets between them and the quarter are, across the lot (a long container's length, near enough), and how long the
+# angle iron along the roofs' edges over the gap is; the line over the roofs, from the west fence: its middle along x, where its
+# first bank starts along z, how long the banks are, the gap; how high the pallets in the gap are piled; the quarter across the
+# back, to the east fence (its middle along x, its foot along z); and the ledge of pallets down the east side (its north end, how
+# long, how high, how wide).
+lot = [[20.0, -82.0], [48.0, -47.0]]
+box = [2.44, 2.59]
+lot_wide = 12.2
+angle_iron = 11.6
+roofs = [26.1, -57.0, 3.4, 2.2]
+piled = 1.2
+lot_quarter = [41.9, -74.8]
+pallets = [[43.8, -58.5], 6.0, 0.48, 1.2]
+# A rail's height over what it stands on, where nothing else is said.
+rail_high = 0.5
+
+# Where he's let go of at the start, and where he comes back on: standing, and the heading he faces.
+starts = [[[-36.0, 21.0], 3.1415927], [[39.0, 38.0], 1.5707964], [[-8.0, 46.0], 1.2], [[6.0, 5.0], 2.6], [[-9.0, -8.0], 0.4], [[22.0, 24.0], -2.4], [[-26.0, -3.0], 3.1415927], [[10.0, -36.0], -0.2]]
+# Open ground, here and there about the park: where somebody with nothing in reach sets off toward.
+open = [[3.0, 6.0], [10.0, 24.0], [-40.0, 21.0], [-37.0, -2.0], [-23.0, -15.0], [-24.0, -32.0], [11.0, -29.0], [22.0, -33.0], [39.0, -10.0], [50.5, 2.0], [26.0, -73.0], [35.5, -61.0]]
+
+# The walls, each along one side (south, west, east or north): from where to where along it, and whether it's a big one. Behind each
+# one's deck a fence: nobody goes off the back.
+walls = [
+    ["south wall", "south", -43.0, -17.0, false],
+    ["south wall", "south", -13.0, 20.0, false],
+    ["big wall", "south", 25.0, 48.0, true],
+    ["west wall", "west", -34.0, -20.0, false],
+    ["far west wall", "west", 15.0, 34.0, false],
+    ["big east wall", "east", -34.0, -17.0, true],
+    ["east wall", "east", -12.0, 34.0, false],
+    ["north wall", "north", 14.0, 48.0, false],
+    ["north-west wall", "north", -43.0, -35.0, false],
+]
+# A gate across each gap that people come in by, behind the decks: which side, from where to where along it.
+gates = [["south", -17.0, -13.0], ["east", -17.0, -12.0], ["west", -20.0, 15.0]]
+
+# Boxes to grind and pads to manual: their name, their near end (x, z), their heading, how long, how high and how wide.
+blocks = [
+    ["south pad", [-24.0, -8.0], 0.0, 8.0, 0.24, 2.6],
+    ["south ledge", [10.0, -9.0], 0.0, 9.0, 0.48, 1.2],
+    ["long ledge", [-8.0, 23.4], 0.0, 12.0, 0.36, 0.7],
+    ["north pad", [2.0, 39.4], 0.0, 6.0, 0.24, 2.4],
+    ["yard pad", [-29.0, -36.5], 0.0, 8.0, 0.24, 2.6],
+    ["yard ledge", [-43.0, -22.0], 0.0, 10.0, 0.42, 1.0],
+    ["valley pad", [11.0, -35.0], 0.0, 8.0, 0.24, 2.6],
+    ["north ledge", [24.0, 38.5], 0.0, 9.0, 0.45, 0.9],
+    ["east ledge", [31.0, -3.0], -1.5707964, 11.0, 0.45, 0.9],
+    ["crater ledge", [-24.5, -5.0], -1.5707964, 8.0, 0.4, 0.9],
+    ["promenade", [-27.0, 51.0], 0.0, 10.0, 0.42, 0.8],
+    ["promenade", [-13.0, 51.0], 0.0, 10.0, 0.42, 0.8],
+    ["promenade", [1.0, 51.0], 0.0, 10.0, 0.42, 0.8],
+]
+
+# Rails, from where to where (x, height, z): a flat one, a round bar, a kinked one (in three); one out toward the crater, at a slant;
+# and out in the open, where they are on the way from one ramp to another. The pipeline along the valley; the I-beam in the lot.
+rails = [
+    ["flat rail", [-22.0, 0.5, 1.0], [-13.0, 0.5, 1.0]],
+    ["round bar", [12.0, 0.38, 0.0], [21.0, 0.38, 0.0]],
+    ["kinked rail", [9.5, 0.95, 36.2], [12.0, 0.95, 36.2]],
+    ["kinked rail", [12.0, 0.95, 36.2], [14.5, 0.45, 36.2]],
+    ["kinked rail", [14.5, 0.45, 36.2], [17.5, 0.45, 36.2]],
+    ["west rail", [-24.0, 0.5, 9.0], [-17.0, 0.5, 14.0]],
+    ["east rail", [50.0, 0.5, 8.0], [50.0, 0.5, 20.0]],
+    ["south rail", [-10.0, 0.5, -12.5], [-1.0, 0.5, -12.5]],
+    ["plaza rail", [24.0, 0.42, 25.0], [30.0, 0.42, 18.0]],
+    ["crater rail", [-21.0, 0.42, -14.0], [-28.0, 0.42, -18.0]],
+    ["north rail", [27.0, 0.5, 27.0], [32.0, 0.5, 33.0]],
+    ["far west rail", [-45.0, 0.5, 21.0], [-36.0, 0.5, 21.0]],
+    ["big rail", [32.0, 0.6, -17.0], [44.0, 0.6, -17.0]],
+    ["pipeline", [-16.0, 0.55, -38.2], [6.0, 0.55, -38.2]],
+    ["beam rail", [39.0, 0.55, -60.5], [39.0, 0.55, -70.5]],
+]
+
+# What people have put in the park, that isn't for skating but stands in the way: what it is, where its middle is (x, z), how far it
+# goes along x and z from there, how it's turned, and how high. Mostly along the north, where they sit and watch; whoever draws them
+# draws them here. By his spot, what the music comes out of; the lights' poles, over the tables and round to the bench; banners; three
+# of the floodlights (assets/skate/park.toml has them where they're drawn); and in the gap, a rover.
+props = [
+    ["flag", [-1.45, 4.5], [0.12, 0.12], 0.0, 3.0],
+    ["kiosk", [-5.0, 46.6], [1.6, 1.1], 3.1415927, 2.6],
+    ["picnic", [-11.6, 45.2], [0.9, 0.8], 0.2, 0.75],
+    ["picnic", [-14.6, 47.0], [0.9, 0.8], -0.1, 0.75],
+    ["machines", [-2.1, 46.6], [0.95, 0.4], 0.0, 1.9],
+    ["bench", [0.4, 46.4], [1.1, 0.25], 0.0, 0.45],
+    ["pod", [-18.2, 48.4], [0.6, 0.6], 0.0, 2.4],
+    ["cart", [3.6, 47.4], [1.35, 0.6], 0.0, 2.2],
+    ["boards", [6.2, 46.8], [0.8, 0.3], 0.0, 1.0],
+    ["bikes", [-1.8, 49.0], [1.2, 0.4], 0.0, 1.0],
+    ["rules", [8.2, 48.6], [0.9, 0.1], 0.0, 2.2],
+    ["bin", [-8.6, 44.8], [0.28, 0.28], 0.0, 0.9],
+    ["bin", [1.9, 48.8], [0.28, 0.28], 0.0, 0.9],
+    ["sofa", [28.8, 11.9], [0.45, 1.0], 0.0, 0.8],
+    ["boombox", [-3.1, 4.7], [0.34, 0.2], 0.0, 0.75],
+    ["lander", [-9.6, 48.8], [1.35, 1.35], 0.0, 1.6],
+    ["pole", [-16.9, 44.6], [0.06, 0.06], 0.0, 3.5],
+    ["pole", [-7.3, 45.5], [0.06, 0.06], 0.0, 3.5],
+    ["pole", [2.0, 44.7], [0.06, 0.06], 0.0, 3.5],
+    ["banner", [9.8, 45.6], [0.08, 0.08], 0.0, 6.0],
+    ["flood", [-29.5, 51.4], [0.3, 0.3], 0.0, 18.0],
+    ["flood", [30.6, 48.4], [0.3, 0.3], 0.0, 18.0],
+    ["flood", [-24.5, -19.5], [0.3, 0.3], 0.0, 18.0],
+    ["parked", [-35.0, -30.0], [1.55, 1.05], 0.0, 1.4],
+]

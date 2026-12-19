@@ -359,7 +359,7 @@ pub(crate) fn parts(kind: Kind, px: f64, sky: Option<&[(String, f32, f32)]>) -> 
     };
     let (sky_layer, planets_layer, sea, float) = (layer()?, layer()?, layer()?, layer()?);
     let mut planets = Vec::new();
-    // The biggest first, so that a small one that's near a big one in the sky (Mars by Jupiter, late in 2026) is in front.
+    // The biggest first, so that a small one that's near a big one in the sky (Mars passing Jupiter, say) is in front.
     let mut by_size = PLANETS;
     by_size.sort_by(|a, b| b.2.total_cmp(&a.2));
     for (name, file, wide, tall, across, down) in by_size {

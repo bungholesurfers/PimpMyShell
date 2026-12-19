@@ -10,7 +10,7 @@
 //! People send these files to others, so no line keeps the Windows user name: see `redact`.
 //!
 //! Each line starts with when, `stamp`: UTC, to the millisecond, as RFC 3339 (ISO 8601's profile for the internet) writes it:
-//! `2026-11-09T18:21:33.512Z`. It sorts as text, and means the same hour whatever the clocks did: and unlike local time with
+//! `2001-02-03T04:05:06.789Z`. It sorts as text, and means the same hour whatever the clocks did: and unlike local time with
 //! its offset, it doesn't say where in the world the PC is, in a log someone may post.
 
 use std::io::Write;

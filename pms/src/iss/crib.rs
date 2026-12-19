@@ -10,7 +10,7 @@ use std::sync::LazyLock;
 
 use super::bumps::{CAN, P_FULL, PEE, Pose, Prop, Rows, SIGNED, Sc, TANK, WHITE, astronaut, drop_from_foot, rest_cam, scrawl, sky, solid, with};
 use super::reel::{self, Reel, Water};
-use super::solid::{Cam, Ctx, Effect, Frame, Mat, Mesh, Rgb, Side, V3, add, all, at, color, cube, ease, lerp, mix, mul, noise, norm, one, only, place, shade, textured};
+use pms_draw::solid::{Cam, Ctx, Effect, Frame, Mat, Mesh, Rgb, Side, V3, add, all, at, color, cube, ease, lerp, mix, mul, noise, norm, one, only, place, shade, textured};
 use super::throne::{Kit, MAUVE, commode};
 use super::{Now, metal, news};
 use crate::lang::ptv_shows as t;
@@ -58,7 +58,7 @@ pub(super) fn checks(_: &Ctx, _: [i32; 2], _u: f32, _v: f32, o: V3) -> Rgb {
 }
 
 /// A room of the station, the camera in it, its walls as `wall` says.
-fn module(wall: super::solid::Tex, floor: super::solid::Tex) -> Mesh {
+fn module(wall: pms_draw::solid::Tex, floor: pms_draw::solid::Tex) -> Mesh {
     let w = textured(wall);
     let mut m = cube([-1.4, -0.1, -3.0], [1.4, 0.0, 4.0], only(Side::Top, textured(floor)), false);
     m.extend(cube([-1.4, 2.3, -3.0], [1.4, 2.4, 4.0], only(Side::Bottom, textured(module_wall)), false));
@@ -197,8 +197,8 @@ pub(super) fn heart_in(fr: &mut Frame, x: f32, y: f32, r: f32, col: Rgb) {
 
 /// A beam from `a` to `b`, `r` either side of its middle line, of `mat`: a robot arm's boom, a strut.
 pub(super) fn beam(a: V3, b: V3, r: f32, mat: Mat) -> Mesh {
-    let d = super::solid::sub(b, a);
-    let long = super::solid::dot(d, d).sqrt().max(1e-4);
+    let d = pms_draw::solid::sub(b, a);
+    let long = pms_draw::solid::dot(d, d).sqrt().max(1e-4);
     let n = mul(d, 1.0 / long);
     let rot = [n[1].clamp(-1.0, 1.0).acos(), n[0].atan2(n[2]), 0.0];
     place(&cube([-r, 0.0, -r], [r, long, r], all(mat), false), [1.0; 3], rot, a)
@@ -768,8 +768,8 @@ fn robot(t: f32) -> Mesh {
     let (white, joint) = (color([232, 232, 236]), color([150, 152, 166]));
     let (base, elbow) = ([-2.4, -2.2, 0.0], [-0.9, -0.55, -0.4]);
     let wave = 0.3 * (t * 4.0).sin();
-    let wrist = add(elbow, super::solid::turn([1.0, 0.95, -0.1], [0.0, 0.0, wave]));
-    let up = norm(super::solid::turn([0.2, 1.0, 0.0], [0.0, 0.0, wave * 1.8]));
+    let wrist = add(elbow, pms_draw::solid::turn([1.0, 0.95, -0.1], [0.0, 0.0, wave]));
+    let up = norm(pms_draw::solid::turn([0.2, 1.0, 0.0], [0.0, 0.0, wave * 1.8]));
     let palm = add(wrist, mul(up, 0.42));
     let mut m = beam(base, elbow, 0.17, white);
     m.extend(beam(elbow, wrist, 0.15, white));
@@ -940,7 +940,7 @@ fn cupola(sc: &Sc, t: f32, when: f32, c: &Ctx) -> Rows {
     let pose = news::Pose { nod: -0.6, tilt: 0.15, ..news::Pose::default() };
     let (side, ahead) = (norm([look[2], 0.0, -look[0]]), norm([look[0], 0.0, look[2]]));
     let host: Mesh = place(&news::host(&MELLOW_HOME, &pose), [1.0; 3], [0.0, a + PI / 2.0, 0.0], add(add(add(eye, mul(side, -0.45)), mul(ahead, 0.55)), [0.0, -2.45, 0.0]));
-    let shadow: Mesh = host.into_iter().map(|f| super::solid::Face { mat: color([8, 8, 12]).unlit(), ..f }).collect();
+    let shadow: Mesh = host.into_iter().map(|f| pms_draw::solid::Face { mat: color([8, 8, 12]).unlit(), ..f }).collect();
     fr.draw(&shadow, &cam, 1.0, c);
     reel::fisheye(&mut fr, LENS * 0.6);
     let mut rows = reel::done(&fr, sc);

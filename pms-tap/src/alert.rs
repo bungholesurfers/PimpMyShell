@@ -514,7 +514,7 @@ pub fn follow() {
 thread_local! {
     /// The alert while no app has the mic: built once, put away hidden, and shown again when one does (in the same color).
     /// Taken apart and built again for every call, as it once was, it left all its composition objects in Explorer's memory
-    /// for good each time (a visual once on screen is never freed, stage.rs): ~17 KB a call (2026-11-17).
+    /// for good each time (a visual once on screen is never freed, stage.rs): ~17 KB a call.
     static PARKED: RefCell<Option<Alert>> = const { RefCell::new(None) };
 }
 

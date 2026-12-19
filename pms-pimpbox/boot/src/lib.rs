@@ -1049,8 +1049,25 @@ pub mod gpu {
                     let _ = std::fs::remove_file(&first);
                 }
             }
+            // And what was kept before goes: an earlier version's, or the other lettering's (one PC has one at a time, Windows'
+            // fonts or the dots), which would only pile up. Its own files by the shape of their names, and nothing else there.
+            for entry in std::fs::read_dir(kept).into_iter().flatten().flatten() {
+                let path = entry.path();
+                if kept_boot(&entry.file_name().to_string_lossy()) && path != *to_vs && path != *to_ps && entry.file_type().is_ok_and(|t| t.is_file()) {
+                    let _ = std::fs::remove_file(path);
+                }
+            }
         }
         Ok((vs, ps, Some(took)))
+    }
+
+    /// Whether `called` is a boot shader kept compiled, whatever version or lettering it's of: `boot-<16 hex>-<flags>.vs` or
+    /// `.ps`, or one being written (`.<pid>-writing`).
+    fn kept_boot(called: &str) -> bool {
+        let Some((name, tail)) = called.strip_prefix("boot-").and_then(|rest| rest.split_once('.')) else { return false };
+        let Some((hash, flags)) = name.split_once('-') else { return false };
+        let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+        hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit()) && digits(flags) && (tail == "vs" || tail == "ps" || tail.strip_suffix("-writing").is_some_and(digits))
     }
 
     /// Whether the shader for `boot` is kept compiled in the folder `kept`: whether showing it means compiling it first.
@@ -1261,8 +1278,17 @@ pub mod gpu {
             let kept = std::env::temp_dir().join(format!("pimpbox-boot-test-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&kept);
             assert!(!is_kept(&Boot::new(), &kept));
+            // An earlier version's pair, and something that isn't the console's.
+            std::fs::create_dir_all(&kept).unwrap();
+            let (older, other) = (["boot-0123456789abcdef-4.vs", "boot-0123456789abcdef-4.ps"], "boot-notes.txt");
+            for name in older.iter().chain([&other]) {
+                std::fs::write(kept.join(name), b"x").unwrap();
+            }
             let (mut first, took) = Gpu::cached(Boot::new(), &kept).expect("a graphics card");
             assert!(took.is_some() && is_kept(&Boot::new(), &kept), "compiled, and kept");
+            assert!(older.iter().all(|name| !kept.join(name).exists()), "the earlier one's gone");
+            assert!(kept.join(other).exists(), "and nothing else");
+            assert!(kept_boot("boot-0123456789abcdef-4.1234-writing") && !kept_boot("boot-0123456789abcdef-4.png") && !kept_boot("boot-01234-4.vs"));
             let (mut again, took) = Gpu::cached(Boot::new(), &kept).expect("a graphics card");
             assert!(took.is_none(), "taken from where it's kept, the second time");
             let (mut a, mut b) = (vec![0; W * H], vec![0; W * H]);
@@ -1291,7 +1317,7 @@ pub mod gpu {
         #[test]
         fn a_card_let_go_of_is_gone_with_all_it_had() {
             // The console plays it before every game, its shader taken from where it's kept: a shader made twice into the one
-            // out-parameter held the device for good, with a driver's threads and memory (611 threads after a day of ATTRACT).
+            // out-parameter held the device for good, with a driver's threads and memory (hundreds of threads after a day of ATTRACT).
             let kept = std::env::temp_dir().join(format!("pimpbox-boot-let-go-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&kept);
             for (time, size) in [("compiled", (W, H)), ("kept", (W, H)), ("kept, at another size too", (640, 480))] {

@@ -28,7 +28,7 @@ pub struct BaseValueSource(pub i32);
 /// gives them away ("the contract is that we are giving ownership of these strings to the callback", WinUI's
 /// LiveVisualTree.cpp, which passes `element.release()`): so they're `BSTR`s, which free themselves when they're dropped.
 /// Held as the caller's (as they once were, in `ManuallyDrop`), all four of every element that ever came into the taskbar's
-/// tree stayed in Explorer's memory: its type's name and three empty strings, about 130 bytes each element (2026-11-16).
+/// tree stayed in Explorer's memory: its type's name and three empty strings, about 130 bytes each element.
 #[repr(C)]
 pub struct SourceInfo {
     pub FileName: BSTR,

@@ -20,7 +20,7 @@ use std::sync::{LazyLock, Mutex};
 
 use super::bumps::{Rows, Sc, halved, solid, sunburst};
 use super::look::{self, Scene};
-use super::solid::{Ctx, Mesh, Rgb, Side, all, color, cube, ease, noise, one, place, shade, textured};
+use pms_draw::solid::{Ctx, Mesh, Rgb, Side, all, color, cube, ease, noise, one, place, shade, textured};
 use super::{Bump, DISTILLING, NEARLY_FULL, Now, Tank, plan};
 use crate::lang::ptv_news as t;
 use crate::tv::{Canvas, glyph};
@@ -460,7 +460,7 @@ pub(super) fn chrome(v: f32) -> Rgb {
     let v = v.clamp(0.0, 1.0);
     let i = STOPS.iter().rposition(|(at, _)| *at <= v).unwrap_or(0).min(STOPS.len() - 2);
     let ((a, ca), (b, cb)) = (STOPS[i], STOPS[i + 1]);
-    super::solid::mix(ca, cb, (v - a) / (b - a))
+    pms_draw::solid::mix(ca, cb, (v - a) / (b - a))
 }
 
 /// `text` at `d` pixels a dot, its top left at (`x`, `y`): chrome, edged in `edge`, and, `spiked`, a point up off each letter's
@@ -590,7 +590,7 @@ pub(super) fn tank_picture(scene: &Scene, w: i64, h: i64, ground: (Rgb, Rgb), ro
     }
     let mut px = vec![0u8; w * h * 4];
     for (y, row) in px.chunks_exact_mut(w * 4).enumerate() {
-        let c = super::solid::mix(ground.0, ground.1, (y as f32 + 0.5) / h as f32);
+        let c = pms_draw::solid::mix(ground.0, ground.1, (y as f32 + 0.5) / h as f32);
         row.as_chunks_mut::<4>().0.iter_mut().for_each(|p| *p = [c[2], c[1], c[0], 255]);
     }
     // Where there's room for it at a dot (the smallest set's box is 24 by 18): a picture smaller than any set's has its ground alone.
@@ -1129,8 +1129,8 @@ static MIC: LazyLock<Mesh> = LazyLock::new(|| {
 fn remote(sc: &Sc, tank: f32, jolt: bool, nod: bool, take: i64) -> Rows {
     use super::bumps::{Pose as Suit, Prop, TANK, astronaut, held, sky};
     let w = super::reel::handheld(take as f32 * 1.37, 1.0);
-    let cam = sc.cam(super::solid::add([0.2, 0.25, -2.75], super::solid::mul(w, 2.5)), [0.15, 0.12, 0.0], 45.0);
-    let mut fr = sc.frame(sky(&cam, Some(super::solid::norm([0.15, -0.85, 0.4])), 0.95));
+    let cam = sc.cam(pms_draw::solid::add([0.2, 0.25, -2.75], pms_draw::solid::mul(w, 2.5)), [0.15, 0.12, 0.0], 45.0);
+    let mut fr = sc.frame(sky(&cam, Some(pms_draw::solid::norm([0.15, -0.85, 0.4])), 0.95));
     let a = 1.75;
     let pose = Suit { yaw: -0.25, arms: [(a, 0.1), (0.35, 0.25)], prop: Prop::None, nod: if jolt { 0.3 } else if nod { -0.12 } else { 0.0 }, spin: (0.0, if jolt { 0.2 } else { 0.05 }), legs: Some([(0.25, -0.4), (-0.1, -0.2)]), ..Suit::default() };
     let pos = [-0.55, -0.85 + if jolt { 0.12 } else { 0.0 }, -0.2];

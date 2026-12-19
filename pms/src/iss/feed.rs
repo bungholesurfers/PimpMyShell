@@ -380,7 +380,10 @@ impl Feeder {
     pub fn new() -> Feeder {
         let mut px = vec![0u8; SCREEN_W * SCREEN_H * 4];
         px.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p[3] = 255);
-        Feeder { px, shown: None, twin: None, gpu: Some(Box::default()), bug: None, left: Vec::new(), wiped: None, live: None, side: Side::default() }
+        // Its shaders begun on, while whatever it draws first doesn't need them yet.
+        let mut gpu = Some(Box::new(super::gpu::renderer()));
+        super::gpu::drawing_with(&mut gpu, || ());
+        Feeder { px, shown: None, twin: None, gpu, bug: None, left: Vec::new(), wiped: None, live: None, side: Side::default() }
     }
 
     /// Its graphics card ready to draw, for a test or a bench: whether it is.
@@ -568,9 +571,9 @@ impl Feeder {
                 Some(whole)
             }
             Moment::Bump { serial, recipe, ms, .. } => {
-                // The main program as it last was, for its live box beside the bump.
+                // The main program as it last was, for its live box beside the bump, its captions off: what UP NEXT said is on now.
                 if let Some((scene, at, _)) = self.shown.take() {
-                    self.live = Some((scene, at));
+                    self.live = Some((scene.uncaptioned(), at));
                 }
                 // Another bump, or the same played again from its start: its twin, the set's own if it made one, or one made now.
                 let new = self.twin.as_ref().is_none_or(|(s, at, _)| s != serial || at > ms);
@@ -607,9 +610,8 @@ impl Feeder {
                 // Asked again for the same moment of it (as the live box goes on), it's as it was.
                 let px = &mut self.side.bump;
                 let drew = if step == 0 && !new { None } else { super::gpu::drawing_with(&mut self.gpu, || super::bumps::graphics_within(80, || twin.frame(step, &mut Canvas { w: SCREEN_W, h: SCREEN_H, px }))) };
-                // The main program, live: while somebody's there to see him, the skater at the card's clock (his moves are the
-                // clock's, so the scene as it was carries on), the set's own graphics as they were; its bug left out: the screen's
-                // is the bump's.
+                // The main program, live: while somebody's there to see him, the skater at the card's clock (the game goes on,
+                // and his score with it), the set's own graphics as they were; its bug left out: the screen's is the bump's.
                 let card = Self::card_ms(&mut self.gpu, scene);
                 let moved = self.side.main_at != Some(card) || self.side.main.len() != self.px.len();
                 if moved {
@@ -618,7 +620,7 @@ impl Feeder {
                     }
                     let mut now = scene.clone();
                     if now.skate.live && now.slide.is_none() {
-                        now.skate.ms = now.skate.ms.max(card);
+                        now.skate.on_to(card);
                     }
                     let main = &mut self.side.main;
                     let _ = super::fine::drawing(None, || super::badge::held(|| Self::paint_main(&mut self.gpu, main, &now, *live_at, card)));
@@ -659,14 +661,8 @@ fn union(a: Rect, b: Rect) -> Rect {
 /// What the card says is on at `m`: the main program, or what PTV calls what's playing (UP NEXT's name for it).
 pub(crate) fn about(m: &Moment) -> String {
     match m {
-        Moment::Main(..) => crate::feed::about(crate::lang::pimper::CLIP_ISS.t(), 37),
-        Moment::Bump { recipe, .. } => {
-            let which = match recipe.due {
-                Due::Bump(kind) => 0x100 + kind.index() as u32,
-                Due::Show(i) => 0x200 + i as u32,
-            };
-            crate::feed::about(&super::full_name(recipe.due.title()), which)
-        }
+        Moment::Main(..) => crate::feed::about(crate::lang::pimper::CLIP_ISS.t()),
+        Moment::Bump { recipe, .. } => crate::feed::about(&super::full_name(recipe.due.title())),
     }
 }
 
@@ -1495,6 +1491,69 @@ mod tests {
         fresh.draw(&main_at(&scene, 0));
         let off = f.pixels().iter().zip(fresh.pixels()).filter(|(a, b)| a.abs_diff(**b) > 2).count();
         assert!(off < f.pixels().len() / 2000, "{off} bytes off");
+        super::super::TEST_NOW.with(|t| t.set(None));
+    }
+
+    /// The skater in the live box beside a bump goes on as he does on the whole screen, his score too: his box is the main program as
+    /// it'd be drawn at that moment, not as the set last had it.
+    #[test]
+    fn the_skater_goes_on_in_the_live_box_beside_a_bump() {
+        use super::super::skate::{Ask, Moment as Skate};
+        let at = 1_795_000_000_000i64;
+        let clock = |ms: i64| super::super::TEST_NOW.with(|t| t.set(Some(super::super::When { day: 20_000, hour: 3, second: 100, often: 0, seen: true, back: (0, 0), now_ms: ms as u64 })));
+        let recipe = Arc::new(tests_recipe(Due::Bump(super::super::bumps::Kind::ALL[0]), &Now { online: true, ..Now::default() }));
+        // As a set has it: the moment with the park as the set showed it.
+        let scene = |ms: i64| look::Scene { words: "57%".into(), level: 57.0, skate: Skate::live(ms, Ask::default(), None, None), ..look::Scene::default() };
+        let mut f = Feeder::new();
+        clock(at);
+        f.draw(&main_at(&scene(at), 0));
+        for ms in [100, 1_000, 2_000] {
+            clock(at + ms);
+            f.draw(&Moment::Bump { serial: 1, recipe: recipe.clone(), ms, set: (85, 48) });
+        }
+        let boxed = f.side.main.clone();
+        let mut whole = |ms: i64| {
+            clock(at + ms);
+            let (mut px, scene) = (vec![0u8; boxed.len()], scene(at + ms));
+            let card = Feeder::card_ms(&mut f.gpu, &scene);
+            super::super::fine::drawing(None, || super::super::badge::held(|| Feeder::paint_main(&mut f.gpu, &mut px, &scene, 0, card)));
+            boxed.iter().zip(&px).filter(|(a, b)| a.abs_diff(**b) > 8).count()
+        };
+        let (now, then) = (whole(2_000), whole(0));
+        super::super::TEST_NOW.with(|t| t.set(None));
+        assert!(now * 20 < then, "{now} bytes off him now, {then} off him as the bump began");
+    }
+
+    /// UP NEXT is off the live box as what it called begins, its tab and what it lit on the bottom line: the box is the main program
+    /// with no captions, whatever it had up.
+    #[test]
+    fn up_next_is_off_the_live_box_once_its_on() {
+        use crate::lang::ptv as p;
+        let at = 1_795_000_000_000i64;
+        let clock = |ms: i64| super::super::TEST_NOW.with(|t| t.set(Some(super::super::When { day: 20_000, hour: 3, second: 100, often: 0, seen: true, back: (0, 0), now_ms: ms as u64 })));
+        let recipe = Arc::new(tests_recipe(Due::Bump(super::super::bumps::Kind::ALL[0]), &Now { online: true, ..Now::default() }));
+        let stats = look::Stats { waste: Some(81), drink: Some(67), ..Default::default() };
+        let plain = look::Scene { words: "57%".into(), level: 57.0, stats: stats.clone(), ..look::Scene::default() };
+        let up_next = look::Card { kicker: Some(p::UP_NEXT.t().into()), line: p::SHOW_NEWS.t().into(), bug: true };
+        let boxed = |scene: &look::Scene| {
+            let mut f = Feeder::new();
+            clock(at);
+            f.draw(&main_at(scene, 0));
+            let whole = f.px.clone();
+            clock(at + 100);
+            f.draw(&Moment::Bump { serial: 1, recipe: recipe.clone(), ms: 100, set: (85, 48) });
+            (whole, f.side.main.clone())
+        };
+        let (bare, bare_box) = boxed(&plain);
+        for scene in [
+            look::Scene { lower: Some(up_next.clone()), call: Some(look::CALL_FRAMES - 1), ..plain.clone() },
+            look::Scene { lower: Some(look::Card { kicker: None, line: "WASTE 81%".into(), bug: false }), stats: look::Stats { spot: Some(look::Stat::Waste), ..stats.clone() }, ..plain.clone() },
+            look::Scene { credit: Some(vec!["HEAVY ROTATION".into(), "PTV RECORDS".into()]), ..plain.clone() },
+        ] {
+            let (whole, beside) = boxed(&scene);
+            assert!(whole != bare, "it was up before the break");
+            assert!(beside == bare_box, "still up in the box: {:?} {:?}", scene.lower, scene.credit);
+        }
         super::super::TEST_NOW.with(|t| t.set(None));
     }
 

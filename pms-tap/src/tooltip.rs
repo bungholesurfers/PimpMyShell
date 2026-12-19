@@ -365,6 +365,11 @@ pub fn set_zones(specs: Vec<ZoneSpec>) {
                     Ok(())
                 })))
                 .map_err(w)?;
+                el.DoubleTapped(&pms_xaml::DoubleTappedEventHandler::new(move |_, _| crate::guard(|| {
+                    double_tapped(i);
+                    Ok(())
+                })))
+                .map_err(w)?;
                 el.PointerMoved(&moved).map_err(w)?;
                 el.PointerExited(&PointerEventHandler::new(move |_, _| crate::guard(|| {
                     leave(i);
@@ -402,12 +407,44 @@ pub fn set_zones(specs: Vec<ZoneSpec>) {
     }
 }
 
-/// A click in zone `i`: a screen wants to know.
+/// The last click on a zone, by number: it's said to its screen once a double click's had its time to come, and not if one has.
+static CLICK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// A click in zone `i`: a screen wants to know, once it's sure it isn't the first of a double click (which opens Twaterama: a TV's
+/// click changes its channel, and mustn't as Twaterama opens on it). So a click's said the double-click time late.
 fn tapped(i: usize) {
+    use std::sync::atomic::Ordering;
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetDoubleClickTime() -> u32;
+    }
     let meter = TIPS.with_borrow(|s| s.as_ref().and_then(|t| t.zones.get(i)).map(|z| z.meter));
     if let Some(source) = meter.and_then(crate::meters::screen_source) {
         crate::remote::clicked();
-        crate::screen::click(&source);
+        let this = CLICK.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        let wait = Duration::from_millis(u64::from(unsafe { GetDoubleClickTime() }).clamp(100, 900));
+        let said = source.clone();
+        let waits = crate::later::after(wait, move || {
+            crate::meters::on_ui(move || {
+                if CLICK.load(Ordering::Relaxed) == this {
+                    crate::screen::click(&said);
+                }
+            });
+        });
+        // With nothing to wait on, at once, as a click always was.
+        if !waits {
+            crate::screen::click(&source);
+        }
+    }
+}
+
+/// A double click in zone `i`: its screen's TWATERAMA key, which what draws it may take as it will (a Twatch TV opens Twaterama
+/// on itself). Its first click (`tapped`) is taken back: it's no click.
+fn double_tapped(i: usize) {
+    CLICK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let meter = TIPS.with_borrow(|s| s.as_ref().and_then(|t| t.zones.get(i)).map(|z| z.meter));
+    if let Some(source) = meter.and_then(crate::meters::screen_source) {
+        crate::screen::press(&source, pms_screen::Button::Twaterama);
     }
 }
 

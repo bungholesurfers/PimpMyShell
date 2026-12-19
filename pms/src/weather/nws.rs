@@ -199,7 +199,7 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
-/// A time as the service writes it, `2026-11-29T18:00:00-06:00` (or with `Z`, or a fraction of a second), as seconds since 1970.
+/// A time as the service writes it, `2001-02-03T18:00:00-06:00` (or with `Z`, or a fraction of a second), as seconds since 1970.
 pub fn seconds(text: &str) -> Option<i64> {
     let t = text.trim();
     let b = t.as_bytes();

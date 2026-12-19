@@ -206,7 +206,7 @@ impl Feeder {
     pub fn about(m: Moment) -> String {
         let (n, f) = (m.tick.div_euclid(LOOP_TICKS), m.tick.rem_euclid(LOOP_TICKS));
         let ms = super::tick_ms(f);
-        crate::feed::about(&clip(n, ms), clip_number(n, ms))
+        crate::feed::about(&clip(n, ms))
     }
 }
 
@@ -258,16 +258,6 @@ pub(super) fn clip(n: i64, ms: i64) -> String {
         Seg::Open | Seg::Rant | Seg::Cutaways(_) | Seg::Bumper => [t::TITLE_1, t::TITLE_2],
     };
     format!("{} {}", a.t(), b.t())
-}
-
-/// Which clip that is, as a number (for its bit rate): the loop's, and the part's (in a break, the ad's).
-pub(super) fn clip_number(n: i64, ms: i64) -> u32 {
-    let (seg, at, start) = show::segment(ms);
-    let start = match seg {
-        Seg::Break(_) => start + super::breaks::part_start(at),
-        _ => start,
-    };
-    (n as u32).wrapping_mul(64) ^ (start / 1000) as u32
 }
 
 #[cfg(test)]
@@ -397,10 +387,7 @@ mod tests {
         let second = first + super::super::ads::LONG + super::super::breaks::GAP;
         assert_eq!(clip(3, first), super::super::ads::name(super::super::breaks::dealt(3, 0, 0)));
         assert_ne!(clip(3, first), clip(3, second));
-        assert_ne!(clip_number(3, first), clip_number(3, second));
         assert_eq!(clip(3, show::starts(Seg::Ident(0)) + 10), "P&D");
-        assert_eq!(clip_number(3, 100), clip_number(3, 7000), "the open, all of it");
-        assert_ne!(clip_number(3, 100), clip_number(3, 9000));
     }
 }
 

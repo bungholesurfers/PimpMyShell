@@ -598,13 +598,15 @@ fn iss_card(root: &XamlRoot, said: &mut Said) -> R<IssCard> {
     let (bump, words) = key("", None, CONSOLE_WIDTH - 16.0, || tuned(pms_screen::BUMP_ANY, false))?;
     said.keep(&words, t::PLAY_BUMP)?;
     deboog.Children().map_err(w)?.Append(&ui(&bump)?).map_err(w)?;
-    // The skate park's keys, three to a row (pms-screen's `Control`): what each does, the daemon's (iss/skate/control.rs).
+    // The skate park's keys, three to a row and all of it back as it was under them (pms-screen's `Control`): what each does, the
+    // daemon's (iss/skate/control.rs).
     use pms_screen::Control as C;
     let third = ((CONSOLE_WIDTH - 16.0) / 3.0 - 3.0).floor();
-    for keys in [[(C::Camera, t::SKATE_CAMERA), (C::Free, t::SKATE_FREE), (C::Reset, t::SKATE_RESET)], [(C::FovIn, t::SKATE_FOV_IN), (C::FovOut, t::SKATE_FOV_OUT), (C::Fish, t::SKATE_FISH)], [(C::Pause, t::SKATE_PAUSE), (C::Line, t::SKATE_LINE), (C::Trick, t::SKATE_TRICK)]] {
+    let whole = CONSOLE_WIDTH - 16.0;
+    for keys in [&[(C::Camera, t::SKATE_CAMERA, third), (C::Free, t::SKATE_FREE, third), (C::Fly, t::SKATE_FLY, third)][..], &[(C::FovIn, t::SKATE_FOV_IN, third), (C::FovOut, t::SKATE_FOV_OUT, third), (C::Fish, t::SKATE_FISH, third)], &[(C::Pause, t::SKATE_PAUSE, third), (C::Line, t::SKATE_LINE, third), (C::Trick, t::SKATE_TRICK, third)], &[(C::Reset, t::SKATE_RESET, whole)]] {
         let mut made = Vec::new();
-        for (control, text) in keys {
-            let (b, words) = key("", None, third, move || tuned(control.tune(), false))?;
+        for (control, text, wide) in keys.iter().copied() {
+            let (b, words) = key("", None, wide, move || tuned(control.tune(), false))?;
             said.keep(&words, text)?;
             made.push(b);
         }

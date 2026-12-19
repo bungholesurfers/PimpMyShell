@@ -12,7 +12,7 @@ use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use std::sync::LazyLock;
 
 use super::kit::{annulus, band, beam, block, lettered, prism, quad, round, tri};
-use crate::iss::solid::{Cam, Ctx, Frame, LIGHT, Mesh, Rgb, Side, Tex, V3, add, color, cube, dot, mix, mul, one, place, shade, textured, turn};
+use pms_draw::solid::{Cam, Ctx, Frame, LIGHT, Mesh, Rgb, Side, Tex, V3, add, color, cube, dot, mix, mul, one, place, shade, textured, turn};
 use crate::money::market::hash2;
 
 pub(super) const MAX_AT: V3 = [0.0, 0.0, 0.2];

@@ -64,6 +64,11 @@ pub fn read(settings: &Path) -> Result<Option<Place>, String> {
     parse(&text).map(Some)
 }
 
+/// What a place file says (`text`, none where there's no file), as `read` has it.
+pub(crate) fn parsed(text: Option<&str>) -> Result<Option<Place>, String> {
+    text.map(parse).transpose()
+}
+
 /// A place file's text, as a place.
 fn parse(text: &str) -> Result<Place, String> {
     toml::from_str::<Place>(text).map_err(|_| "it isn't a place as Settings > TV writes one".to_string())?.checked()

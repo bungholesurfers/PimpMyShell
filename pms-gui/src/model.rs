@@ -781,6 +781,8 @@ impl Model {
             Helper::Fetch => b.fetch = on,
             Helper::Rock => b.rock = on,
             Helper::Novideo => b.novideo = on,
+            Helper::Studio => b.studio = on,
+            Helper::Twaterama => b.twaterama = on,
         }
     }
 
@@ -1915,7 +1917,7 @@ mod tests {
         assert!(!config::to_toml(&m.current()).unwrap().contains("sandbox"), "and saved, the file wouldn't say it again");
         // One let out is a change, and the only one; put back, it's as it ships, and the file has nothing to say of it.
         m.set_sandbox(Helper::Poom, false);
-        assert_eq!(Helper::ALL.map(|helper| m.sandbox(helper)), [(true, true), (true, true), (true, true), (false, true), (true, true), (true, true)]);
+        assert_eq!(Helper::ALL.map(|helper| m.sandbox(helper)), [(true, true), (true, true), (true, true), (false, true), (true, true), (true, true), (true, true), (true, true)]);
         assert!(config::to_toml(&m.current()).unwrap().contains("[sandbox]\npoom = false\n"));
         let usual = m.sandbox(Helper::Poom).1;
         m.set_sandbox(Helper::Poom, usual);

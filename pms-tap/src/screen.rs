@@ -6,9 +6,9 @@
 //! Live video can come another way, under that picture: a Twatch TV's player presents each frame to a DirectComposition
 //! surface of its own, straight from its GPU, and the screen offers it here (`offer_surface`). Shown on a sprite, its frames
 //! reach the screen with nothing done here for any of them: no copy, and no frame of XAML's for the whole taskbar, which each
-//! new bitmap costs (with 7 sets playing on a 240 Hz display, ~300 M cycles a second of this thread). The picture over it is
+//! new bitmap costs (with several sets playing on a fast display, hundreds of millions of cycles a second of this thread). The picture over it is
 //! then see-through but for what goes over the video, and changes only when that does. The daemon's own sets (the crab, static,
-//! Number One, the console's channel...) present their whole picture the same way (the daemon's straight.rs), and the picture
+//! Number One, the console's channel...) present their whole picture the same way (pms-draw's straight.rs), and the picture
 //! over it is see-through, full stop.
 
 use std::cell::RefCell;
@@ -149,8 +149,8 @@ fn take_surface(source: &str, screen: &Screen, n: u64, from: u32, handle: u64, p
 
 /// The programs whose surfaces a screen may show (`take_surface`), and whether what's on it is video, a player's (backed in black,
 /// as one that's gone leaves its surface empty), or not, the daemon's own sets, whose whole picture it is, see-through where it is.
-/// `pms.exe` is the daemon too, run as `pms daemon`.
-const SURFACES_FROM: [(&str, bool); 3] = [("pms-twatch.exe", true), ("pmsd.exe", false), ("pms.exe", false)];
+/// `pms.exe` is the daemon too, run as `pms daemon`; `pms-studio.exe` draws its TVs.
+const SURFACES_FROM: [(&str, bool); 4] = [("pms-twatch.exe", true), ("pmsd.exe", false), ("pms.exe", false), ("pms-studio.exe", false)];
 
 /// The surface `handle` of process `from`, as a composition surface here, and whether it's video: only ever one of
 /// `SURFACES_FROM`'s, and only ever a DirectComposition surface.
@@ -192,7 +192,7 @@ fn surface_of(host: &Border, from: u32, handle: u64) -> R<(ICompositionSurface, 
     }
 }
 
-/// What kind of kernel object a DirectComposition surface's handle is (seen 2026-11-17, Windows 11 build 26300).
+/// What kind of kernel object a DirectComposition surface's handle is, as Windows 11 names it.
 const SURFACE_KIND: &str = "DxgkCompositionObject";
 
 /// What kind of kernel object `handle` is, as Windows names it.
@@ -315,8 +315,45 @@ fn may_come_forward(screen: &Screen, writer: u32) {
 }
 
 /// The programs a screen's writer can be, that may come forward when it's clicked.
-/// `pms.exe` is the daemon too, run as `pms daemon`.
-const OURS: [&str; 4] = ["pmsd.exe", "pms.exe", "pms-gui.exe", "pms-pimpbox.exe"];
+/// `pms.exe` is the daemon too, run as `pms daemon`; `pms-studio.exe` draws its TVs.
+const OURS: [&str; 5] = ["pmsd.exe", "pms.exe", "pms-studio.exe", "pms-gui.exe", "pms-pimpbox.exe"];
+
+/// The process that started process `pid`, as Windows kept it (it may have gone since, and its number gone to another: `is_ours`
+/// says what it is now).
+fn parent_of(pid: u32) -> Option<u32> {
+    #[repr(C)]
+    struct Basic {
+        exit_status: i32,
+        peb: *mut core::ffi::c_void,
+        affinity: usize,
+        priority: i32,
+        id: usize,
+        parent: usize,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut core::ffi::c_void;
+        fn CloseHandle(handle: *mut core::ffi::c_void) -> i32;
+    }
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn NtQueryInformationProcess(process: *mut core::ffi::c_void, class: u32, info: *mut core::ffi::c_void, len: u32, got: *mut u32) -> i32;
+    }
+    const QUERY_LIMITED: u32 = 0x1000;
+    if pid == 0 {
+        return None;
+    }
+    unsafe {
+        let process = OpenProcess(QUERY_LIMITED, 0, pid);
+        if process.is_null() {
+            return None;
+        }
+        let mut basic = Basic { exit_status: 0, peb: std::ptr::null_mut(), affinity: 0, priority: 0, id: 0, parent: 0 };
+        let status = NtQueryInformationProcess(process, 0, (&raw mut basic).cast(), std::mem::size_of::<Basic>() as u32, std::ptr::null_mut());
+        CloseHandle(process);
+        (status >= 0 && basic.parent != 0).then_some(basic.parent as u32)
+    }
+}
 
 /// Whether process `pid` is running one of PimpMyShell's programs, by its file name.
 fn is_ours(pid: u32) -> bool {
@@ -337,6 +374,32 @@ fn is_ours(pid: u32) -> bool {
     }
 }
 
+/// Where each screen's picture is on the screen, in its pixels: a line each, `<left> <top> <width> <height> <source>`, for the
+/// screens that have a picture of any size. The taskbar's window counts in its own units from its own corner (remote.rs's
+/// `docked`): the screen's pixels, scaled, from there. The UI thread.
+pub(crate) fn places() -> R<String> {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetWindowRect};
+    let root = crate::meters::root().ok_or("no taskbar")?;
+    let scale = root.RasterizationScale().map_or(1.0, |s| s.max(0.5));
+    let mut bar = RECT::default();
+    unsafe { GetWindowRect(FindWindowW(windows_core::w!("Shell_TrayWnd"), windows_core::PCWSTR::null()).map_err(w)?, &mut bar) }.map_err(w)?;
+    TARGETS.with_borrow(|targets| {
+        let mut out = Vec::new();
+        for (source, t) in targets {
+            let el: UIElement = t.host.cast().map_err(w)?;
+            let r = crate::layout::bounds(&el, t.dips.0, t.dips.1)?;
+            if r.Width > 0.0 && r.Height > 0.0 {
+                let at = |v: f32, from: i32| (f64::from(from) + f64::from(v) * scale).round() as i64;
+                let (left, top) = (at(r.X, bar.left), at(r.Y, bar.top));
+                let (right, bottom) = (at(r.X + r.Width, bar.left), at(r.Y + r.Height, bar.top));
+                out.push(format!("{left} {top} {} {} {source}", right - left, bottom - top));
+            }
+        }
+        Ok(out.join("\n"))
+    })
+}
+
 /// A click on the picture.
 pub(crate) fn click(source: &str) {
     let Some(screen) = screen(source) else { return };
@@ -346,7 +409,16 @@ pub(crate) fn click(source: &str) {
 
 pub(crate) fn press(source: &str, button: Button) {
     if let Some(screen) = screen(source) {
-        may_come_forward(&screen, screen.writer());
+        let writer = screen.writer();
+        may_come_forward(&screen, writer);
+        // Twaterama's started by the daemon, which isn't the writer of a TV's screen (the studio, its child, is): it may come
+        // forward too, so that Twaterama has the keyboard as it opens.
+        if button == Button::Twaterama
+            && let Some(parent) = parent_of(writer)
+            && is_ours(parent)
+        {
+            let _ = unsafe { AllowSetForegroundWindow(parent) };
+        }
         screen.press(button);
     }
 }
@@ -369,6 +441,13 @@ pub(crate) fn tune(source: &str, channel: u32) {
 pub(crate) fn look(source: &str, dx: i32, dy: i32, wheel: i32) {
     if let Some(screen) = screen(source) {
         screen.look(dx, dy, wheel);
+    }
+}
+
+/// The same, dragged with the mouse's other button held.
+pub(crate) fn slide(source: &str, dx: i32, dy: i32) {
+    if let Some(screen) = screen(source) {
+        screen.slide(dx, dy);
     }
 }
 

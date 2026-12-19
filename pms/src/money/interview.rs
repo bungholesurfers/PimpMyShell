@@ -15,22 +15,25 @@
 use super::calls::hand;
 use super::draw::{Img, Rgb, Role, Sprite, chrome_extent, chrome_width, made, mix, role, text, text_edged, width};
 use super::market::{NOVID, STOCKS, hash, hash2};
+use super::musical::Grip;
 use super::mograph::{Beast, INK, WHITE, burst, ease_out, flash, herd, shake, through};
 use super::package::{self as pk, Lay};
 use super::show::{Episode, Look};
 use super::studio::Studio;
-use crate::iss::solid::{Cam, Ctx, Face, Frame, Mat, Mesh, Side, V3, add, color, cross, cube, dot, mul, norm, only, place, sub, textured, turn};
+use pms_draw::solid::{Cam, Ctx, Face, Frame, Mat, Mesh, Side, V3, add, color, cross, cube, dot, mul, norm, only, place, sub, textured, turn};
 use crate::feed::fonts::{Cast, Cut, NORMAL};
 use crate::feed::sans::Face as Letters;
 use crate::lang::money as t;
 
 /// How long it is, in ms; and its parts: the title, the call ringing, the call, the strut (and the camera on foot going round
-/// them, `AROUND_FROM`, then backing off in front of them for RAY SEX OFF and ON, raysex.rs), Max at the desk (show.rs films him) with BUY BUY BUY stamped over him, and NOVID tanking.
+/// them, `AROUND_FROM`, then backing off in front of them for RAY SEX OFF and ON, raysex.rs), his music video (musical/), Max at
+/// the desk (show.rs films him) with BUY BUY BUY stamped over him, and NOVID tanking.
 pub(super) const LONG: i64 = MAX_TO + 2600;
 const TITLE: i64 = 2200;
 const RING: i64 = 4200;
 const CUT: i64 = 27_500;
-pub(super) const MAX_FROM: i64 = CUT + AROUND_FROM + AROUND_LONG + RAY_SEX_LONG;
+pub(super) const SONG_FROM: i64 = CUT + AROUND_FROM + AROUND_LONG + RAY_SEX_LONG;
+pub(super) const MAX_FROM: i64 = SONG_FROM + super::musical::LONG;
 pub(super) const MAX_TO: i64 = MAX_FROM + 2400;
 /// When, after the cut, the strut's camera on foot starts going round them; and how long it takes to go all the way round.
 const AROUND_FROM: i64 = 10_000;
@@ -38,7 +41,7 @@ const AROUND_LONG: i64 = 14_000;
 /// How long RAY SEX OFF and ON is up over the strut, after the camera's gone round them (raysex.rs); how long the camera takes
 /// backing off for it, how much further away from him it ends up, and how much higher it looks (so that they're low in the
 /// picture, under the two pictures).
-const RAY_SEX_LONG: i64 = 9000;
+const RAY_SEX_LONG: i64 = 14_000;
 const BACK_OFF_MS: f32 = 1500.0;
 const BACK_OFF: f32 = 1.4;
 const LOOK_UP: f32 = 1.2;
@@ -106,7 +109,8 @@ fn line_at(ms: i64) -> Option<(Line, i64)> {
 pub(super) fn pace(ms: i64) -> u32 {
     match ms {
         ..1200 => 60,
-        CUT..MAX_FROM => 20,
+        CUT..SONG_FROM => 20,
+        SONG_FROM..MAX_FROM => super::musical::pace(ms - SONG_FROM),
         // Over Max, 60 only while the cut flashes and each word slams: he's drawn again each time.
         MAX_FROM..MAX_TO => {
             let s = ms - MAX_FROM;
@@ -120,6 +124,9 @@ pub(super) fn pace(ms: i64) -> u32 {
 
 pub(super) fn look(ms: i64, ep: &Episode, lay: &Lay) -> Look {
     let strut = (CUT..MAX_FROM).contains(&ms);
+    if (SONG_FROM..MAX_FROM).contains(&ms) {
+        return super::musical::look(ms - SONG_FROM, ep, lay);
+    }
     let stamps = [MAX_FROM + 400, MAX_FROM + 700, MAX_FROM + 1000, MAX_TO + TANK_STAMP];
     let jolt = stamps.iter().map(|a| shake(ms - a, 2 * lay.u, 140, ep.seed ^ *a as u32)).find(|s| *s != (0, 0)).unwrap_or((0, 0));
     // The call fills the screen, as Max's monitor would, and the strut's cinema: the bug's up only over Max.
@@ -133,7 +140,8 @@ pub(super) fn draw(lay: &Lay, ep: &Episode, img: &mut Img, ms: i64, rows: i32, p
         ..TITLE => title(lay, img, ms, rows),
         TITLE..RING => ringing(lay, img, ms - TITLE, rows),
         RING..CUT => call(lay, ep, img, ms, rows, plates),
-        CUT..MAX_FROM => strut(lay, img, ms - CUT, rows, plates),
+        CUT..SONG_FROM => strut(lay, img, ms - CUT, rows, plates),
+        SONG_FROM..MAX_FROM => super::musical::draw(lay, ep, img, ms - SONG_FROM, rows, plates),
         MAX_FROM..MAX_TO => buy(lay, ep, img, ms - MAX_FROM, rows),
         _ => tank(lay, ep, img, ms - MAX_TO, rows),
     }
@@ -348,7 +356,7 @@ fn bar(a: V3, b: V3, w: f32, d: f32, mat: Mat, id: u16, out: &mut Mesh) {
 
 /// A box, `lo` to `hi`.
 fn block(lo: V3, hi: V3, mat: Mat, id: u16, out: &mut Mesh) {
-    let mut b = cube(lo, hi, crate::iss::solid::all(mat), false);
+    let mut b = cube(lo, hi, pms_draw::solid::all(mat), false);
     for f in &mut b {
         f.id = id;
     }
@@ -370,7 +378,7 @@ fn taper(y0: f32, (w0, d0): (f32, f32), y1: f32, (w1, d1): (f32, f32), shift: V3
 }
 
 /// The people's textures, each by the number the graphics card's shader knows it by (studio/gpu.hlsl's `texel`).
-pub(super) fn gpu_textures() -> [(crate::iss::solid::Tex, u32); 2] {
+pub(super) fn gpu_textures() -> [(pms_draw::solid::Tex, u32); 2] {
     [(sheen, 9), (lenses, 10)]
 }
 
@@ -428,7 +436,27 @@ fn reflected(ctx: &Ctx, p: [i32; 2], u: f32, v: f32, o: V3, bulge: f32, level: u
     let n = norm(add(flat, mul(add(mul(t, u - 0.5), mul(b, v - 0.5)), bulge)));
     let d = norm(sub(o, ctx.eye));
     let along = dot(d, n);
-    (crate::iss::earth::room(sub(d, mul(n, 2.0 * along)), level), 1.0 - (-along).clamp(0.0, 1.0))
+    let way = sub(d, mul(n, 2.0 * along));
+    let seen = if (p[1] >> 30) & 1 == 1 { arena(way, level) } else { crate::iss::earth::room(way, level) };
+    (seen, 1.0 - (-along).clamp(0.0, 1.0))
+}
+
+/// The arena as his jacket and his shades reflect it once the box's walls have fallen (a face's second number's 31st bit says
+/// so, `in_the_arena`), at size `level`: the room's map while the arena's isn't traced.
+fn arena(d: V3, level: u32) -> [f32; 3] {
+    crate::iss::earth::arena(d, level).unwrap_or_else(|| crate::iss::earth::room(d, level))
+}
+
+/// `faces` (as `jacketed` has them) told to reflect the arena, not the room.
+pub(super) fn in_the_arena(faces: &mut [Face]) {
+    let (sheen, lenses): (pms_draw::solid::Tex, pms_draw::solid::Tex) = (sheen, lenses);
+    for f in faces {
+        if let Some(t) = f.mat.tex
+            && (std::ptr::fn_addr_eq(t, sheen) || std::ptr::fn_addr_eq(t, lenses))
+        {
+            f.mat.param[1] |= 1 << 30;
+        }
+    }
 }
 
 /// His shades: mirrored, the room sharp in them (its sharpest size), over a dark lens with a cold tint, more of it toward the
@@ -442,8 +470,8 @@ fn lenses(ctx: &Ctx, p: [i32; 2], u: f32, v: f32, o: V3) -> Rgb {
 
 /// `faces`, his jacket and his shades told where they are and which way they face: their textures reflect the room, and need
 /// both (`sheen`, `lenses`).
-fn jacketed(faces: &[Face]) -> Mesh {
-    let (sheen, lenses): (crate::iss::solid::Tex, crate::iss::solid::Tex) = (sheen, lenses);
+pub(super) fn jacketed(faces: &[Face]) -> Mesh {
+    let (sheen, lenses): (pms_draw::solid::Tex, pms_draw::solid::Tex) = (sheen, lenses);
     faces
         .iter()
         .map(|f| match f.mat.tex {
@@ -462,71 +490,236 @@ fn jacketed(faces: &[Face]) -> Mesh {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Hair {
+pub(super) enum Hair {
     /// Jetsung's: a black flat-top with a quiff.
     Quiff,
     Long,
     Curly,
     Bob,
+    /// Samuel Alternate's: short at the sides and back, a little longer on top.
+    Short,
+    /// Darius Amadeus's: a big round mop of tight curls, wider and taller than his head (on a set, a dark ball round it).
+    Mop,
+}
+
+/// A suit, for the preachers: its cloth, the shirt, the tie, a waistcoat (if any), piping on the lapels and the pocket (if any),
+/// a handkerchief peeking from the breast pocket (if any), the shoes, and how far a belly pushes the waistcoat out.
+#[derive(Clone, Copy)]
+pub(super) struct Suit {
+    pub cloth: Rgb,
+    pub shirt: Rgb,
+    pub tie: Rgb,
+    pub vest: Option<Rgb>,
+    pub trim: Option<Rgb>,
+    pub pocket: Option<Rgb>,
+    pub shoes: Rgb,
+    pub belly: f32,
 }
 
 /// What somebody looks like.
 #[derive(Clone, Copy)]
-struct Who {
-    skin: Rgb,
-    hair: Rgb,
-    style: Hair,
-    /// A dress of this color; None, his jacket and jeans.
-    dress: Option<Rgb>,
-    shades: bool,
-    lips: Rgb,
+pub(super) struct Who {
+    pub skin: Rgb,
+    pub hair: Rgb,
+    pub style: Hair,
+    /// A dress of this color; None, his jacket and jeans (or a suit).
+    pub dress: Option<Rgb>,
+    pub shades: bool,
+    pub lips: Rgb,
+    /// How tall and how wide they're built, against everybody of the call's and the strut's (1, 1).
+    pub build: [f32; 2],
+    pub suit: Option<Suit>,
+    /// A wide white grin that glows in the dark (Samuel's), brows of their own color (None, the hair's), round red cheeks, and a
+    /// keynote headset.
+    pub grin: bool,
+    pub brows: Option<Rgb>,
+    pub cheeks: Option<Rgb>,
+    pub headset: bool,
 }
 
-const JETSUNG: Who = Who { skin: [226, 180, 138], hair: [26, 26, 30], style: Hair::Quiff, dress: None, shades: false, lips: [150, 70, 70] };
+/// Everybody of the call's and the strut's: built as they are, in what they wear.
+const PLAIN: Who = Who { skin: [0; 3], hair: [0; 3], style: Hair::Quiff, dress: None, shades: false, lips: [0; 3], build: [1.0, 1.0], suit: None, grin: false, brows: None, cheeks: None, headset: false };
+
+pub(super) const JETSUNG: Who = Who { skin: [226, 180, 138], hair: [26, 26, 30], style: Hair::Quiff, dress: None, shades: false, lips: [150, 70, 70], ..PLAIN };
 
 /// The entourage, left to right as the camera sees them, and where each walks from him (across, behind).
-const ENTOURAGE: [(Who, f32, f32, f32); 4] = [
-    (Who { skin: [100, 64, 42], hair: [22, 16, 18], style: Hair::Curly, dress: Some([238, 188, 56]), shades: false, lips: [120, 40, 50] }, -1.45, 0.55, 0.5),
-    (Who { skin: [246, 214, 194], hair: [244, 212, 118], style: Hair::Long, dress: Some([214, 26, 56]), shades: true, lips: [200, 40, 60] }, -0.78, 0.25, 0.04),
-    (Who { skin: [238, 204, 168], hair: [16, 14, 18], style: Hair::Bob, dress: Some([246, 246, 252]), shades: true, lips: [190, 50, 70] }, 0.78, 0.25, 0.46),
-    (Who { skin: [166, 110, 74], hair: [70, 40, 26], style: Hair::Long, dress: Some([20, 166, 170]), shades: false, lips: [150, 40, 60] }, 1.45, 0.55, 0.97),
+pub(super) const ENTOURAGE: [(Who, f32, f32, f32); 4] = [
+    (Who { skin: [100, 64, 42], hair: [22, 16, 18], style: Hair::Curly, dress: Some([238, 188, 56]), shades: false, lips: [120, 40, 50], ..PLAIN }, -1.45, 0.55, 0.5),
+    (Who { skin: [246, 214, 194], hair: [244, 212, 118], style: Hair::Long, dress: Some([214, 26, 56]), shades: true, lips: [200, 40, 60], ..PLAIN }, -0.78, 0.25, 0.04),
+    (Who { skin: [238, 204, 168], hair: [16, 14, 18], style: Hair::Bob, dress: Some([246, 246, 252]), shades: true, lips: [190, 50, 70], ..PLAIN }, 0.78, 0.25, 0.46),
+    (Who { skin: [166, 110, 74], hair: [70, 40, 26], style: Hair::Long, dress: Some([20, 166, 170]), shades: false, lips: [150, 40, 60], ..PLAIN }, 1.45, 0.55, 0.97),
 ];
 
-/// Where somebody's joints are, in their own space (feet at y 0, facing -z): the pelvis, how far the body's leaned forward and
-/// turned, each leg's hip, knee and ankle, each arm's elbow and hand, the head's nod and turn, and the mouth, 0 shut to 1 open.
+/// SAMUEL ALTERNATE, of OPENAIDS, in the music video: the prosperity showman, a cartoon televangelist built of boxes, a tall white
+/// column: pale, short black hair, a grin that glows, a white suit piped in gold, a keynote headset.
+pub(super) const SAMUEL: Who = Who {
+    skin: [242, 212, 192],
+    hair: [24, 22, 26],
+    style: Hair::Short,
+    lips: [176, 100, 96],
+    build: [1.06, 0.92],
+    suit: Some(Suit { cloth: [246, 244, 238], shirt: [190, 214, 240], tie: [236, 182, 60], vest: None, trim: Some([236, 182, 60]), pocket: None, shoes: [240, 238, 232], belly: 0.0 }),
+    grin: true,
+    headset: true,
+    ..PLAIN
+};
+
+/// DARIUS AMADEUS, of MISANTHRO, in the music video: the hellfire revivalist, a cartoon built of boxes, a wide dark trapezoid
+/// under a big black mop of curls: flushed, round red cheeks, a charcoal-navy three-piece with a red handkerchief. His skin
+/// flushes as he pounds (the caller's `skin`).
+pub(super) const DARIUS: Who = Who {
+    skin: [236, 170, 146],
+    hair: [22, 20, 24],
+    style: Hair::Mop,
+    lips: [150, 60, 60],
+    build: [0.88, 1.28],
+    suit: Some(Suit { cloth: [46, 52, 82], shirt: [240, 236, 226], tie: [196, 150, 64], vest: Some([36, 40, 64]), trim: None, pocket: Some([214, 30, 40]), shoes: [24, 22, 26], belly: 0.06 }),
+    cheeks: Some([226, 100, 100]),
+    ..PLAIN
+};
+
+/// What's in a hand: his mic, Samuel's tablet (held up in both, it's drawn once, between them), Darius's binder, his handkerchief,
+/// a collection plate, the offering bag on its pole (in both fists), the teapot (cradled in both arms) and a pickaxe.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Held {
+    Mic,
+    Tablet,
+    Binder,
+    Hanky,
+    Plate,
+    Pole,
+    Teapot,
+    Pickaxe,
+}
+
+/// Where somebody's joints are, in their own space (feet at y 0, facing -z): the pelvis, how far the body's leaned forward,
+/// turned and bent sideways, each leg's hip, knee and ankle, each arm's elbow and hand (the right arm first), the head's nod,
+/// turn and tilt, the shoulders up, the mouth (0 shut to 1 open), each eye shut (0 to 1, right then left), what each hand's doing
+/// and holding, his headphones (0 round his neck to 1 on his ears; None, none) and a miner's hard hat.
 #[derive(Clone, Copy)]
-struct Body {
-    pelvis: V3,
-    lean: f32,
-    twist: f32,
-    legs: [(V3, V3, V3); 2],
-    arms: [(V3, V3); 2],
-    nod: f32,
-    yaw: f32,
-    mouth: f32,
+pub(super) struct Body {
+    pub pelvis: V3,
+    pub lean: f32,
+    pub twist: f32,
+    pub roll: f32,
+    pub legs: [(V3, V3, V3); 2],
+    pub arms: [(V3, V3); 2],
+    pub nod: f32,
+    pub yaw: f32,
+    pub tilt: f32,
+    pub shrug: f32,
+    pub mouth: f32,
+    pub blink: [f32; 2],
+    pub grips: [Grip; 2],
+    pub held: [Option<Held>; 2],
+    pub cans: Option<f32>,
+    pub hat: bool,
 }
 
 /// The torso's length from the pelvis to the shoulders, and how far apart the shoulders are, either side.
 const TORSO: f32 = 0.52;
 const SHOULDERS: f32 = 0.22;
+/// The upper arm's length and the forearm's, as `walk` swings them.
+const UPPER_ARM: f32 = 0.29;
+const FOREARM: f32 = 0.27;
+/// Where the pelvis is, standing straight.
+pub(super) const PELVIS_UP: f32 = 0.92;
 
 impl Body {
+    /// Standing straight with the arms down, looking ahead: what the moves start from.
+    pub(super) const STILL: Body = Body {
+        pelvis: [0.0, PELVIS_UP, 0.0],
+        lean: 0.0,
+        twist: 0.0,
+        roll: 0.0,
+        legs: [([-0.1, PELVIS_UP, 0.0], [-0.1, 0.47, -0.01], [-0.1, ANKLE_UP, 0.0]), ([0.1, PELVIS_UP, 0.0], [0.1, 0.47, -0.01], [0.1, ANKLE_UP, 0.0])],
+        arms: [([-0.3, 1.13, 0.05], [-0.3, 0.88, -0.06]), ([0.3, 1.13, 0.05], [0.3, 0.88, -0.06])],
+        nod: 0.0,
+        yaw: 0.0,
+        tilt: 0.0,
+        shrug: 0.0,
+        mouth: 0.0,
+        blink: [0.0; 2],
+        grips: [Grip::Open; 2],
+        held: [None; 2],
+        cans: None,
+        hat: false,
+    };
+
     /// A point of the torso, in its own space, where the body has it.
     fn on_torso(&self, p: V3) -> V3 {
-        add(self.pelvis, turn(p, [self.lean, self.twist, 0.0]))
+        add(self.pelvis, turn(p, [self.lean, self.twist, self.roll]))
     }
 
-    fn shoulder(&self, side: usize) -> V3 {
-        self.on_torso([if side == 0 { -SHOULDERS } else { SHOULDERS }, TORSO - 0.04, 0.0])
+    pub(super) fn shoulder(&self, side: usize) -> V3 {
+        self.on_torso([if side == 0 { -SHOULDERS } else { SHOULDERS }, TORSO - 0.04 + self.shrug, 0.0])
     }
 
-    fn neck(&self) -> V3 {
+    pub(super) fn neck(&self) -> V3 {
         self.on_torso([0.0, TORSO + 0.05, 0.0])
+    }
+
+    /// Its arms put where `poses` say, from its shoulders, as the torso's turned: each a point its elbow bends toward and where its
+    /// hand goes, from the shoulder in the torso's own frame (the right arm's x its own). The arms keep their lengths (two-bone IK):
+    /// a hand that's asked further than it reaches goes as far as it can that way.
+    pub(super) fn arms_from(&mut self, poses: [(V3, V3); 2]) {
+        let r = [self.lean, self.twist, self.roll];
+        for (s, (elbow, hand)) in poses.into_iter().enumerate() {
+            let sh = self.shoulder(s);
+            self.arms[s] = two_bone(sh, add(sh, turn(hand, r)), add(sh, turn(elbow, r)), UPPER_ARM, FOREARM);
+        }
+    }
+
+    /// Its legs from its hips (either side of the pelvis) to `feet`, the ankles, the knees bent forward (two-bone IK).
+    pub(super) fn stand_on(&mut self, feet: [V3; 2]) {
+        for (s, foot) in feet.into_iter().enumerate() {
+            let hip = add(self.pelvis, [if s == 0 { -0.1 } else { 0.1 }, 0.0, 0.0]);
+            let (knee, ankle) = two_bone(hip, foot, add(mul(add(hip, foot), 0.5), [0.0, 0.0, -1.0]), THIGH_LONG, SHIN_LONG);
+            self.legs[s] = (hip, knee, ankle);
+        }
     }
 }
 
+/// Two bones from `root` toward `target`, `a` then `b` long, the joint between them bent toward `pole` (a point): where the joint
+/// and the far end are. The end's the target, or as near it as the bones reach, and never nearer the root than they fold.
+pub(super) fn two_bone(root: V3, target: V3, pole: V3, a: f32, b: f32) -> (V3, V3) {
+    let to = sub(target, root);
+    let far = dot(to, to).sqrt();
+    let dir = if far > 1e-6 { mul(to, 1.0 / far) } else { [0.0, -1.0, 0.0] };
+    let d = far.min((a + b) * 0.9999).max((a - b).abs() + 1e-3);
+    let along = (a * a - b * b + d * d) / (2.0 * d);
+    let up = (a * a - along * along).max(0.0).sqrt();
+    let p = sub(pole, root);
+    let mut side = sub(p, mul(dir, dot(p, dir)));
+    if dot(side, side) < 1e-10 {
+        side = cross(dir, [1.0, 0.0, 0.0]);
+        if dot(side, side) < 1e-10 {
+            side = cross(dir, [0.0, 0.0, 1.0]);
+        }
+    }
+    let side = norm(side);
+    (add(root, add(mul(dir, along), mul(side, up))), add(root, mul(dir, d)))
+}
+
+/// Where somebody stands and how: where their feet are, which way they face (0 the camera at the front, -z; + turns them toward
+/// -x), how far they're tipped back about their feet and listed sideways (+ toward -x).
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub(super) struct Mover {
+    pub at: V3,
+    pub facing: f32,
+    pub tip: f32,
+    pub list: f32,
+}
+
+/// `mesh` (somebody built in their own space) scaled by `scale`, tipped and listed about their feet and turned and moved as `m`
+/// says.
+pub(super) fn moved(mesh: &[Face], m: &Mover, scale: f32) -> Mesh {
+    let (bend, face) = ([m.tip, 0.0, m.list], [0.0, m.facing, 0.0]);
+    mesh.iter().map(|f| Face { pts: f.pts.map(|p| add(turn(turn(mul(p, scale), bend), face), m.at)), n: turn(turn(f.n, bend), face), ..*f }).collect()
+}
+
 /// A value from keyframes (where in the cycle, 0 to 1, and the value there; the first again at 1), eased between them.
-fn keyed(keys: &[(f32, f32)], p: f32) -> f32 {
+pub(super) fn keyed(keys: &[(f32, f32)], p: f32) -> f32 {
     let p = p.rem_euclid(1.0);
     let n = keys.len();
     for i in 0..n {
@@ -543,13 +736,13 @@ fn keyed(keys: &[(f32, f32)], p: f32) -> f32 {
 /// A leg's swing forward (radians from straight down) and its knee's bend, through a stride from heel down to heel down.
 const THIGH: [(f32, f32); 5] = [(0.0, 0.38), (0.15, 0.22), (0.5, -0.34), (0.62, -0.22), (0.85, 0.36)];
 const KNEE: [(f32, f32); 5] = [(0.0, 0.05), (0.15, 0.28), (0.45, 0.12), (0.65, 0.95), (0.85, 0.35)];
-const THIGH_LONG: f32 = 0.45;
-const SHIN_LONG: f32 = 0.44;
-const ANKLE_UP: f32 = 0.07;
+pub(super) const THIGH_LONG: f32 = 0.45;
+pub(super) const SHIN_LONG: f32 = 0.44;
+pub(super) const ANKLE_UP: f32 = 0.07;
 
 /// A walk, `p` of the way through a stride: the legs from the keyframes, the pelvis as high as the lower foot lets it be, the
 /// arms swinging against the legs; `swag` how much the shoulders roll (his), `sway` how much the hips do (theirs).
-fn walk(p: f32, swag: f32, sway: f32) -> Body {
+pub(super) fn walk(p: f32, swag: f32, sway: f32) -> Body {
     let tau = std::f32::consts::TAU;
     let leg = |q: f32| (keyed(&THIGH, q), keyed(&KNEE, q));
     let (a0, a1) = (leg(p), leg(p + 0.5));
@@ -567,7 +760,7 @@ fn walk(p: f32, swag: f32, sway: f32) -> Body {
     let lift = |(h, k, a): (V3, V3, V3)| (add(h, [0.0, up, 0.0]), add(k, [0.0, up, 0.0]), add(a, [0.0, up, 0.0]));
     let pelvis = [sx, up, 0.0];
     let twist = swag * 0.14 * (p * tau).sin();
-    let mut body = Body { pelvis, lean: 0.04, twist, legs: [lift(l0), lift(l1)], arms: [([0.0; 3], [0.0; 3]); 2], nod: 0.04 * (p * 2.0 * tau).sin(), yaw: -twist * 0.6, mouth: 0.0 };
+    let mut body = Body { pelvis, lean: 0.04, twist, legs: [lift(l0), lift(l1)], arms: [([0.0; 3], [0.0; 3]); 2], nod: 0.04 * (p * 2.0 * tau).sin(), yaw: -twist * 0.6, mouth: 0.0, ..Body::STILL };
     // The arms swing against the legs, more with a swagger.
     for s in 0..2 {
         let swing = -(if s == 0 { a0.0 } else { a1.0 }) * (0.7 + 0.5 * swag);
@@ -582,7 +775,7 @@ fn walk(p: f32, swag: f32, sway: f32) -> Body {
 }
 
 /// Standing still, his arms where they're put (elbow and hand, each), looking at the camera.
-fn standing(arms: [(V3, V3); 2], nod: f32, yaw: f32, mouth: f32) -> Body {
+pub(super) fn standing(arms: [(V3, V3); 2], nod: f32, yaw: f32, mouth: f32) -> Body {
     let mut b = walk(0.25, 0.0, 0.0);
     let hip = |s: f32| [s, 0.92, 0.0];
     let knee = |s: f32| [s, 0.47, -0.01];
@@ -598,14 +791,19 @@ fn standing(arms: [(V3, V3); 2], nod: f32, yaw: f32, mouth: f32) -> Body {
     b
 }
 
-/// Somebody, as `body` has them, `id` for the line round them; `wind` blowing their hair back (0 none).
-fn person(who: &Who, b: &Body, id: u16, wind: f32, shades: bool) -> Mesh {
+/// Somebody, as `body` has them, `id` for the line round them; `wind` blowing their hair back (0 none). Built in their own space
+/// (feet at y 0, facing -z), as tall and as wide as `who` is.
+pub(super) fn person(who: &Who, b: &Body, id: u16, wind: f32, shades: bool) -> Mesh {
     let mut out = Mesh::new();
     let skin = color(who.skin);
-    let jacket = textured(sheen);
-    let (legs, shoes) = match who.dress {
-        Some(_) => (skin, color([30, 24, 30])),
-        None => (color([40, 50, 84]), color([246, 246, 250])),
+    let jacket = match who.suit {
+        Some(suit) => color(suit.cloth),
+        None => textured(sheen),
+    };
+    let (legs, shoes) = match (who.dress, who.suit) {
+        (Some(_), _) => (skin, color([30, 24, 30])),
+        (None, Some(suit)) => (color(suit.cloth), color(suit.shoes)),
+        (None, None) => (color([40, 50, 84]), color([246, 246, 250])),
     };
     for (hip, knee, ankle) in &b.legs {
         let thick = if who.dress.is_some() { 0.1 } else { 0.14 };
@@ -615,14 +813,14 @@ fn person(who: &Who, b: &Body, id: u16, wind: f32, shades: bool) -> Mesh {
         let a = *ankle;
         let long = if who.dress.is_some() { 0.15 } else { 0.2 };
         block([a[0] - 0.055, a[1] - ANKLE_UP, a[2] - long], [a[0] + 0.055, a[1] + 0.01, a[2] + 0.04], shoes, id, &mut out);
-        if who.dress.is_none() {
+        if who.dress.is_none() && who.suit.is_none() {
             block([a[0] - 0.056, a[1] - ANKLE_UP, a[2] - long - 0.005], [a[0] + 0.056, a[1] - ANKLE_UP + 0.025, a[2] + 0.045], color([200, 40, 40]), id, &mut out);
         }
     }
     // The torso, built upright from the pelvis and put where the body has it.
     let mut torso = Mesh::new();
-    match who.dress {
-        Some(c) => {
+    match (who.dress, who.suit) {
+        (Some(c), _) => {
             let dress = color(c);
             taper(0.02, (0.26, 0.18), TORSO, (0.34, 0.2), [0.0; 3], dress, id, &mut torso);
             // The skirt, flared to the knee and blown back a little, swinging with the hips.
@@ -636,7 +834,7 @@ fn person(who: &Who, b: &Body, id: u16, wind: f32, shades: bool) -> Mesh {
                 }
             }
         }
-        None => {
+        (None, None) => {
             // The jacket, its shoulders squared; open over a dark T-shirt, a gold chain on it; its collar up.
             taper(-0.1, (0.42, 0.26), TORSO + 0.02, (0.5, 0.28), [0.0; 3], jacket, id, &mut torso);
             block([-0.055, 0.08, -0.15], [0.055, TORSO - 0.04, -0.13], color([44, 44, 52]), id, &mut torso);
@@ -650,8 +848,9 @@ fn person(who: &Who, b: &Body, id: u16, wind: f32, shades: bool) -> Mesh {
                 bar([s * 0.07, TORSO - 0.03, -0.1], [s * 0.13, TORSO + 0.1, -0.06], 0.07, 0.03, jacket, id, &mut torso);
             }
         }
+        (None, Some(suit)) => suited(&suit, jacket, id, &mut torso),
     }
-    out.extend(place(&torso, [1.0; 3], [b.lean, b.twist, 0.0], b.pelvis));
+    out.extend(place(&torso, [1.0; 3], [b.lean, b.twist, b.roll], b.pelvis));
     // The arms: sleeves of his jacket, or bare; and hands.
     for s in 0..2 {
         let (elbow, hand) = b.arms[s];
@@ -660,18 +859,190 @@ fn person(who: &Who, b: &Body, id: u16, wind: f32, shades: bool) -> Mesh {
         bar(b.shoulder(s), elbow, thick, thick, sleeve, id, &mut out);
         bar(elbow, hand, thick * 0.9, thick * 0.9, sleeve, id, &mut out);
         let along = norm(sub(hand, elbow));
-        bar(hand, add(hand, mul(along, 0.09)), 0.075, 0.05, skin, id, &mut out);
+        fingers(b.grips[s], hand, along, skin, id, &mut out);
+    }
+    for s in 0..2 {
+        if let Some(what) = b.held[s] {
+            // What's held in both hands is drawn once, between them.
+            if s == 1 && b.held[0] == Some(what) && matches!(what, Held::Tablet | Held::Pole | Held::Teapot | Held::Pickaxe) {
+                continue;
+            }
+            holding(what, b, s, id, &mut out);
+        }
     }
     // The neck and head.
     let neck = b.neck();
     bar(b.on_torso([0.0, TORSO - 0.04, 0.0]), neck, 0.09, 0.09, skin, id, &mut out);
-    out.extend(place(&head(who, b.mouth, wind, shades), [1.0; 3], [b.nod, b.yaw, 0.0], neck));
+    let head_from = out.len();
+    out.extend(place(&head(who, b, wind, shades), [1.0; 3], [b.nod, b.yaw, b.tilt], neck));
+    if let Some(on) = b.cans {
+        cans(b, on.clamp(0.0, 1.0), id, &mut out);
+    }
+    if who.build != [1.0, 1.0] {
+        // Taller or wider: the body stretched about the feet, the head only as much as the square root of that (a cartoon's head
+        // stays round), on the neck where the stretched body has it.
+        let k = [who.build[1], who.build[0], 0.5 + 0.5 * who.build[1]];
+        let kh = k.map(f32::sqrt);
+        let at = [neck[0] * k[0], neck[1] * k[1], neck[2] * k[2]];
+        for (i, f) in out.iter_mut().enumerate() {
+            let (scale, from, to) = if i >= head_from { (kh, neck, at) } else { (k, [0.0; 3], [0.0; 3]) };
+            f.pts = f.pts.map(|p| add(to, [(p[0] - from[0]) * scale[0], (p[1] - from[1]) * scale[1], (p[2] - from[2]) * scale[2]]));
+            f.n = norm([f.n[0] / scale[0], f.n[1] / scale[1], f.n[2] / scale[2]]);
+        }
+    }
     out
 }
 
-/// A head, its chin at the origin, facing -z: a box of a face, eyes (or shades), a nose, a mouth as open as `mouth` says (a
-/// grin of teeth when it's shut, for him), and hair, blown back by `wind`.
-fn head(who: &Who, mouth: f32, wind: f32, shades: bool) -> Mesh {
+/// A preacher's suit, built upright from the pelvis as his jacket is: buttoned over a shirt and tie, with lapels, a collar, and
+/// a waistcoat over a belly, piping and a handkerchief in the breast pocket where it has them.
+fn suited(suit: &Suit, jacket: Mat, id: u16, out: &mut Mesh) {
+    taper(-0.1, (0.42, 0.26), TORSO + 0.02, (0.5, 0.28), [0.0; 3], jacket, id, out);
+    block([-0.065, 0.18, -0.152], [0.065, TORSO - 0.01, -0.136], color(suit.shirt), id, out);
+    block([-0.022, 0.08, -0.16], [0.022, TORSO - 0.07, -0.152], color(suit.tie), id, out);
+    block([-0.032, TORSO - 0.075, -0.162], [0.032, TORSO - 0.02, -0.152], color(suit.tie), id, out);
+    if let Some(vest) = suit.vest {
+        let front = -0.15 - suit.belly;
+        block([-0.14, -0.02, front], [0.14, 0.2, -0.13], color(vest), id, out);
+        for k in 0..3 {
+            let y = 0.02 + 0.06 * k as f32;
+            block([-0.013, y, front - 0.008], [0.013, y + 0.022, front], color([196, 150, 64]), id, out);
+        }
+    }
+    for s in [-1.0f32, 1.0] {
+        bar([s * 0.03, 0.17, -0.156], [s * 0.1, TORSO - 0.01, -0.156], 0.05, 0.014, jacket, id, out);
+        if let Some(trim) = suit.trim {
+            bar([s * 0.012, 0.16, -0.165], [s * 0.078, TORSO, -0.165], 0.014, 0.008, color(trim), id, out);
+        }
+        bar([s * 0.07, TORSO - 0.03, -0.1], [s * 0.13, TORSO + 0.08, -0.07], 0.07, 0.03, jacket, id, out);
+    }
+    if let Some(hanky) = suit.pocket {
+        block([0.1, 0.33, -0.16], [0.17, 0.39, -0.148], color(hanky), id, out);
+    }
+}
+
+/// A box from `a` to `b`, `w` across and `d` thin the way `way` goes (square to `a` to `b`): a flat hand, a tablet.
+#[allow(clippy::too_many_arguments)]
+fn slab(a: V3, b: V3, way: V3, w: f32, d: f32, mat: Mat, id: u16, out: &mut Mesh) {
+    let along = norm(sub(b, a));
+    let mut t = sub(way, mul(along, dot(way, along)));
+    if dot(t, t) < 1e-6 {
+        t = cross(along, [1.0, 0.0, 0.0]);
+    }
+    let t = norm(t);
+    let s = cross(along, t);
+    let (s, t) = (mul(s, w / 2.0), mul(t, d / 2.0));
+    let ring = |p: V3| [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(i, j): (f32, f32)| add(add(p, mul(s, i)), mul(t, j)));
+    let (ea, eb) = (ring(a), ring(b));
+    let mid = mul(add(a, b), 0.5);
+    for k in 0..4 {
+        out.push(quad([ea[k], ea[(k + 1) % 4], eb[(k + 1) % 4], eb[k]], mid, mat, id));
+    }
+    out.push(quad(ea, mid, mat, id));
+    out.push(quad(eb, mid, mat, id));
+}
+
+/// A hand at the end of a forearm that runs `along`, doing what `grip` says: open along it (as the call and the strut have
+/// them), a fist, a finger pointing on, or flat with its palm the way it says, the fingers up (along the forearm where up's the
+/// way the palm faces).
+fn fingers(grip: Grip, hand: V3, along: V3, skin: Mat, id: u16, out: &mut Mesh) {
+    match grip {
+        Grip::Open => bar(hand, add(hand, mul(along, 0.09)), 0.075, 0.05, skin, id, out),
+        Grip::Fist | Grip::Call => {
+            let c = add(hand, mul(along, 0.04));
+            block(sub(c, [0.04; 3]), add(c, [0.04; 3]), skin, id, out);
+        }
+        Grip::Point => {
+            let c = add(hand, mul(along, 0.035));
+            block(sub(c, [0.035; 3]), add(c, [0.035; 3]), skin, id, out);
+            bar(add(c, mul(along, 0.03)), add(c, mul(along, 0.11)), 0.022, 0.022, skin, id, out);
+        }
+        Grip::Palm(way) => {
+            let w = norm(way);
+            let up = if w[1].abs() > 0.7 { along } else { [0.0, 1.0, 0.0] };
+            let mut up = sub(up, mul(w, dot(up, w)));
+            if dot(up, up) < 1e-6 {
+                up = [0.0, 0.0, -1.0];
+            }
+            slab(hand, add(hand, mul(norm(up), 0.1)), w, 0.08, 0.025, skin, id, out);
+        }
+    }
+}
+
+/// What's in hand `side` (`Held`'s), at the end of its forearm.
+fn holding(what: Held, b: &Body, side: usize, id: u16, out: &mut Mesh) {
+    let (elbow, hand) = b.arms[side];
+    let along = norm(sub(hand, elbow));
+    let at = add(hand, mul(along, 0.04));
+    let both = mul(add(add(b.arms[0].1, mul(norm(sub(b.arms[0].1, b.arms[0].0)), 0.04)), at), 0.5);
+    let two = b.held[1 - side] == Some(what);
+    let mid = if two { both } else { at };
+    let dark = color([24, 24, 28]);
+    match what {
+        Held::Mic => {
+            bar(sub(at, [0.0, 0.07, 0.0]), add(at, [0.0, 0.08, 0.0]), 0.035, 0.035, dark, id, out);
+            block(add(at, [-0.032, 0.08, -0.032]), add(at, [0.032, 0.14, 0.032]), color([70, 70, 78]), id, out);
+        }
+        Held::Tablet => {
+            block(add(mid, [-0.15, -0.1, -0.01]), add(mid, [0.15, 0.1, 0.012]), color([60, 60, 70]), id, out);
+            block(add(mid, [-0.13, -0.085, -0.02]), add(mid, [0.13, 0.085, -0.01]), color([200, 230, 255]).unlit(), id, out);
+        }
+        Held::Binder => block(add(at, [-0.11, -0.15, -0.03]), add(at, [0.11, 0.15, 0.03]), dark, id, out),
+        Held::Hanky => block(add(at, [-0.06, -0.13, -0.006]), add(at, [0.06, 0.0, 0.006]), color([214, 30, 40]), id, out),
+        Held::Plate => {
+            block(add(at, [-0.16, 0.0, -0.16]), add(at, [0.16, 0.025, 0.16]), color([196, 150, 64]), id, out);
+            block(add(at, [-0.12, 0.025, -0.12]), add(at, [0.12, 0.03, 0.12]), color([140, 20, 36]), id, out);
+        }
+        Held::Pole => {
+            let (from, to) = (add(mid, [0.0, -0.05, 0.4]), add(mid, [0.0, 0.3, -2.0]));
+            bar(from, to, 0.04, 0.04, color([120, 80, 40]), id, out);
+            block(add(to, [-0.12, -0.38, -0.12]), add(to, [0.12, -0.02, 0.12]), color([150, 24, 40]), id, out);
+        }
+        Held::Teapot => {
+            // The teapot cradled on the forearm: a white body, its lid and knob, a spout out to one side and a handle to the other.
+            let foot = if two { add(both, [0.0, -0.02, 0.0]) } else { pms_draw::solid::lerp(elbow, hand, 0.6) };
+            let pot = color([236, 236, 232]);
+            block(add(foot, [-0.15, 0.0, -0.12]), add(foot, [0.15, 0.2, 0.12]), pot, id, out);
+            block(add(foot, [-0.09, 0.2, -0.08]), add(foot, [0.09, 0.24, 0.08]), pot, id, out);
+            block(add(foot, [-0.025, 0.24, -0.025]), add(foot, [0.025, 0.28, 0.025]), pot, id, out);
+            bar(add(foot, [-0.13, 0.06, 0.0]), add(foot, [-0.27, 0.2, 0.0]), 0.04, 0.04, pot, id, out);
+            bar(add(foot, [0.14, 0.15, 0.0]), add(foot, [0.22, 0.07, 0.0]), 0.03, 0.03, pot, id, out);
+        }
+        Held::Pickaxe => {
+            let top = add(mid, [0.0, 0.45, 0.05]);
+            bar(add(mid, [0.0, -0.3, -0.03]), top, 0.04, 0.04, color([120, 80, 40]), id, out);
+            bar(add(top, [-0.26, -0.06, 0.0]), add(top, [0.26, -0.06, 0.0]), 0.05, 0.04, color([110, 110, 118]), id, out);
+        }
+    }
+}
+
+/// A mic on its own (tossed through the air) at `at`, turned end over end by `spin` (radians).
+pub(super) fn mic_at(at: V3, spin: f32, id: u16, out: &mut Mesh) {
+    let way = [spin.sin(), spin.cos(), 0.0];
+    bar(sub(at, mul(way, 0.07)), add(at, mul(way, 0.08)), 0.035, 0.035, color([24, 24, 28]), id, out);
+    let head = add(at, mul(way, 0.11));
+    block(sub(head, [0.032; 3]), add(head, [0.032; 3]), color([70, 70, 78]), id, out);
+}
+
+/// His headphones, `on` of the way from round his neck to on his ears: two cups and the band between them.
+fn cans(b: &Body, on: f32, id: u16, out: &mut Mesh) {
+    let head = |p: V3| add(b.neck(), turn(p, [b.nod, b.yaw, b.tilt]));
+    let lerp = pms_draw::solid::lerp;
+    let ear = |s: f32| lerp(b.on_torso([s * 0.12, TORSO + 0.03, 0.04]), head([s * 0.145, 0.15, 0.01]), on);
+    let top = lerp(b.on_torso([0.0, TORSO + 0.07, 0.13]), head([0.0, 0.33, 0.01]), on);
+    let (black, lime) = (color([20, 20, 24]), color([150, 214, 44]));
+    for s in [-1.0f32, 1.0] {
+        let c = ear(s);
+        block(add(c, [-0.022, -0.045, -0.045]), add(c, [0.022, 0.045, 0.045]), black, id, out);
+        block(add(c, [s * 0.022 - 0.006, -0.04, -0.04]), add(c, [s * 0.022 + 0.006, 0.04, 0.04]), lime, id, out);
+        bar(c, top, 0.02, 0.025, black, id, out);
+    }
+}
+
+/// A head, its chin at the origin, facing -z: a box of a face, eyes (or shades), a nose, a mouth as open as `b.mouth` says (a
+/// grin of teeth when it's shut, for him), and hair, blown back by `wind`. Its eyes shut as far as `b.blink` says; a hard hat
+/// if `b.hat`; and the preachers' grin, cheeks and headset where `who` has them.
+fn head(who: &Who, b: &Body, wind: f32, shades: bool) -> Mesh {
+    let mouth = b.mouth;
     let mut out = Mesh::new();
     let id = 0;
     let him = who.dress.is_none();
@@ -684,20 +1055,40 @@ fn head(who: &Who, mouth: f32, wind: f32, shades: bool) -> Mesh {
         block([-hw - 0.005, ht * 0.52, -hd - 0.02], [hw + 0.005, ht * 0.68, -hd - 0.005], lens, id, &mut part);
         block([-hw * 0.7, ht * 0.62, -hd - 0.025], [-hw * 0.45, ht * 0.66, -hd - 0.02], color([230, 236, 255]).unlit(), id, &mut part);
     } else {
-        for s in [-1.0f32, 1.0] {
-            block([s * hw * 0.45 - 0.017, ht * 0.55, -hd - 0.008], [s * hw * 0.45 + 0.017, ht * 0.65, -hd], color([20, 16, 20]), id, &mut part);
-            block([s * hw * 0.45 - 0.03, ht * 0.71, -hd - 0.01], [s * hw * 0.45 + 0.03, ht * 0.75, -hd], color(who.hair), id, &mut part);
+        for (e, s) in [-1.0f32, 1.0].into_iter().enumerate() {
+            let shut = b.blink[e].clamp(0.0, 1.0);
+            let (lo, hi) = if shut > 0.0 {
+                let half = (ht * 0.05 * (1.0 - shut)).max(0.003);
+                (ht * 0.6 - half, ht * 0.6 + half)
+            } else {
+                (ht * 0.55, ht * 0.65)
+            };
+            block([s * hw * 0.45 - 0.017, lo, -hd - 0.008], [s * hw * 0.45 + 0.017, hi, -hd], color([20, 16, 20]), id, &mut part);
+            block([s * hw * 0.45 - 0.03, ht * 0.71, -hd - 0.01], [s * hw * 0.45 + 0.03, ht * 0.75, -hd], color(who.brows.unwrap_or(who.hair)), id, &mut part);
         }
     }
-    block([-0.018, ht * 0.38, -hd - 0.035], [0.018, ht * 0.56, -hd], color(crate::iss::solid::shade(who.skin, 0.85)), id, &mut part);
+    block([-0.018, ht * 0.38, -hd - 0.035], [0.018, ht * 0.56, -hd], color(pms_draw::solid::shade(who.skin, 0.85)), id, &mut part);
     // The mouth.
     let open = 0.012 + 0.04 * mouth;
     let mw = if him { 0.06 } else { 0.04 };
     let my = ht * 0.22;
-    if him && mouth < 0.3 {
+    if who.grin && mouth < 0.3 {
+        block([-0.068, my, -hd - 0.01], [0.068, my + 0.027, -hd], color([255, 255, 250]).unlit(), id, &mut part);
+    } else if him && mouth < 0.3 {
         block([-mw, my, -hd - 0.008], [mw, my + 0.035, -hd], color([250, 250, 246]), id, &mut part);
     } else {
         block([-mw, my, -hd - 0.008], [mw, my + open, -hd], color(if him { [90, 20, 30] } else { who.lips }), id, &mut part);
+    }
+    if let Some(c) = who.cheeks {
+        for s in [-1.0f32, 1.0] {
+            block([s * hw * 0.62 - 0.026, ht * 0.28, -hd - 0.005], [s * hw * 0.62 + 0.026, ht * 0.42, -hd], color(c), id, &mut part);
+        }
+    }
+    if who.headset {
+        let band = color([226, 196, 170]);
+        bar([-hw - 0.006, ht * 0.62, 0.0], [-hw - 0.006, ht * 0.32, -hd * 0.7], 0.012, 0.012, band, id, &mut part);
+        bar([-hw - 0.006, ht * 0.32, -hd * 0.7], [-0.05, my + 0.012, -hd - 0.012], 0.012, 0.012, band, id, &mut part);
+        block([-0.062, my, -hd - 0.024], [-0.04, my + 0.022, -hd - 0.006], band, id, &mut part);
     }
     // The hair.
     let hair = color(who.hair);
@@ -720,13 +1111,63 @@ fn head(who: &Who, mouth: f32, wind: f32, shades: bool) -> Mesh {
             block([-hw - 0.015, ht * 0.15, -hd * 0.2], [hw + 0.015, ht + 0.03, hd + 0.02 + back * 0.6], hair, id, &mut part);
             block([-hw - 0.015, ht * 0.78, -hd - 0.02], [hw + 0.015, ht + 0.03, -hd * 0.2], hair, id, &mut part);
         }
+        Hair::Short => {
+            // A short cut: close at the back and the sides, a recessed hairline at the temples, sideburns; on top a little volume
+            // swept from a parting on his left, lifted at the front.
+            block([-hw - 0.008, ht * 0.88, -hd * 0.6], [hw + 0.008, ht + 0.03, hd + 0.008], hair, id, &mut part);
+            block([-hw - 0.006, ht * 0.45, hd * 0.2], [hw + 0.006, ht * 0.9, hd + 0.008], hair, id, &mut part);
+            block([-hw - 0.006, ht * 0.62, -hd * 0.3], [hw + 0.006, ht * 0.9, hd * 0.3], hair, id, &mut part);
+            for s in [-1.0f32, 1.0] {
+                let (a, z) = (s * (hw + 0.006), s * (hw - 0.01));
+                block([a.min(z), ht * 0.48, -hd * 0.42], [a.max(z), ht * 0.7, -hd * 0.18], hair, id, &mut part);
+            }
+            block([-hw * 0.8, ht * 0.86, -hd - 0.012], [hw * 0.8, ht + 0.03, -hd * 0.55], hair, id, &mut part);
+            block([-hw * 0.88, ht + 0.025, -hd - 0.025], [hw * 0.32, ht + 0.07, hd * 0.4], hair, id, &mut part);
+            block([hw * 0.46, ht + 0.02, -hd - 0.012], [hw + 0.006, ht + 0.045, hd * 0.3], hair, id, &mut part);
+            block([-hw * 0.86, ht + 0.045, -hd - 0.05], [hw * 0.12, ht + 0.095, -hd * 0.45], hair, id, &mut part);
+        }
+        Hair::Mop => {
+            // A big round mop of tight curls: a dark mass round the back, the sides and the top, clear of the face and down over
+            // the ears a little, wider than the head, and lumps of curls standing proud all over it, uneven in size and in how
+            // far out they stand, so that its outline is bumpy and round.
+            let mid = [0.0, ht * 0.78, hd * 0.15];
+            let (rx, ry, rz) = (hw + 0.12, 0.21, hd + 0.11);
+            block([-rx + 0.03, ht * 0.38, -hd * 0.4], [rx - 0.03, ht + 0.12, hd + 0.1 + back * 0.3], hair, id, &mut part);
+            block([-rx + 0.08, ht + 0.04, -hd * 0.55], [rx - 0.08, ht + 0.17, hd + 0.06], hair, id, &mut part);
+            block([-hw - 0.03, ht * 0.86, -hd - 0.035], [hw + 0.03, ht + 0.11, -hd * 0.4], hair, id, &mut part);
+            // Rings of lumps from over the ears to the crown: (how high up the ball, how many round).
+            let mut n = 0u32;
+            for (up, count) in [(-22.0f32, 10), (8.0, 12), (36.0, 11), (62.0, 7), (90.0, 1)] {
+                let e = up.to_radians();
+                for k in 0..count {
+                    n += 1;
+                    let way = (k as f32 + if count % 2 == 0 { 0.5 } else { 0.0 }) / count as f32 * std::f32::consts::TAU;
+                    // Not over the face: the front's lumps start above the forehead.
+                    let front = way.cos();
+                    if up < 30.0 && front > 0.45 {
+                        continue;
+                    }
+                    let lump = |salt: u32| ((n * 2_654_435_761u32.wrapping_add(salt * 40_503)).rotate_left(7) % 1000) as f32 / 1000.0;
+                    let out_by = 1.0 + 0.1 * lump(1);
+                    let c = add(mid, [rx * e.cos() * way.sin() * out_by, ry * e.sin() * out_by, -rz * e.cos() * front * out_by]);
+                    let r = 0.032 + 0.018 * lump(2);
+                    block(sub(c, [r, r * 0.9, r]), add(c, [r, r * 0.9, r]), hair, id, &mut part);
+                }
+            }
+        }
+    }
+    if b.hat {
+        let (yellow, lamp) = (color([250, 200, 40]), color([255, 240, 200]).unlit());
+        block([-hw - 0.03, ht, -hd - 0.03], [hw + 0.03, ht + 0.12, hd + 0.03], yellow, id, &mut part);
+        block([-hw - 0.05, ht, -hd - 0.07], [hw + 0.05, ht + 0.025, hd + 0.05], yellow, id, &mut part);
+        block([-0.03, ht + 0.04, -hd - 0.05], [0.03, ht + 0.09, -hd - 0.03], lamp, id, &mut part);
     }
     out.extend(part);
     out
 }
 
 /// Gives every face of `mesh` the id `id`: one line round all of it.
-fn ided(mut mesh: Mesh, id: u16) -> Mesh {
+pub(super) fn ided(mut mesh: Mesh, id: u16) -> Mesh {
     for f in &mut mesh {
         f.id = id;
     }
@@ -782,7 +1223,7 @@ fn arms_at(ep: &Episode, ms: i64) -> [(V3, V3); 2] {
     let before = gesture(ep, from - 100);
     let k = ease_out(through(ms - from, 220));
     let (a, b) = (arms_for(before), arms_for(now));
-    let mix = |p: V3, q: V3| crate::iss::solid::lerp(p, q, k);
+    let mix = |p: V3, q: V3| pms_draw::solid::lerp(p, q, k);
     [(mix(a[0].0, b[0].0), mix(a[0].1, b[0].1)), (mix(a[1].0, b[1].0), mix(a[1].1, b[1].1))]
 }
 
@@ -1534,7 +1975,7 @@ fn strut(lay: &Lay, img: &mut Img, s: i64, rows: i32, plates: &mut Studio) {
     }
     // Flashbulbs: the photographers, either side, all the way through.
     let mut white = 0.0f32;
-    for k in 0..((MAX_FROM - CUT) / 250) as u32 {
+    for k in 0..((SONG_FROM - CUT) / 250) as u32 {
         let at = i64::from(k) * 250 + i64::from(hash2(k, 11) % 200);
         if (at..at + 66).contains(&s) {
             let left = hash2(k, 12).is_multiple_of(2);
@@ -1715,7 +2156,7 @@ mod tests {
         // As the Media Pimper's card draws it (feed.rs): its letters smooth, in Windows' faces, for its size.
         let _fine = super::super::draw::fine_letters();
         let lay = Lay::feed(crate::feed::SCREEN_W, crate::feed::SCREEN_H, false);
-        let mut on = crate::straight::warp().ok().map(Studio::on);
+        let mut on = pms_draw::straight::warp().ok().map(Studio::on);
         // On foot: in front by his left, behind him on his left, behind him, behind on his right, in front by his right.
         // Or when `PMS_JACKET_AT` says (ms, with commas between).
         let at: Vec<i64> = std::env::var("PMS_JACKET_AT").map(|v| v.split(',').filter_map(|m| m.trim().parse().ok()).collect()).unwrap_or_else(|_| vec![15_000, CUT + 2500, CUT + 5000, CUT + 7000, CUT + 12_500, CUT + 15_000, CUT + 17_000, CUT + 19_000, CUT + 21_500]);
@@ -1729,6 +2170,54 @@ mod tests {
                 std::fs::write(std::path::Path::new(&dir).join(format!("jacket-{ms}-{by}-{}x{}.rgb", lay.w, lay.h)), rgb).unwrap();
             }
         }
+    }
+
+    /// A checksum of everybody as the call and the strut build them: their faces' corners, normals and materials, each number
+    /// rounded to a tenth of a millimetre (so that a last bit's difference in a sine doesn't count).
+    fn people_sum() -> u64 {
+        let (sheen, lenses): (pms_draw::solid::Tex, pms_draw::solid::Tex) = (sheen, lenses);
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let mut eat = |v: i64| {
+            for b in v.to_le_bytes() {
+                h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+            }
+        };
+        let mut meshes = Vec::new();
+        for i in 0..40 {
+            let p = i as f32 / 40.0;
+            for wind in [0.0, 1.4] {
+                meshes.push(person(&JETSUNG, &walk(p, 1.0, 0.0), 1, wind, i % 2 == 0));
+                for (k, (who, ..)) in ENTOURAGE.iter().enumerate() {
+                    meshes.push(person(who, &walk(p + 0.25 * k as f32, 0.2, 1.0), 2 + k as u16, wind, who.shades));
+                }
+            }
+        }
+        for g in [Gesture::Rest, Gesture::Open, Gesture::Wide, Gesture::Point, Gesture::Thumb] {
+            for mouth in [0.0, 0.4, 1.0] {
+                meshes.push(person(&JETSUNG, &standing(arms_for(g), 0.05, -0.03, mouth), 1, 0.0, false));
+            }
+        }
+        for f in meshes.iter().flatten() {
+            for v in f.pts.iter().chain(f.obj.iter()).chain([&f.n]).flatten() {
+                eat((v * 10_000.0).round() as i64);
+            }
+            let tex = match f.mat.tex {
+                None => 0,
+                Some(t) if std::ptr::fn_addr_eq(t, sheen) => 1,
+                Some(t) if std::ptr::fn_addr_eq(t, lenses) => 2,
+                Some(_) => 3,
+            };
+            eat(i64::from(f.mat.color[0]) | i64::from(f.mat.color[1]) << 8 | i64::from(f.mat.color[2]) << 16 | i64::from(f.mat.lit) << 24 | tex << 25);
+            eat(i64::from(f.mat.param[0]) << 32 | i64::from(f.mat.param[1]));
+            eat(i64::from(f.id));
+        }
+        h
+    }
+
+    /// The call's and the strut's people are as they were before the musical's moves were added to them, face for face.
+    #[test]
+    fn the_call_and_the_strut_look_as_they_did() {
+        assert_eq!(people_sum(), 0x1d58_a449_4018_fcb0, "{:#x}", people_sum());
     }
 
     #[test]
@@ -1797,7 +2286,7 @@ mod tests {
     /// the call and the strut, at a feed's size.
     #[test]
     fn the_graphics_card_draws_the_people_as_solid_does() {
-        let Ok(warp) = crate::straight::warp() else { return };
+        let Ok(warp) = pms_draw::straight::warp() else { return };
         let mut on = Studio::on(warp);
         let ep = Episode::new(9_000_000);
         let lay = Lay::feed(crate::feed::SCREEN_W, crate::feed::SCREEN_H, false);

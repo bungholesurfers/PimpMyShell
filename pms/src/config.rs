@@ -20,6 +20,9 @@ pub fn config_dir() -> PathBuf {
 /// The folder of the config the daemon runs with, once it's said which: the TVs' saved state lives beside it, as the sets are named
 /// there. A dev run on a config of its own keeps its own.
 static RUNNING_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+/// The config the daemon runs with, once it's said: what's written back into it from elsewhere than the daemon's loop (how
+/// Twaterama was left) goes there.
+static RUNNING: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
 /// Says which config the daemon runs with, and brings the TVs' state over from where it was kept before (`pms_tap::data_dir()`),
 /// once, for the default config.
@@ -37,6 +40,12 @@ pub fn running_with(path: &Path) {
         }
     }
     let _ = RUNNING_DIR.set(dir);
+    let _ = RUNNING.set(path.to_path_buf());
+}
+
+/// The config the daemon runs with, once it's said which (`running_with`).
+pub fn running() -> Option<&'static Path> {
+    RUNNING.get().map(PathBuf::as_path)
 }
 
 /// Where a file that goes with the running config's sets is kept: beside it.
@@ -261,7 +270,7 @@ pub struct Config {
     #[serde(default = "default_thc_units", skip_serializing_if = "is_auto")]
     pub thc_units: String,
     /// The signal a TV channel's feed comes in through, in the Media Pimper's card beside a TV's remote (feed/analog.rs): "subtle"
-    /// (brightness and colour sent apart, a subtle touch of analog; the usual till 5 December 2026), "notch" (composite, the
+    /// (brightness and colour sent apart, a subtle touch of analog), "notch" (composite, the
     /// colour on its subcarrier, taken apart by a tuner card's notch filter of 1998: rainbows on fine stripes, dots crawling
     /// along a colour's edges), "notch_comb" (the same card with its 2-line chroma comb on: fewer rainbows, the colour smeared a
     /// line down), "old_tuner" (the usual: the same card behind an older tuner whose IF delay isn't corrected, the colour lagging
@@ -475,8 +484,8 @@ fn default_thc_units() -> String {
     THC_UNITS[0].into()
 }
 
-/// The Media Pimper's usual signal: the older tuner's, since 5 December 2026. Till then it was the subtle one,
-/// which wasn't written out as the usual: whoever had picked it has the older tuner's now, as if they'd never picked.
+/// The Media Pimper's usual signal: the older tuner's. It was the subtle one once, which wasn't written out as the usual:
+/// whoever had picked it has the older tuner's now, as if they'd never picked.
 pub const USUAL_PIMPER_SIGNAL: &str = "old_tuner";
 
 fn default_pimper_signal() -> String {
@@ -917,6 +926,12 @@ fn is_color(s: &str) -> bool {
 
 /// The first setting in `c` that's of the right kind but can't be used, as reading it would have said, had it known: one that isn't
 /// among the choices, is out of range, or isn't a color.
+/// What Twaterama's streams may be raised to at the least: sixty frames a second, as it always plays them (`[twatch]
+/// twaterama_quality`).
+pub const TWATERAMA_QUALITIES: [&str; 2] = ["1080p60", "720p60"];
+/// The ways Twaterama shows the TVs that it may open as (`[twatch] twaterama_view`).
+pub const TWATERAMA_VIEWS: [&str; 4] = ["row", "grid", "mosaic", "float"];
+
 fn choice(path: &str, v: &str, ok: &[&str]) -> Option<String> {
     (!ok.contains(&v)).then(|| format!("unknown variant `{v}`, expected one of {}\nin `{path}`", ok.iter().map(|o| format!("`{o}`")).collect::<Vec<_>>().join(", ")))
 }
@@ -973,6 +988,9 @@ fn not_usable(c: &Config) -> Option<String> {
             range("twatch.check_seconds", t.check_seconds, crate::twatch::FASTEST_CHECK, 3600),
             range("twatch.check_extra_seconds", t.check_extra_seconds, 0, 3600),
             range("twatch.volume", t.volume, 0, 100),
+            choice("twatch.twaterama_quality", &t.twaterama_quality, &TWATERAMA_QUALITIES),
+            choice("twatch.twaterama_view", &t.twaterama_view, &TWATERAMA_VIEWS),
+            (!t.twaterama_key.is_empty() && !crate::tray::keys_ok(&t.twaterama_key)).then(|| format!("not keys Windows can take from anywhere: `{}`, expected Ctrl, Alt, Shift or Win with a letter, a digit or F1 to F12, as `Ctrl+Alt+T`\nin `twatch.twaterama_key`", t.twaterama_key)),
         ]);
     }
     if let Some(e) = &c.efficiency {
@@ -1458,11 +1476,15 @@ pub struct Sandboxes {
     pub rock: bool,
     /// NOVIDEO's ray tracer (pms-novideo.exe).
     pub novideo: bool,
+    /// The TVs' studio (pms-studio.exe).
+    pub studio: bool,
+    /// Twaterama (pms-twaterama.exe).
+    pub twaterama: bool,
 }
 
 impl Default for Sandboxes {
     fn default() -> Sandboxes {
-        Sandboxes { twatch: true, streamlink: true, poom: true, fetch: true, rock: true, novideo: true }
+        Sandboxes { twatch: true, streamlink: true, poom: true, fetch: true, rock: true, novideo: true, studio: true, twaterama: true }
     }
 }
 
@@ -1477,6 +1499,8 @@ impl Sandboxes {
             Helper::Fetch => self.fetch,
             Helper::Rock => self.rock,
             Helper::Novideo => self.novideo,
+            Helper::Studio => self.studio,
+            Helper::Twaterama => self.twaterama,
         }
     }
 }
@@ -1748,11 +1772,23 @@ pub struct Twatch {
     /// When a set shows in Windows' media controls (the volume flyout, the lock screen, media keys): "never" (default), "unmuted"
     /// (while its sound is on) or "playing" (whenever it's playing video).
     pub media_controls: String,
+    /// What streams go up to while Twaterama's open, as `top_quality` is written (default "720p60"); lower than that, they stay
+    /// as that has them.
+    pub twaterama_quality: String,
+    /// The keys that open Twaterama from anywhere, and leave it: any of Ctrl, Alt, Shift and Win with a letter, a digit or F1 to F12
+    /// ("Ctrl+Alt+T"), or "" for none, which it is at first: keys taken from anywhere are taken from every other program too.
+    pub twaterama_key: String,
+    /// How Twaterama shows the TVs as it opens: "row" (default), "grid", "mosaic" or "float". Tab switches while it's open, and the
+    /// way it's left in is written back here, so that it opens that way the next time.
+    pub twaterama_view: String,
+    /// Twaterama plays every live favorite it can, those no set on the taskbar is showing too (default true). Its switch changes
+    /// it while it's open, and that's written back here.
+    pub twaterama_favorites: bool,
 }
 
 impl Default for Twatch {
     fn default() -> Self {
-        Twatch { favorites: Vec::new(), more_sets: 3, more_sets_on: true, pictures: "low_memory".into(), thumbnails: None, notify_live: true, faces: true, top_quality: crate::twatch::USUAL_QUALITY.into(), frame_rate: 0, higher_favorite: "switch".into(), check_seconds: crate::twatch::live::USUAL_CHECK, check_extra_seconds: crate::twatch::live::USUAL_CHECK_EXTRA, volume: 100, metered_pictures: true, media_controls: "never".into() }
+        Twatch { favorites: Vec::new(), more_sets: 3, more_sets_on: true, pictures: "low_memory".into(), thumbnails: None, notify_live: true, faces: true, top_quality: crate::twatch::USUAL_QUALITY.into(), frame_rate: 0, higher_favorite: "switch".into(), check_seconds: crate::twatch::live::USUAL_CHECK, check_extra_seconds: crate::twatch::live::USUAL_CHECK_EXTRA, volume: 100, metered_pictures: true, media_controls: "never".into(), twaterama_quality: "720p60".into(), twaterama_key: String::new(), twaterama_view: "row".into(), twaterama_favorites: true }
     }
 }
 

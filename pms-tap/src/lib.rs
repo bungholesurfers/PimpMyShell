@@ -61,9 +61,22 @@ pub const CLSID_PMS_TAP: GUID = GUID::from_u128(0x6755c7be_20d5_4200_a265_be2b78
 // ---------------------------------------------------------------------------------------------
 // Logging
 
+/// Where a process that was told keeps PimpMyShell's files: told, as a sandboxed helper's `LOCALAPPDATA` is its container's own.
+static DATA_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// `%LOCALAPPDATA%\PimpMyShell`, where PimpMyShell keeps what's this PC's: or where this process was told it is (`data_in`).
 pub fn data_dir() -> PathBuf {
+    if let Some(dir) = DATA_DIR.get() {
+        return dir.clone();
+    }
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
     base.join("PimpMyShell")
+}
+
+/// Says where `data_dir` is, from now on, for a process that can't tell from its environment: the studio, in its sandbox, is told
+/// as it starts. Once: what's said after that is ignored.
+pub fn data_in(dir: PathBuf) {
+    let _ = DATA_DIR.set(dir);
 }
 
 /// The folder the pictures of Twatch TV's favorites are kept in, each a PNG the daemon made itself from plain pixels (pms's
@@ -564,8 +577,11 @@ impl IClassFactory_Impl for Factory_Impl {
     }
 }
 
-#[unsafe(no_mangle)]
-extern "system" fn DllGetClassObject(rclsid: *const GUID, riid: *const GUID, ppv: *mut *mut c_void) -> HRESULT {
+/// The DLL's `DllGetClassObject` (pms-tap/dll): the factory XAML makes the TAP with.
+///
+/// # Safety
+/// The pointers are as COM hands them over: two GUIDs to read, and somewhere to put an interface.
+pub unsafe fn class_object(rclsid: *const GUID, riid: *const GUID, ppv: *mut *mut c_void) -> HRESULT {
     unsafe {
         *ppv = std::ptr::null_mut();
         if *rclsid != CLSID_PMS_TAP {
@@ -576,8 +592,8 @@ extern "system" fn DllGetClassObject(rclsid: *const GUID, riid: *const GUID, ppv
     }
 }
 
-#[unsafe(no_mangle)]
-extern "system" fn DllCanUnloadNow() -> HRESULT {
+/// The DLL's `DllCanUnloadNow`.
+pub fn can_unload_now() -> HRESULT {
     // We leave threads running inside explorer; never let COM unload us.
     S_FALSE
 }

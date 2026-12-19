@@ -7,8 +7,9 @@ inside: ARCHITECTURE.md. This file is the rules that aren't obvious from either.
 
 - `cargo xtask check`: clippy with warnings as errors, every test, the PIMPBOX's own, and the checks below.
 - `cargo xtask build` for the release binaries. Everyday builds are quick ones; PGO and LTO are for releases only.
-- xtask's builds sweep `target` after themselves: what no build has used for 7 days, or an older compiler made. Disk space
-  is short here: for more room, `cargo xtask sweep --max-gb N` rather than `cargo clean`, which costs a whole rebuild.
+- xtask's builds sweep `target` after themselves: what no build has used for 7 days, or an older compiler made. For more
+  room, `cargo xtask sweep --max-gb N` rather than `cargo clean`, which costs a whole rebuild; with
+  `--now` it takes what was used within the hour too.
 - There's no rustfmt here: follow the code's own style (long lines, comments in plain sentences).
 
 ## What people read goes in `lang/`
@@ -87,6 +88,52 @@ inside: ARCHITECTURE.md. This file is the rules that aren't obvious from either.
 - A snapshot of the heap kept inside Explorer is itself in the heap: take it before the first reading, not after.
 - After changing how something's drawn, look at it on screen. A bench of pictures that were never drawn measured no leak.
 - Such tools are for the hunt: take them out of the TAP when it's over.
+
+## Finding what's wrong with the skater (or anything the game does)
+
+- Make what's wrong a count over many rounds before changing anything: pms-skate's measuring tests (`how_he_looks`, `how_he_goes`,
+  `how_they_get_about`, `how_fast_and_how_high`, `on_the_whole`, `what_he_does`; the camera's `hes_in_the_picture`), all
+  `--ignored --nocapture` but the last. If none counts it, write one that does: how often, how long at the longest, and in which round
+  and when, so it can be filmed (`skate_film` with `PMS_SKATE_ROUND` and `PMS_SKATE_FROM`).
+- To find why, have the measuring test print every bad moment with all its state (when, the shot, where he is and the camera is and
+  looks, where he is in the picture, his pose), behind an environment variable, into a file. Read the longest spell, then what the bad
+  moments share. A figure that sits on a constant names the line: the camera 0.86 m late over him, against a bound of 0.9.
+- Fix it where it comes from: what he chooses (player.rs), the camera (camera.rs); never the physics, to hide it. Then the same count
+  again, the same rounds, before and after, and film the moment it named.
+- In a picture, print the sums' own figures for a frame (a light's share, a probe) and hold them against what's measured another way
+  (the park's own baked shade against sunlit ground). Ask where a figure's taken: under him, or where his shadow lands.
+- Where the code chooses (which lights a shadow's cast from, which line he takes), print what it chose and why it refused each of
+  the rest: the refusals name the causes, several at once (a rail's middle in a floodlight's shade; lamps cut off at 40 m).
+- If more of the same doesn't change it (eight times the light's rounds), it isn't noise: look for what can't be resolved at all,
+  tiles that don't meet, a rail thinner than a texel; or for a sum that's wrong the same way every time. Work the figure out by brute
+  force beside the code's own sum done again in the test, then that sum with one part changed at a time: the change that mends it
+  names the part (two random sequences going in step).
+- To say what a change costs or caused, switch it off with an environment variable and measure both, under the same load. A test that
+  fails once is run alone and beside its neighbours before it's called flaky or broken.
+- Read such a switch once a picture, never in a texture or anything else run at every pixel: reading the environment there costs more
+  than most of what it switches, and every figure taken with it in is wrong.
+- The same code timed in two runs can differ by half. Compare costs side by side in one process: build each variant there,
+  draw them in turn, many times over, and take each one's best. Then switch parts off one at a time the same way (a city's buildings,
+  its ground, the rest) to find which costs: the city's was neither its faces nor its texture but the pixels hidden behind each one seen.
+- Thresholds set from figures that have since moved (the helmet lamps' darkness) are measured again with their own test
+  (`how_dark_the_park_is`) and put in the gap.
+- Look before calling it good: a sheet of a film's frames (ffmpeg's `tile`), then crops at full size.
+- A picture or film of what the baked light doesn't change (the city, the traffic, the people, a camera) needn't bake it again:
+  `PMS_GI_KEEP=<folder>` keeps each test bake there and takes it the next time (a views run goes from most of a
+  minute to a few seconds). An edit to a channel's code takes seconds to build; the bake was most of a look's time.
+- What's set by hand of PTV's world goes in `assets/skate`, not in its code: the city (`city.toml`), the park's floodlights
+  (`park.toml`), the traffic (`traffic.toml`), the game's level (`level.toml`, read by pms-skate). A test reads them afresh each run
+  (the level from the file `PMS_SKATE_LEVEL` names), so a change needs no build. A setting there is one a user may set too, in the
+  settings' `ptv` folder (`skate/yours.rs`): one renamed or taken out makes their file fail whole, so do that only with good reason,
+  and say so in the release's notes.
+- pms has no integration tests (a `tests` folder): with one, `cargo test` builds pms's exes into target/release, as the ones you'd
+  run, with what its dev-dependencies switch on (pms-draw's `testing`). A test that needs a process of its own runs the tests' own
+  program again (`speaks.rs`). `cargo xtask look` draws views as the card would and again on every save of one: seconds for what the
+  light doesn't change, a change to the park longer, with its light baked again (less with `--rough`).
+  It keeps its light and its shaders between runs (`PMS_GI_KEEP`, `PMS_SHADERS`): a test that compiles them each time spends
+  most of a look on it. What a shader twin needs of a file goes to the shader as constants (skate/data.rs's `hlsl`): never a copy of
+  a number in the HLSL.
+- Take the printing out when it's over.
 
 ## Timing things
 

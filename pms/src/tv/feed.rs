@@ -384,13 +384,13 @@ fn grown(ink: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
 
 /// What the card says of what's on, for a set's own channel at `m`: the clip, by its channel.
 pub(crate) fn about(m: Moment) -> String {
-    let (clip, which) = match m {
-        Moment::Bars => (t::CLIP_BARS, 2),
-        Moment::Crab { .. } => (t::CLIP_CRAB, 3),
-        Moment::Snow(_) => (t::CLIP_STATIC, 4),
-        Moment::Midnight { .. } => (t::CLIP_MIDNIGHT, 1295),
+    let clip = match m {
+        Moment::Bars => t::CLIP_BARS,
+        Moment::Crab { .. } => t::CLIP_CRAB,
+        Moment::Snow(_) => t::CLIP_STATIC,
+        Moment::Midnight { .. } => t::CLIP_MIDNIGHT,
     };
-    crate::feed::about(clip.t(), which)
+    crate::feed::about(clip.t())
 }
 
 #[cfg(test)]

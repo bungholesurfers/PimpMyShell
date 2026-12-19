@@ -15,7 +15,7 @@
 //! internet doesn't go down the whole list. Nobody's told about a failure but the log, which names nobody.
 //!
 //! Twitch's page for a channel it hasn't been asked about in a while comes back as its page for nobody in particular, the first
-//! time (seen 2026-11-27: the same channel has its own a few seconds later). So a page that says nothing of its channel is asked
+//! time (the same channel has its own a few seconds later). So a page that says nothing of its channel is asked
 //! for once more, half a minute on, before it's believed.
 //!
 //! It all happens on a thread of its own: the sets' thread, and the looks at who's live, never wait for it.
@@ -457,7 +457,7 @@ mod tests {
 
     #[test]
     fn a_pages_start_says_where_the_picture_is() {
-        // As Twitch writes it, either way round, among the lines beside it; seen 2026-11-27.
+        // As Twitch writes it, either way round, among the lines beside it.
         let page = format!(r#"<!DOCTYPE html><html><head><meta charset="utf-8"><title>crab - Twitch</title><meta property="og:title" content="crab - Twitch"/><meta property="og:image" content="{OWN}"/><meta property="og:type" content="video.other"/>"#);
         assert_eq!(address(&page), Some(OWN));
         let turned = format!(r#"<title>crab - Twitch</title><meta content="crab - Twitch" property="og:title"/><meta content="{OWN}" property="og:image"/><meta content="x" name="twitter:title"/>"#);

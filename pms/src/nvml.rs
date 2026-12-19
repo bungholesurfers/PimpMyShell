@@ -117,7 +117,7 @@ mod tests {
     use windows_core::w;
 
     /// Two samplers at once share one NVML, and once neither has it, it's shut down: before, each new sampler started it
-    /// again and nothing ever stopped it. (nvmlInit pins its library, seen 2026-11-25: it stays loaded whatever's freed, so
+    /// again and nothing ever stopped it. (nvmlInit pins its library: it stays loaded whatever's freed, so
     /// what's checked is that NVML says it isn't started.) Says nothing on a PC without NVIDIA's driver.
     #[test]
     fn nvml_is_shared_and_shut_down() {

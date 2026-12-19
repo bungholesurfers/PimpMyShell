@@ -569,7 +569,7 @@ mod tests {
     }
 
     /// Against a record a machine happens to have; set PMS_TEST_CRASH=app,pid,module (pid as in the record's
-    /// ProcessId, hex) to run it, e.g. LockApp.exe,0x2408,Windows.UI.Xaml.dll.
+    /// ProcessId, hex) to run it, e.g. explorer.exe,0x1234,Windows.UI.Xaml.dll.
     #[test]
     #[ignore]
     fn blame_finds_a_real_crash() {

@@ -1,4 +1,4 @@
-//! Step 0: walk the HWND tree of every taskbar and print what's hosting what.
+//! Walks the HWND tree of every taskbar and prints what's hosting what.
 //!
 //! The interesting bit is the class name of the island window(s):
 //!   - `Windows.UI.Composition.DesktopWindowContentBridge` -> system XAML (Windows.UI.Xaml, UWP)

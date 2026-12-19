@@ -1,48 +1,59 @@
 //! The city far off on the other side of the park from Earth, past the rim: what tells you, from the park, that the Moon's lived
-//! on. Kilometres away, so it's its skyline you see over the rim (the rim hides all but its tall things, which is the scale of
-//! it). Brutalist and square (after a 2003 game's city of the future and its sequels' darker towers):
+//! on, and how big it all is. It starts a few hundred metres past the rim and goes on for kilometres, out past both sides of every
+//! picture: sheds and low blocks nearest, then a wall of towers, then more city behind that as far as can be seen, its tops a ragged
+//! line against the black. Ordinary buildings, boxes and boxes stepped back as they rise, put up by whoever got here first and by
+//! everyone since:
 //!
-//! - **Slab towers** of dark concrete, square in plan, on heavy podiums, stepped back once or twice as they rise, some with a block
-//!   cantilevered out near the top or their crown cut on a slant; up their faces, strips of windows lit in a checker, warm.
-//! - **The arcology**: a square core going up past a kilometre, square decks stacked on it each hung out further than the one
-//!   under it then drawn in again, a band of lit windows round each deck's rim, a crown and a mast.
-//! - **The space elevator**: a tether thick enough to see from here going up out of every picture, lit beacons up it every few
-//!   hundred metres, a ring station on it, and its anchor, a massive block with four buttresses.
-//! - **The low city** round their feet, square blocks, and an elevated line coming out of it toward the park.
-//! - **Not all of it concrete**: among the slabs, round towers ringed with lit floors, glass needles tapering to a
-//!   spire, towers twisting as they rise, twins with a skybridge, and stepped towers in the old deco manner, lit at each setback.
-//! - **Big screens** on the broadest slabs, each a mosaic of lit cells as a screen that big is seen from kilometres off, cycling
-//!   through the broader world's ads (shops.rs's `ad`: work boots and haulage to lipstick and perfume), colour bars between.
+//! - **The settlers'**, west: the first city, stone and brick, its windows small and lit warm, stepped back the old way.
+//! - **The corporations'**, in the middle: glass, tall and close together, lit floor on floor in cold white; among them the tallest
+//!   of all, a kilometre high, with a mast.
+//! - **The agency's**, east: concrete and white panels, windows in long ribbons, lit by tubes.
+//! - **Homes** everywhere, and **pencil towers** here and there among the rest, thin and very tall, their tops lit in colour; and
+//!   **sheds and works** nearest the rim, the elevated line coming out over them toward the park.
+//! - **The space elevator**: a tether thick enough to see from here going up out of every picture, lit beacons up it, a ring
+//!   station on it, and its anchor, a massive block with four buttresses.
+//! - **Big screens** on the broadest fronts, each a mosaic of lit cells as a screen that big is seen from kilometres off, cycling
+//!   through the broader world's ads (shops.rs's `ad`), colour bars between.
 //!
-//! What moves (`lights`): the searchlights sweeping, the towers' and the tether's red lights blinking, a train along the line, a
-//! climber going up the tether. All of it's drawn only when a camera's looking that way (`seen`): the camera at his spot never is.
+//! Each side of a building is one face, its windows its texture's (`city_facade`): floors and bays, each window lit or not by a
+//! hash, a floor of plant now and then, the lobby lit. The texture lights the wall itself, by the same sums as a lit face (solid.rs's
+//! `Rig`), so that the windows can glow whatever the Sun's doing. Seen from too far to make out a window, the windows are what
+//! they'd come to together, and further still what the building's would: so they don't sparkle as the camera moves.
+//!
+//! What moves (`moving`): the searchlights sweeping, the red lights blinking on the tallest, the tether's beacons, a train along the
+//! line, a climber going up the tether. All of it's drawn only when a camera's looking that way (`shows`): the camera at his spot
+//! never is.
 
 use std::f32::consts::{PI, TAU};
 use std::sync::LazyLock;
 
-use super::super::solid::{Mesh, Rgb, V3, add, all, color, cube};
+use pms_draw::solid::{Ctx, Fixed, Mesh, Rgb, V3, add, all, color, cube, dot, ease, noise, textured};
 use super::brands::Wall;
-use super::park::{beam, face, polygon, quad};
+use super::park::{beam, face, quad};
+use super::data::{self, Style};
 use super::rig::{Xf, put};
 
-/// Its colors: the towers' dark concrete and a warmer one, the arcology's, undersides, the ground it stands on; the windows'
-/// warm light, a few cold, the decks' bands, the searchlights, the red lights, the tether's pale stripe.
+/// The colours of what isn't a building's face: concrete, warmer, pale, undersides, the ground, roofs; the screens' cells' light,
+/// the decks' bands, the searchlights, the red lights, the tether's pale stripe.
 const CONCRETE: Rgb = [58, 56, 60];
 const WARM_CONCRETE: Rgb = [96, 88, 80];
 const PALE: Rgb = [112, 110, 116];
 const UNDER: Rgb = [36, 36, 42];
 const GROUND: Rgb = [92, 92, 102];
+const ROOF: Rgb = [74, 74, 80];
 const WINDOW: Rgb = [255, 236, 190];
 const COLD: Rgb = [170, 214, 255];
 const BAND: Rgb = [255, 196, 110];
 const VIOLET: Rgb = [176, 150, 255];
 const RED: Rgb = [255, 56, 46];
 const STRIPE: Rgb = [210, 214, 226];
+/// The colours pencil towers' and the tallest's tops are lit in.
+const CROWNS: [Rgb; 5] = [[255, 70, 190], [70, 220, 255], [255, 190, 70], [235, 240, 255], [150, 110, 255]];
 
-/// Where the arcology stands, and the tether.
-const ARCOLOGY: V3 = [360.0, 0.0, -2900.0];
+/// The tallest building, where it stands; and the tether.
+const TALLEST: V3 = [360.0, 0.0, -2900.0];
 const TETHER: V3 = [-780.0, 0.0, -3450.0];
-/// How high the tether goes: under the far plane's ten kilometres (gpu.rs), and out of most pictures' tops long before.
+/// How high the tether goes: under the far plane's twenty kilometres (gpu.rs), and out of most pictures' tops long before.
 const TETHER_TOP: f32 = 8600.0;
 /// Its half width: wide enough to be a line of pixels from the park, three and a half kilometres off.
 const TETHER_HALF: f32 = 14.0;
@@ -50,109 +61,902 @@ const TETHER_HALF: f32 = 14.0;
 const LINE_FROM: V3 = [-160.0, 0.0, -820.0];
 const LINE_TO: V3 = [-420.0, 0.0, -2500.0];
 const LINE_UP: f32 = 46.0;
+/// Where the city begins and ends, away from the park; and how far out to each side it goes, at its far end (`assets/skate/city.toml`).
+fn city_near() -> f32 {
+    data::city().layout.near
+}
+
+fn city_far() -> f32 {
+    data::city().layout.far
+}
+
+fn city_widest() -> f32 {
+    data::city().layout.widest
+}
+
+/// How far the ground's gone down at (`x`, `z`), the Moon round: nothing out to about where the horizon is from the park (and its
+/// own ground goes), then as the Moon's 1737 kilometres round have it, so that the furthest of the city stands up from past the
+/// horizon, its feet hidden, as a city a dozen kilometres off would.
+fn sink(x: f32, z: f32) -> f32 {
+    const ROUND_FROM: f32 = 3400.0;
+    const MOON: f32 = 1_737_400.0;
+    let past = ((x * x + z * z).sqrt() - ROUND_FROM).max(0.0);
+    past * past / (2.0 * MOON)
+}
 
 /// A whole number from `k`, 0 to 999, the same every time.
 fn h(k: &[i64]) -> f32 {
     (super::super::hash(k) % 1000) as f32
 }
 
-/// A slab tower: where it stands (its middle at the ground), how wide (across x before it's turned) and deep, how high, which way
-/// it's turned (a little either way off square with the park), its crown, and whether its windows are the cold light.
-struct Tower {
-    at: V3,
-    wide: f32,
-    deep: f32,
-    high: f32,
-    turn: f32,
-    crown: Crown,
-    cold: bool,
-    form: Form,
+// --- The faces' windows -------------------------------------------------------------------------------------------------------
+
+/// How a building's faces are made, by style (`assets/skate/city.toml`): the settlers' stone and brick; the corporations' blue glass
+/// and silver; the agency's concrete with ribbon windows and its white panels; sheds and works, few windows and high; and homes.
+fn styles() -> &'static [Style] {
+    &data::city().styles
 }
 
-/// How a tower's built: a concrete slab (`slab`), most of them; round, ringed with lit floors; a needle of glass, tapering in
-/// stages to a spire; twisting as it rises, floor by floor; twins with a skybridge between; stepped back in tiers, the deco way.
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum Form {
-    Slab,
-    Round,
-    Needle,
-    Twist,
-    Twin,
-    Deco,
+/// How the city's glass and what's round a building are made (`assets/skate/city.toml`).
+fn panes() -> &'static data::Glass {
+    &data::city().glass
+}
+const SETTLERS: [u8; 2] = [0, 1];
+const GLASS: [u8; 2] = [2, 3];
+const SHEDS: u8 = 6;
+const HOMES: u8 = 7;
+
+/// How far one pixel of the card's picture is across, a metre off (its 640 across some 66 degrees): a window that's less than a
+/// pixel or two is drawn as what its windows come to.
+const PIXEL: f32 = 0.0018;
+/// What a lit window's light is on the whole, of its brightest (each is between 0.55 and 1 of it).
+const MEAN: f32 = 0.775;
+/// How much of a floor's windows are lit where its office is in, and where it's out.
+const IN: f32 = 0.85;
+const OUT: f32 = 0.06;
+
+/// What a building's windows come to, `lit` of its floors in: each in or out (`IN`, `OUT`).
+fn share(lit: f32) -> f32 {
+    lit * IN + (1.0 - lit) * OUT
 }
 
-/// How a tower ends at the top: flat with a parapet; cut on a slant (its high side at the back); or a block hung out over one
-/// side.
+/// A face's numbers: its style, which way it faces (of 1024 round from +z, toward the park, to +x), how much of the building's lit
+/// (0 to 15), how tall the city's about there (in fours of metres, to 2 km), and its building's number.
+fn facade_param(style: u8, facing: i32, lit: u8, tall: f32, seed: i32) -> [i32; 2] {
+    let tall = ((tall / 4.0).round() as i32).clamp(0, 511);
+    [i32::from(style) | facing << 3 | i32::from(lit) << 13 | tall << 17, seed]
+}
+
+/// A building's face, a set's: what its wall and its windows come to from far off (`facade`).
+pub(crate) fn city_facade(ctx: &Ctx, param: [i32; 2], _: f32, _: f32, o: V3) -> Rgb {
+    facade(ctx, param, o, false)
+}
+
+/// A building's face, the card's: its windows, where they're big enough to make out.
+pub(crate) fn city_facade_fine(ctx: &Ctx, param: [i32; 2], _: f32, _: f32, o: V3) -> Rgb {
+    facade(ctx, param, o, true)
+}
+
+/// A face of each style, way and share of it lit, as it's lit (`Lit`), under the light it was worked out for: a city's thousands of
+/// faces are each lit the one way all over, so it's worked out once a picture, not at every pixel.
+struct Far {
+    light: [f32; 9],
+    known: [Option<Lit>; 512],
+    looks: [Option<[f32; 3]>; 512],
+    ground: Option<[f32; 3]>,
+}
+
+thread_local! {
+    static FAR_OFF: std::cell::RefCell<Far> = const { std::cell::RefCell::new(Far { light: [f32::NAN; 9], known: [None; 512], looks: [None; 512], ground: None }) };
+}
+
+/// What's kept for `ctx`'s light (`Far`), `work` with it.
+fn kept<T>(ctx: &Ctx, work: impl FnOnce(&mut Far) -> T) -> Option<T> {
+    let l = ctx.light.filter(|_| ctx.probe.is_none())?;
+    let key = [l.ambient, l.sun.0[0], l.sun.0[1], l.sun.0[2], l.sun.1, l.earth.0[0], l.earth.0[1], l.earth.0[2], l.earth.1];
+    Some(FAR_OFF.with_borrow_mut(|f| {
+        if f.light != key {
+            *f = Far { light: key, known: [None; 512], looks: [None; 512], ground: None };
+        }
+        work(f)
+    }))
+}
+
+/// A face as it's lit: kept for its light where it faces one of the four ways (all the city's do).
+fn far(ctx: &Ctx, p: i32) -> Lit {
+    let k = ((p & 7) | ((p >> 11) & 3) << 3 | ((p >> 13) & 15) << 5) as usize;
+    let known = if (p >> 3) & 255 == 0 { kept(ctx, |f| *f.known[k].get_or_insert_with(|| Lit::of(ctx, p))) } else { None };
+    known.unwrap_or_else(|| Lit::of(ctx, p))
+}
+
+/// What a face that's lit as `far` has it looks from far off (`Lit::far`), kept the same way: what's seen in the city's glass.
+fn far_look(ctx: &Ctx, p: i32) -> [f32; 3] {
+    let k = ((p & 7) | ((p >> 11) & 3) << 3 | ((p >> 13) & 15) << 5) as usize;
+    let known = if (p >> 3) & 255 == 0 { kept(ctx, |f| *f.looks[k].get_or_insert_with(|| Lit::of(ctx, p).far())) } else { None };
+    known.unwrap_or_else(|| Lit::of(ctx, p).far())
+}
+
+/// The light on the ground, kept as `far` keeps a face's.
+fn ground_lit(ctx: &Ctx, rig: &pms_draw::solid::Rig) -> [f32; 3] {
+    kept(ctx, |f| *f.ground.get_or_insert_with(|| rig.at([0.0, 1.0, 0.0]))).unwrap_or_else(|| rig.at([0.0, 1.0, 0.0]))
+}
+
+/// A face as it's lit: its style, which way it faces, how much of it's lit; its wall and its glass as the light has them, and as
+/// they are in the shade of what's round it (all but the Sun's); how much of the Sun's on it; and how much its windows glow: all of
+/// it at night, and little by day, when it's the Sun on the wall (its share of the light's under half of it then, the rest all round).
 #[derive(Clone, Copy)]
+struct Lit {
+    st: usize,
+    n: V3,
+    lit: f32,
+    wall: [f32; 3],
+    glass: [f32; 3],
+    wall_shade: [f32; 3],
+    glass_shade: [f32; 3],
+    sun: f32,
+    glow: f32,
+}
+
+impl Lit {
+    fn of(ctx: &Ctx, p: i32) -> Lit {
+        let st = (p & 7) as usize;
+        let a = ((p >> 3) & 1023) as f32 * (TAU / 1024.0);
+        let rig = pms_draw::solid::rig(0.0, ctx);
+        let n = [a.sin(), 0.0, a.cos()];
+        let light = rig.at(n);
+        let sun = rig.keys[0].1 * dot(n, rig.keys[0].0).max(0.0);
+        let by = |c: Rgb, k: f32| [f32::from(c[0]) * (light[0] - k), f32::from(c[1]) * (light[1] - k), f32::from(c[2]) * (light[2] - k)];
+        let s = &styles()[st];
+        Lit { st, n, lit: 0.06 + 0.035 * ((p >> 13) & 15) as f32, wall: by(s.wall, 0.0), glass: by(s.glass, 0.0), wall_shade: by(s.wall, sun), glass_shade: by(s.glass, sun), sun, glow: 1.0 - 0.85 * (rig.keys[0].1 * 2.5).clamp(0.0, 1.0) }
+    }
+
+    /// What it comes to from far off, wall and windows together, its windows' share lit as its building's is.
+    fn far(&self) -> [f32; 3] {
+        let s = &styles()[self.st];
+        blend(self.wall, add3(self.glass, scale3(glow(s), share(self.lit) * MEAN * self.glow)), s.across * s.up)
+    }
+}
+
+fn glow(s: &Style) -> [f32; 3] {
+    s.glow.map(f32::from)
+}
+
+/// Earth's and the Sun's radius in the sky (radians); Earth's lit side as it looks, all of it lit.
+const EARTH_R: f32 = 0.0166;
+const SUN_R: f32 = 0.0047;
+const EARTH_SEEN: [f32; 3] = [120.0, 150.0, 205.0];
+
+/// A building's glass's tint, of its style's (`TINTS`), or none.
+fn tint(st: usize, seed: i32) -> [f32; 3] {
+    let tints = &styles()[st].tints;
+    if tints.is_empty() { [1.0; 3] } else { tints[(noise(&[i64::from(seed), 0, 0, 79]) & 3) as usize] }
+}
+
+/// How light a building's wall is, of its style's: no two of the same quarry, the same kiln.
+fn bright(seed: i32) -> f32 {
+    0.88 + 0.24 * noise(&[i64::from(seed), 0, 0, 78]) as f32 / 255.0
+}
+
+/// Who's in the square of the city over (`x`, `z`), round a building of style `own` where it's about `tall`: how tall, their style
+/// and how much of theirs is lit; nobody where it's a street or a square, or past the city's near edge. Made up as the city's own lots
+/// are (`lot`): as often of the same style as not, else one of their side of the city's (`style_at`).
+/// Here how tall theirs is, and the square: the rest (`neighbours_style`, and how much of theirs is lit) is worked out only where
+/// they're in the way.
+fn neighbours_height(x: f32, z: f32, tall: f32) -> Option<(f32, [i64; 2])> {
+    if z > -city_near() {
+        return None;
+    }
+    let (i, j) = (i64::from(down(x / panes().cell)), i64::from(down(z / panes().cell)));
+    if noise(&[i, j, 0, 82]) < 64 {
+        return None;
+    }
+    let r = noise(&[i, j, 0, 81]) as f32 / 255.0;
+    Some((tall * (0.3 + 1.1 * r * r), [i, j]))
+}
+
+fn neighbours_style(x: f32, [i, j]: [i64; 2], own: usize) -> usize {
+    if noise(&[i, j, 0, 83]) < 128 { own } else { usize::from(data::city().district(x)[noise(&[i, j, 0, 84]) as usize & 3]) }
+}
+
+/// How much of the Sun what's round a building of style `st` takes off its face at `o` (its foot at `base`): 1 where the building
+/// the Sun's way stands high enough to shade it there, as softly as `soft` metres.
+fn shaded(f: &Lit, sun: V3, o: V3, base: f32, tall: f32, soft: f32) -> f32 {
+    let level = (sun[0] * sun[0] + sun[2] * sun[2]).sqrt();
+    if f.sun <= 0.0 || level < 0.05 {
+        return 0.0;
+    }
+    let Some((high, _)) = neighbours_height(o[0] + sun[0] / level * panes().shade_from, o[2] + sun[2] / level * panes().shade_from, tall) else { return 0.0 };
+    let top = base + high - panes().shade_from * sun[1] / level;
+    ((top - o[1]) / soft + 0.5).clamp(0.0, 1.0)
+}
+
+/// What's seen in a face's glass at `o` from the eye's way `v`, the glass facing `n`, as blurred as `blur` (radians): the building
+/// across from it, if there's one in the way, its windows and wall where it's seen in a pane (`pane`), else as it looks from far off;
+/// or under the horizon the ground; or Earth, the Sun, the black of the sky.
+#[allow(clippy::too_many_arguments)]
+fn seen_in(ctx: &Ctx, rig: &pms_draw::solid::Rig, v: V3, n: V3, o: V3, base: f32, tall: f32, st: usize, blur: f32, pane: bool) -> [f32; 3] {
+    let vn = dot(v, n);
+    let r = [v[0] - 2.0 * vn * n[0], v[1] - 2.0 * vn * n[1], v[2] - 2.0 * vn * n[2]];
+    let level = (r[0] * r[0] + r[2] * r[2]).sqrt();
+    for away in panes().seen_in.into_iter().filter(|_| level > 0.05) {
+        let (x, z) = (o[0] + r[0] / level * away, o[2] + r[2] / level * away);
+        let y = o[1] + r[1] / level * away;
+        if let Some((high, cell)) = neighbours_height(x, z, tall)
+            && y < base + high
+        {
+            let (their, lit) = (neighbours_style(x, cell, st), (noise(&[cell[0], cell[1], 0, 85]) & 15) as i32);
+            // Their face that's toward this one: of the four ways, the nearest to back along what's seen.
+            let facing = if r[2].abs() > r[0].abs() { if r[2] < 0.0 { 0 } else { 512 } } else if r[0] < 0.0 { 256 } else { 768 };
+            if !pane {
+                return far_look(ctx, their as i32 | facing << 3 | lit << 13);
+            }
+            let f = far(ctx, their as i32 | facing << 3 | lit << 13);
+            // Where on it: its floor and its bay, a window or its wall, the window lit or not.
+            let s = &styles()[their];
+            let (fi, fj) = ((y - base) / s.floor, (x * f.n[2] - z * f.n[0]) / s.bay);
+            let (i, j) = (down(fi), down(fj));
+            let (ui, uj) = (fi - i as f32, fj - j as f32);
+            if (uj - 0.5).abs() >= s.across * 0.5 || (ui - 0.55).abs() >= s.up * 0.5 {
+                return f.wall;
+            }
+            let who = noise(&[i64::from(down(x / panes().cell)), i64::from(down(z / panes().cell)), 0, 86]) as i32;
+            let on = noise(&[i64::from(who), i64::from(i), i64::from(j), 72]) as f32 / 255.0 < f.lit;
+            return add3(f.glass, scale3(glow(s), if on { MEAN * f.glow } else { 0.0 }));
+        }
+    }
+    let mut c = [0.0f32; 3];
+    if r[1] < 0.0 {
+        c = scale3(mul3(GROUND.map(f32::from), ground_lit(ctx, rig)), 1.0 / 255.0 * (-r[1] / 0.02).min(1.0));
+    }
+    let lobe = |d: V3, rad: f32, k: f32| {
+        let w = rad * rad + blur * blur;
+        gleam(-2.0 * (1.0 - dot(r, d)) / w, k * rad * rad / w)
+    };
+    let earth = lobe(rig.keys[1].0, EARTH_R, rig.keys[1].1 / 0.42);
+    // The Sun as bright as it is: what it gives a face square to it, all of it in so small a piece of the sky.
+    let sun = lobe(rig.keys[0].0, SUN_R, rig.keys[0].1 * 255.0 / (SUN_R * SUN_R));
+    [c[0] + EARTH_SEEN[0] * earth + sun, c[1] + EARTH_SEEN[1] * earth + sun, c[2] + EARTH_SEEN[2] * earth + sun]
+}
+
+/// The Sun in brushed metal facing `n`, seen from the eye's way `v`: a broad sheen where it's near where the Sun would be seen in it.
+fn sheen(rig: &pms_draw::solid::Rig, v: V3, n: V3) -> f32 {
+    let vn = dot(v, n);
+    let r = [v[0] - 2.0 * vn * n[0], v[1] - 2.0 * vn * n[1], v[2] - 2.0 * vn * n[2]];
+    let w = panes().brushed * panes().brushed;
+    gleam(-2.0 * (1.0 - dot(r, rig.keys[0].0)) / w, rig.keys[0].1 * 255.0 * panes().sheen / w)
+}
+
+/// `x` rounded down, as `floor` would, which without SSE 4.1 is a call into the C runtime, and the city's faces do it at every pixel.
+fn down(x: f32) -> i32 {
+    let t = x as i32;
+    if (t as f32) > x { t - 1 } else { t }
+}
+
+/// `k` times e to the `e`: nothing where that's nothing to see (where it isn't looked at, or there's none of it), without working
+/// out the power, which most of the city's pixels would.
+fn gleam(e: f32, k: f32) -> f32 {
+    if k <= 0.0 || e < -16.0 { 0.0 } else { e.exp() * k }
+}
+
+/// How much glass that reflects `f0` square on reflects, seen `cos` from square on.
+fn fresnel(f0: f32, cos: f32) -> f32 {
+    f0 + (1.0 - f0) * (1.0 - cos).max(0.0).powi(5)
+}
+
+fn facade(ctx: &Ctx, [p, seed]: [i32; 2], o: V3, fine: bool) -> Rgb {
+    let f = far(ctx, p);
+    let (st, n) = (&styles()[f.st], f.n);
+    let (b, tn) = (bright(seed), tint(f.st, seed));
+    let cover = st.across * st.up;
+    if !fine {
+        return rgb(blend(scale3(f.wall, b), add3(mul3(f.glass, tn), scale3(glow(st), share(f.lit) * MEAN * f.glow)), cover));
+    }
+    // How big a pixel is there, across the face and up it.
+    let d = [o[0] - ctx.eye[0], o[1] - ctx.eye[1], o[2] - ctx.eye[2]];
+    let dist = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1.0);
+    let v = scale3(d, 1.0 / dist);
+    let cos = dot(n, v).abs();
+    let facing = cos.max(0.2);
+    let (across, up) = (PIXEL * dist / facing, PIXEL * dist);
+    // In the shade of what's round it, the Sun's way, or not.
+    let rig = pms_draw::solid::rig(0.0, ctx);
+    let (base, tall) = (-sink(o[0], o[2]), ((p >> 17) & 511) as f32 * 4.0);
+    let shade = shaded(&f, rig.keys[0].0, o, base, tall, up.max(2.0));
+    // Down in the streets less of the sky's and the ground's light reaches it, the buildings across taking it.
+    let canyon = panes().canyon + (1.0 - panes().canyon) * ease((o[1] - base) / (0.6 * tall + 10.0));
+    let lit = |all: [f32; 3], shaded: [f32; 3]| add3(scale3(shaded, canyon), scale3([all[0] - shaded[0], all[1] - shaded[1], all[2] - shaded[2]], 1.0 - shade));
+    let wall = scale3(lit(f.wall, f.wall_shade), b);
+    let glass = mul3(lit(f.glass, f.glass_shade), tn);
+    // What its glass and its metal show, blurred as its panes are tipped this way and that.
+    let seen = mul3(seen_in(ctx, &rig, v, n, o, base, tall, f.st, panes().tilt, false), tn);
+    let metal = if styles()[f.st].metal > 0.0 { scale3(add3(seen, [sheen(&rig, v, n); 3]), styles()[f.st].metal) } else { [0.0; 3] };
+    // What's seen in the glass over its own colour; and of the light inside, what it doesn't reflect.
+    let k = fresnel(styles()[f.st].mirror, cos);
+    let shown = add3(scale3(seen, cover * k), scale3(metal, 1.0 - cover));
+    let windows_at = |lit: f32| add3(glass, scale3(glow(st), lit * MEAN * f.glow * (1.0 - k)));
+    let far_off = add3(blend(wall, windows_at(share(f.lit)), cover), shown);
+    let groups = ease((f32::max(across / (4.0 * st.bay), up / (2.0 * st.floor)) - 0.5) / 1.0);
+    if groups >= 1.0 {
+        return rgb(far_off);
+    }
+    let s = o[0] * n[2] - o[2] * n[0];
+    let (fi, fj) = (o[1] / st.floor, s / st.bay);
+    let (i, j) = (down(fi), down(fj));
+    let (ui, uj) = (fi - i as f32, fj - j as f32);
+    let hash = |a: i32, b: i32, k: i64| noise(&[i64::from(seed), i64::from(a), i64::from(b), k]) as f32 / 255.0;
+    // Its offices, two floors by four bays each, in or out.
+    let group = if hash(i.div_euclid(2), j.div_euclid(4), 71) < f.lit { IN } else { OUT };
+    let plant = st.floor < 8.0 && (i + seed.rem_euclid(7)).rem_euclid(18) == 17;
+    let lobby = i == 0;
+    let mid = if plant { add3(wall, metal) } else { add3(blend(wall, windows_at(if lobby { 0.95 / MEAN } else { group }), cover), shown) };
+    let windows = ease((f32::max(across / st.bay, up / st.floor) - 0.3) / 0.7);
+    let exact = if windows >= 1.0 {
+        mid
+    } else if plant || (uj - 0.5).abs() >= st.across * 0.5 || (ui - 0.55).abs() >= if lobby { 0.4 } else { st.up * 0.5 } {
+        // Its wall, each panel a little lighter or darker than the next.
+        add3(scale3(wall, 0.95 + 0.1 * hash(i, j.div_euclid(2), 77)), metal)
+    } else {
+        // A pane: what's behind it (a dark room, a room, blinds down), its light if it's lit, and what's seen in it, the pane tipped.
+        let behind = [0.55, 1.0, 1.7][(hash(i, j, 74) * 2.99) as usize];
+        let lit = if lobby || hash(i, j, 72) < group { (0.55 + 0.45 * hash(i, j, 73)) * f.glow } else { 0.0 };
+        let t = [n[2], 0.0, -n[0]];
+        let (dx, dy) = ((hash(i, j, 75) - 0.5) * 2.0 * panes().tilt, (hash(i, j, 76) - 0.5) * 2.0 * panes().tilt);
+        let tipped = norm3([n[0] + t[0] * dx, dy, n[2] + t[2] * dx]);
+        let pane = mul3(seen_in(ctx, &rig, v, tipped, o, base, tall, f.st, 0.002, true), tn);
+        add3(add3(scale3(glass, behind), scale3(glow(st), lit * (1.0 - k))), scale3(pane, k))
+    };
+    rgb(blend(blend(exact, mid, windows), far_off, groups))
+}
+
+fn add3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+
+fn mul3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[0] * b[0], a[1] * b[1], a[2] * b[2]]
+}
+
+fn scale3(a: [f32; 3], k: f32) -> [f32; 3] {
+    a.map(|c| c * k)
+}
+
+fn norm3(a: [f32; 3]) -> [f32; 3] {
+    scale3(a, 1.0 / dot(a, a).sqrt())
+}
+
+/// `a`, and `b` over `k` of it.
+fn blend(a: [f32; 3], b: [f32; 3], k: f32) -> [f32; 3] {
+    [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k]
+}
+
+fn rgb(c: [f32; 3]) -> Rgb {
+    c.map(|v| v.clamp(0.0, 255.0) as u8)
+}
+
+// --- The buildings ----------------------------------------------------------------------------------------------------------
+
+/// What's on a building's roof: nothing but its parapet; a plant room; a mast; or its top lit round in a colour.
+#[derive(Clone, Copy, PartialEq)]
 enum Crown {
     Flat,
-    Cut,
-    Hung,
+    Plant,
+    Mast,
+    Band(Rgb),
 }
 
-/// The towers, dealt by hash in a band across behind the arcology, kept off it, the tether and each other; taller toward the
-/// middle, as a city is.
-static TOWERS: LazyLock<Vec<Tower>> = LazyLock::new(|| {
-    let mut out: Vec<Tower> = Vec::new();
-    let mut k = 0i64;
-    while out.len() < 40 && k < 600 {
-        k += 1;
-        let x = -2000.0 + 4000.0 * h(&[k, 1, 911]) / 1000.0;
-        let z = -2150.0 - 1700.0 * h(&[k, 2, 911]) / 1000.0;
-        let away = |c: V3, r: f32| (x - c[0]).hypot(z - c[2]) > r;
-        if !away(ARCOLOGY, 360.0) || !away(TETHER, 330.0) || out.iter().any(|o| (x - o.at[0]).hypot(z - o.at[2]) < 160.0) {
-            continue;
+/// A building: its middle at the ground (x, z), and how high the ground is there (`sink`); its tiers from the ground up, each its half
+/// width across x, its half depth along z and the height it goes up to over its foot; its faces' style; how much of it's lit at night
+/// (0 to 15); its roof; its number.
+struct Building {
+    at: [f32; 2],
+    y: f32,
+    tiers: Vec<[f32; 3]>,
+    style: u8,
+    lit: u8,
+    crown: Crown,
+    seed: i32,
+}
+
+impl Building {
+    /// How tall it is, over its foot.
+    fn high(&self) -> f32 {
+        self.tiers.last().map_or(0.0, |t| t[2])
+    }
+
+    /// How high its top is.
+    fn top(&self) -> f32 {
+        self.y + self.high()
+    }
+}
+
+/// A bridge between two towers, high up: from one's face to the other's (a little into each), its floor's height, half its width.
+struct Bridge {
+    from: [f32; 2],
+    to: [f32; 2],
+    y: f32,
+    half: f32,
+    style: u8,
+    seed: i32,
+}
+
+
+/// How tall the city is about (`x`, `z`): low near the rim, and taller the further, and toward each cluster's middle.
+fn tall_at(x: f32, z: f32) -> f32 {
+    let d = -z;
+    let base = if d < 1500.0 { 14.0 + 18.0 * (d - city_near()) / (1500.0 - city_near()) } else { 40.0 + 30.0 * ((d - 1500.0) / (city_far() - 1500.0)).min(1.0) };
+    base + data::city().clusters.iter().map(|c| c.peak * (-1.6 * ((x - c.at[0]).powi(2) + (z - c.at[1]).powi(2)) / (c.reach * c.reach)).exp()).sum::<f32>()
+}
+
+/// Whose a building at (`x`, `z`) is, by its style: sheds, homes and brick nearest the rim; then west the settlers', the middle the
+/// corporations', east the agency's, the borders between them ragged; homes among all of them, and more of them far off.
+fn style_at(x: f32, z: f32, k: i64) -> u8 {
+    let r = h(&[k, 21]);
+    if z > -1500.0 {
+        return if r < 420.0 { SHEDS } else if r < 780.0 { HOMES } else { 1 };
+    }
+    if z < -4500.0 && r < 220.0 {
+        return HOMES;
+    }
+    let w = x + (h(&[(x / 600.0).floor() as i64, (z / 600.0).floor() as i64, 22]) - 500.0) * 0.8;
+    if w < -1100.0 {
+        if r < 480.0 { 0 } else if r < 820.0 { 1 } else { HOMES }
+    } else if w < 1100.0 {
+        if r < 430.0 { 2 } else if r < 780.0 { 3 } else if r < 900.0 { 5 } else { HOMES }
+    } else if r < 520.0 {
+        4
+    } else if r < 860.0 {
+        5
+    } else {
+        2
+    }
+}
+
+/// Whether there's to be nothing built at (`x`, `z`), `r` round: on the elevated line, round the tether's anchor and the tallest.
+fn kept_clear(x: f32, z: f32, r: f32) -> bool {
+    let (a, b) = ([LINE_FROM[0], LINE_FROM[2]], [LINE_TO[0], LINE_TO[2]]);
+    let ab = [b[0] - a[0], b[1] - a[1]];
+    let t = (((x - a[0]) * ab[0] + (z - a[1]) * ab[1]) / (ab[0] * ab[0] + ab[1] * ab[1])).clamp(0.0, 1.0);
+    let off = (x - a[0] - ab[0] * t).hypot(z - a[1] - ab[1] * t);
+    off < 30.0 + r
+        || (x - TETHER[0]).hypot(z - TETHER[2]) < 380.0 + r
+        || (x - TALLEST[0]).hypot(z - TALLEST[2]) < 150.0 + r
+        || data::city().supertalls.iter().any(|t| (x - t.at[0]).hypot(z - t.at[1]) < 110.0 + r)
+}
+
+/// A supertall `high` tall at (`x`, `z`): on a plaza's podium, stepped in three times on the way up, its narrow side some 80 metres
+/// across at a kilometre; a mast on it or its top lit round.
+fn supertall(x: f32, z: f32, high: f32, style: u8, k: i64) -> Building {
+    let narrow = 0.04 * high * (0.9 + 0.2 * h(&[k, 60]) / 1000.0);
+    let broad = narrow * (1.0 + 0.3 * h(&[k, 61]) / 1000.0);
+    let mut tiers = vec![[broad * 1.8, narrow * 1.8, 30.0]];
+    for (s, upto) in [(1.0f32, 0.45f32), (0.84, 0.72), (0.68, 0.9), (0.5, 1.0)] {
+        tiers.push([broad * s, narrow * s, high * upto]);
+    }
+    let crown = if h(&[k, 62]) < 600.0 { Crown::Mast } else { Crown::Band(CROWNS[(h(&[k, 63]) as usize) % CROWNS.len()]) };
+    Building { at: [x, z], y: -sink(x, z), tiers, style, lit: 12, crown, seed: k as i32 }
+}
+
+/// The city laid out: its buildings, and its ground, each piece of ground (x from, z from, x to, z to) with how many buildings there
+/// are before it, so that it's put with those on it: a run of faces that's all near together is passed over together (`Fixed`).
+struct Laid {
+    buildings: Vec<Building>,
+    ground: Vec<(usize, [f32; 4])>,
+    bridges: Vec<Bridge>,
+}
+
+/// The buildings: the tallest, then block after block from near the rim out to the far end, wider further off as the picture is.
+fn buildings() -> &'static [Building] {
+    &LAID.buildings
+}
+
+static LAID: LazyLock<Laid> = LazyLock::new(|| {
+    // The ground from the far Moon's (park.rs's) to the first row, and past the last, in pieces.
+    let strip = |z0: f32, z1: f32, at: usize, ground: &mut Vec<(usize, [f32; 4])>| {
+        for k in 0..8 {
+            let w = (city_widest() + 600.0) / 4.0;
+            ground.push((at, [-city_widest() - 600.0 + k as f32 * w, z0, -city_widest() - 600.0 + (k + 1) as f32 * w, z1]));
         }
-        let middle = 1.0 - (x / 2000.0).abs().min(1.0) * 0.6;
-        let high = (160.0 + 420.0 * h(&[k, 3, 911]) / 1000.0) * (0.5 + 0.5 * middle);
-        let crown = [Crown::Flat, Crown::Cut, Crown::Hung][(h(&[k, 8, 911]) as usize) % 3];
-        let form = match h(&[k, 9, 911]) as usize % 20 {
-            0..=7 => Form::Slab,
-            8..=10 => Form::Round,
-            11..=12 => Form::Needle,
-            13..=15 => Form::Twist,
-            16..=17 => Form::Twin,
-            _ => Form::Deco,
+    };
+    let mut ground = Vec::new();
+    strip(-480.0, -city_near(), 1, &mut ground);
+    let mut out = vec![Building { at: [TALLEST[0], TALLEST[2]], y: 0.0, tiers: vec![[110.0, 110.0, 34.0], [46.0, 46.0, 560.0], [38.0, 38.0, 900.0], [30.0, 30.0, 1160.0], [21.0, 21.0, 1300.0]], style: 3, lit: 13, crown: Crown::Mast, seed: 1 }];
+    for (i, &data::Supertall { at: [x, z], high, style }) in data::city().supertalls.iter().enumerate() {
+        out.push(supertall(x, z, high, style, 9000 + i as i64));
+    }
+    let mut bridges = Vec::new();
+    let mut z = -city_near();
+    let mut row = 0i64;
+    while z > -city_far() {
+        let (wide, deep) = if z > -1600.0 { (140.0, 90.0) } else if z > -4200.0 { (140.0, 120.0) } else if z > -8000.0 { (160.0, 140.0) } else { (200.0, 180.0) };
+        let span = (2400.0 + (-z - city_near()) * 0.45).min(city_widest());
+        let mut x = -span + (h(&[row, 11]) / 1000.0) * wide;
+        // Out to the side of the row, either side, as far as the ground goes.
+        ground.push((out.len(), [-city_widest() - 600.0, z, x - wide / 2.0, z - deep]));
+        let mut col = 0i64;
+        while x < span {
+            let k = row * 1000 + col;
+            ground.push((out.len(), [x - wide / 2.0, z, x + wide / 2.0, z - deep]));
+            // Now and then a block left open: a square, a yard, a park.
+            if h(&[k, 12]) > 70.0 {
+                city_block(x, z - deep / 2.0, wide - 24.0, deep - 24.0, k, &mut out, &mut bridges);
+            }
+            x += wide;
+            col += 1;
+        }
+        ground.push((out.len(), [x - wide / 2.0, z, city_widest() + 600.0, z - deep]));
+        z -= deep;
+        row += 1;
+    }
+    strip(z, -city_far() - 600.0, out.len(), &mut ground);
+    // Past two and a half kilometres, what no camera over the park can see any of over the nearer ones, a box: the tower's shaft as
+    // tall as it goes. From the park nearly all of the city out there is behind what's nearer (a thousandth of a picture or so of it
+    // shows), and as it's built it'd be eight times the faces on the graphics card; but from the fly cam it's all there.
+    let seen = seen_from_park(&out);
+    for (b, seen) in out.iter_mut().zip(seen) {
+        if !seen && -b.at[1] > data::city().layout.boxes_from {
+            let main = if b.tiers.len() > 2 && b.tiers[0][2] <= 34.0 { b.tiers[1] } else { b.tiers[0] };
+            b.tiers = vec![[main[0], main[1], b.high()]];
+            b.crown = Crown::Flat;
+        }
+    }
+    Laid { buildings: out, ground, bridges }
+});
+
+
+/// Which of `all` some camera over the park can see some of, over the nearer ones (`Skyline`).
+fn seen_from_park(all: &[Building]) -> Vec<bool> {
+    let card = |b: &Building| {
+        let [x, z] = b.at;
+        let (hw, hd) = b.tiers.iter().fold((0.0f32, 0.0f32), |(w, d), t| (w.max(t[0]), d.max(t[1])));
+        let far = x.hypot(z).max(1.0);
+        let t = [-z / far, x / far];
+        let half = hw * t[0].abs() + hd * t[1].abs();
+        let deep = hw * (x / far).abs() + hd * (z / far).abs();
+        ([[x - t[0] * half, z - t[1] * half], [x + t[0] * half, z + t[1] * half]], far - deep, far + deep)
+    };
+    let mut order: Vec<usize> = (0..all.len()).collect();
+    order.sort_by(|&a, &b| card(&all[a]).1.total_cmp(&card(&all[b]).1));
+    let mut sky = Skyline::new();
+    let mut seen = vec![true; all.len()];
+    for k in order {
+        let (ends, near, far) = card(&all[k]);
+        seen[k] = sky.over(ends, near, far, all[k].top()).is_some();
+    }
+    seen
+}
+
+/// A block's buildings, its middle at (`x`, `z`) and `w` by `d`: in lots some fifty metres across, wider far off, each a building;
+/// and between two tall towers of the corporations' side by side, now and then a bridge.
+fn city_block(x: f32, z: f32, w: f32, d: f32, k: i64, out: &mut Vec<Building>, bridges: &mut Vec<Bridge>) {
+    let tall = tall_at(x, z);
+    let r = h(&[k, 31]) as usize;
+    let across = if z < -7000.0 { 150.0 } else if z < -3000.0 { if tall > 160.0 { 80.0 } else { 72.0 } } else if tall > 160.0 { 56.0 } else { 48.0 };
+    let across = across * (0.8 + 0.4 * (r % 100) as f32 / 100.0);
+    let (nx, nz) = (((w / across).round() as usize).max(1), ((d / across).round() as usize).max(1));
+    let (lw, ld) = (w / nx as f32, d / nz as f32);
+    let first = out.len();
+    for i in 0..nx {
+        for j in 0..nz {
+            let (cx, cz) = (x - w / 2.0 + lw * (i as f32 + 0.5), z - d / 2.0 + ld * (j as f32 + 0.5));
+            if !kept_clear(cx, cz, lw.max(ld) / 2.0) {
+                lot(cx, cz, lw, ld, tall, k * 16 + i as i64 * 4 + j as i64, out);
+            }
+        }
+    }
+    // Two towers of glass side by side across x, both over 250 metres: a bridge between them at about half the lower one's height.
+    let towers: Vec<usize> = (first..out.len()).filter(|&i| GLASS.contains(&out[i].style) && out[i].high() > 250.0 && out[i].tiers.len() > 2).collect();
+    if let [a, b, ..] = towers[..]
+        && h(&[k, 32]) < 450.0
+        && (out[a].at[1] - out[b].at[1]).abs() < 1.0
+    {
+        let (l, r) = if out[a].at[0] < out[b].at[0] { (a, b) } else { (b, a) };
+        let (tl, tr) = (out[l].tiers[1], out[r].tiers[1]);
+        let y = out[l].y.max(out[r].y) + 0.5 * tl[2].min(tr[2]);
+        let half = 4.0 + 3.0 * h(&[k, 33]) / 1000.0;
+        if out[r].at[0] - tr[0] - (out[l].at[0] + tl[0]) > 8.0 && half < tl[1].min(tr[1]) - 2.0 {
+            bridges.push(Bridge { from: [out[l].at[0] + tl[0] - 1.0, out[l].at[1]], to: [out[r].at[0] - tr[0] + 1.0, out[r].at[1]], y, half, style: out[l].style, seed: out[l].seed });
+        }
+    }
+}
+
+/// A building on a lot at (`x`, `z`), `w` by `d`, where the city's about `tall`. Low ones fill their lots, as a street's buildings do;
+/// a tower stands on its, as narrow as towers are: its narrow side some 26 metres across at a hundred metres up, 40 at three hundred,
+/// 60 at a thousand, its broad side up to half as much again. None where the Moon's round hides it all from the park.
+fn lot(x: f32, z: f32, w: f32, d: f32, tall: f32, k: i64, out: &mut Vec<Building>) {
+    let style = style_at(x, z, k);
+    let r = h(&[k, 41]) / 1000.0;
+    let (hw0, hd0) = (w / 2.0 - 3.0 - 5.0 * h(&[k, 42]) / 1000.0, d / 2.0 - 3.0 - 5.0 * h(&[k, 43]) / 1000.0);
+    let lit = match style {
+        SHEDS => 1 + (r * 5.0) as u8,
+        2 | 3 => 8 + (h(&[k, 44]) / 1000.0 * 8.0) as u8,
+        _ => 5 + (h(&[k, 44]) / 1000.0 * 9.0) as u8,
+    }
+    .min(15);
+    let (y, seed) = (-sink(x, z), k as i32);
+    let pencil = z < -1600.0 && style != SHEDS && h(&[k, 45]) < 45.0 && tall > 70.0;
+    if pencil {
+        let high = 280.0 + 420.0 * r;
+        let half = 9.0 + 5.0 * h(&[k, 46]) / 1000.0;
+        let c = CROWNS[(h(&[k, 47]) as usize) % CROWNS.len()];
+        out.push(Building { at: [x, z], y, tiers: vec![[hw0.min(24.0), hd0.min(24.0), 24.0], [half, half, high]], style: if style == 1 { 0 } else { style }, lit, crown: Crown::Band(c), seed });
+        return;
+    }
+    // Most a good deal lower than it's about there, now and then one a good deal taller; the supertalls are the landmarks' own.
+    let high = (tall * (0.3 + 1.1 * r * r)).clamp(9.0, 560.0 + 80.0 * h(&[k, 52]) / 1000.0);
+    if high < -y + 4.0 {
+        return;
+    }
+    // Half its narrow side and its broad side, were it a tower, its broad side along its lot's longer.
+    let narrow = (11.0 + 0.028 * high).min(34.0) * (0.85 + 0.3 * h(&[k, 50]) / 1000.0);
+    let broad = narrow * (1.0 + 0.5 * h(&[k, 51]) / 1000.0);
+    let (tw, td) = if hw0 >= hd0 { (broad.min(hw0), narrow.min(hd0)) } else { (narrow.min(hw0), broad.min(hd0)) };
+    let mut tiers = Vec::new();
+    if high > 90.0 && GLASS.contains(&style) {
+        // A podium the width of its lot, the tower on it, stepped back once or twice near its top.
+        let base = 16.0 + 14.0 * h(&[k, 48]) / 1000.0;
+        tiers.push([hw0, hd0, base]);
+        tiers.push([tw, td, high * 0.78]);
+        if high > 220.0 {
+            tiers.push([tw * 0.88, td * 0.88, high * 0.92]);
+        }
+        tiers.push([tw * 0.74, td * 0.74, high]);
+    } else if high > 70.0 && SETTLERS.contains(&style) {
+        // Stepped back the old way, a wedding cake, from half as wide again as a tower's.
+        let (bw, bd) = ((tw * 1.5).min(hw0), (td * 1.5).min(hd0));
+        for (k, (s, upto)) in [(1.0f32, 0.42f32), (0.82, 0.68), (0.64, 0.88), (0.44, 1.0)].into_iter().enumerate() {
+            if k < 3 || high > 120.0 {
+                tiers.push([bw * s, bd * s, high * upto]);
+            }
+        }
+    } else if high > 110.0 {
+        // A slab: long and thin, its top stepped in.
+        let (sw, sd) = if hw0 >= hd0 { ((broad * 1.3).min(hw0), (narrow * 0.75).min(hd0)) } else { ((narrow * 0.75).min(hw0), (broad * 1.3).min(hd0)) };
+        tiers.push([sw, sd, high * 0.9]);
+        tiers.push([sw * 0.86, sd * 0.8, high]);
+    } else if high > 60.0 {
+        // A block of flats or offices, a little wider than a tower.
+        tiers.push([(tw * 1.25).min(hw0), (td * 1.25).min(hd0), high]);
+    } else {
+        tiers.push([hw0, hd0, high]);
+    }
+    let crown = if high > 150.0 {
+        match h(&[k, 49]) as usize % 10 {
+            0..=2 => Crown::Mast,
+            3..=4 => Crown::Band(CROWNS[(h(&[k, 47]) as usize) % CROWNS.len()]),
+            5..=8 => Crown::Plant,
+            _ => Crown::Flat,
+        }
+    } else if high > 30.0 && h(&[k, 49]) < 500.0 {
+        Crown::Plant
+    } else {
+        Crown::Flat
+    };
+    out.push(Building { at: [x, z], y, tiers, style, lit, crown, seed });
+}
+
+/// A box of a building's, `y0` to `top` up, `hw` and `hd` out from its middle each way: its four sides and its roof.
+fn tier(b: &Building, [hw, hd, top]: [f32; 3], y0: f32, m: &mut Mesh) {
+    let [x, z] = b.at;
+    let (y0, top) = (b.y + y0, b.y + top);
+    let (x0, x1, z0, z1) = (x - hw, x + hw, z - hd, z + hd);
+    let tall = tall_at(x, z);
+    let side = |facing: i32| textured(city_facade).unlit().with(facade_param(b.style, facing, b.lit, tall, b.seed));
+    m.push(face([[x0, y0, z1], [x1, y0, z1], [x1, top, z1], [x0, top, z1]], [0.0, 0.0, 1.0], side(0)));
+    m.push(face([[x1, y0, z1], [x1, y0, z0], [x1, top, z0], [x1, top, z1]], [1.0, 0.0, 0.0], side(256)));
+    m.push(face([[x1, y0, z0], [x0, y0, z0], [x0, top, z0], [x1, top, z0]], [0.0, 0.0, -1.0], side(512)));
+    m.push(face([[x0, y0, z0], [x0, y0, z1], [x0, top, z1], [x0, top, z0]], [-1.0, 0.0, 0.0], side(768)));
+    m.push(quad([[x0, top, z1], [x1, top, z1], [x1, top, z0], [x0, top, z0]], [0.0, 1.0, 0.0], ROOF));
+}
+
+/// A building's faces: each tier's, and its crown.
+fn build(b: &Building, m: &mut Mesh) {
+    let mut y0 = 0.0f32;
+    for &t in &b.tiers {
+        tier(b, t, y0, m);
+        y0 = t[2];
+    }
+    build_crown(b, m);
+}
+
+/// A building's crown, on its top tier.
+fn build_crown(b: &Building, m: &mut Mesh) {
+    let [x, z] = b.at;
+    let Some(&[hw, hd, top]) = b.tiers.last() else { return };
+    let top = b.y + top;
+    match b.crown {
+        Crown::Flat => {}
+        Crown::Plant => m.extend(cube([x - hw * 0.4, top, z - hd * 0.4], [x + hw * 0.4, top + 6.0 + hw * 0.15, z + hd * 0.4], all(color(UNDER)), false)),
+        Crown::Mast => beam([x, top, z], [x, top + (top * 0.2).min(190.0), z], (hw * 0.06).max(1.2), PALE, m),
+        Crown::Band(c) => {
+            // Lit round its top, a little out from its faces.
+            let (y0, y1) = (top - 7.0, top - 1.0);
+            let (x0, x1, z0, z1) = (x - hw - 0.6, x + hw + 0.6, z - hd - 0.6, z + hd + 0.6);
+            let lit = color(c).unlit();
+            m.push(face([[x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]], [0.0, 0.0, 1.0], lit));
+            m.push(face([[x1, y0, z1], [x1, y0, z0], [x1, y1, z0], [x1, y1, z1]], [1.0, 0.0, 0.0], lit));
+            m.push(face([[x1, y0, z0], [x0, y0, z0], [x0, y1, z0], [x1, y1, z0]], [0.0, 0.0, -1.0], lit));
+            m.push(face([[x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0]], [-1.0, 0.0, 0.0], lit));
+        }
+    }
+}
+
+/// The city as it stands (what moves is `moving`'s), as the card has it: handed to the graphics card once, and kept there.
+pub(super) static CITY: LazyLock<Fixed> = LazyLock::new(|| {
+    let mut m = laid(build);
+    bridges(&mut m);
+    let fine = city(m).iter().map(|f| f.twinned(super::super::bumps::fine_twin)).collect();
+    Fixed::only(fine)
+});
+
+/// The city as a set has it, a picture a few dozen pixels high, where a building three kilometres off is a pixel or two wide: each
+/// building one face, standing where it does and turned to the park, as wide as it looks from there and as tall as it is, lit as its
+/// front is; no crown but the tallest's mast; none so low, so far off, that it's under a pixel; and of each only what can be seen
+/// over the nearer ones (`Skyline`). Drawn whole, what it costs is every face's every pixel, hidden or not, and looking across
+/// kilometres of city most are hidden: a dozen faces and more behind each one seen.
+pub(super) static CITY_SET: LazyLock<Fixed> = LazyLock::new(|| Fixed::only(set_city(true)));
+
+/// The set's city's faces, its buildings `cut` to what shows or whole.
+fn set_city(cut: bool) -> Mesh {
+    let mut sky = Skyline::new();
+    let cards: Vec<Option<(Building, f32)>> = {
+        let mut order: Vec<usize> = (0..buildings().len()).collect();
+        let card = |b: &Building| {
+            let [x, z] = b.at;
+            let (hw, hd) = b.tiers.iter().fold((0.0f32, 0.0f32), |(w, d), t| (w.max(t[0] * 0.85), d.max(t[1] * 0.85)));
+            let far = x.hypot(z).max(1.0);
+            let (n, t) = ([-x / far, 0.0, -z / far], [-z / far, 0.0, x / far]);
+            let half = hw * t[0].abs() + hd * t[2].abs();
+            let deep = hw * n[0].abs() + hd * n[2].abs();
+            (n, t, half, far - deep, far + deep)
         };
-        out.push(Tower { at: [x, 0.0, z], wide: 54.0 + 50.0 * h(&[k, 4, 911]) / 1000.0, deep: 40.0 + 30.0 * h(&[k, 5, 911]) / 1000.0, high, turn: (h(&[k, 6, 911]) / 1000.0 - 0.5) * 0.3, crown, cold: h(&[k, 7, 911]) < 150.0, form });
+        order.sort_by(|&a, &b| card(&buildings()[a]).3.total_cmp(&card(&buildings()[b]).3));
+        let mut out: Vec<Option<(Building, f32)>> = (0..buildings().len()).map(|_| None).collect();
+        for k in order {
+            let b = &buildings()[k];
+            if b.top() <= -b.at[1] * 0.012 {
+                continue;
+            }
+            let (_, t, half, near, far) = card(b);
+            let ends = [[b.at[0] - t[0] * half, b.at[1] - t[2] * half], [b.at[0] + t[0] * half, b.at[1] + t[2] * half]];
+            if let Some(from) = if cut { sky.over(ends, near, far, b.top()) } else { Some(b.y) } {
+                out[k] = Some((Building { at: b.at, y: b.y, tiers: vec![[half, 0.0, b.high()]], style: b.style, lit: b.lit, crown: b.crown, seed: b.seed }, from.max(b.y)));
+            }
+        }
+        out
+    };
+    let m = laid_set(|i, m| {
+        let Some((b, from)) = &cards[i] else { return };
+        let [x, z] = b.at;
+        let far = x.hypot(z).max(1.0);
+        let (n, t, half, top) = ([-x / far, 0.0, -z / far], [-z / far, 0.0, x / far], b.tiers[0][0], b.top());
+        let (l, r) = ([x - t[0] * half, z - t[2] * half], [x + t[0] * half, z + t[2] * half]);
+        m.push(face([[l[0], *from, l[1]], [r[0], *from, r[1]], [r[0], top, r[1]], [l[0], top, l[1]]], n, textured(city_facade).unlit().with(facade_param(b.style, 0, b.lit, 0.0, b.seed))));
+        if i == 0 {
+            build_crown(&buildings()[0], m);
+        }
+    });
+    city(m)
+}
+
+/// How high a set's camera can be over the park: a little over the highest he flies out of a bowl and the camera over him.
+const SET_EYE: f32 = 25.0;
+
+/// What's seen of the city from over the park, as each building's added nearest first: the highest any nearer one stands, in each
+/// tenth of a degree round, as a slope up from `SET_EYE`. What a building has under that's hidden from anywhere a set's camera is:
+/// but for a margin, half a degree up, and either way round as far as a camera at the park's edge sees the nearest of the city slide
+/// across it (`PARK_EDGE`), so that a gap between nearer towers it shows through is allowed for wherever the camera is.
+struct Skyline {
+    slope: Vec<f32>,
+}
+
+const SKY_BINS: usize = 3600;
+/// How far off the park's middle a camera can be, sideways to the city and back from it, and how near the nearest of the city is to
+/// it: from the back, what's nearer stands lower over what's behind it.
+const PARK_EDGE: f32 = 80.0;
+const PARK_BACK: f32 = 60.0;
+/// How much nearer or further a building's neighbour may be, a row's worth.
+const ROW: f32 = 100.0;
+const NEAREST: f32 = 700.0;
+
+impl Skyline {
+    fn new() -> Skyline {
+        Skyline { slope: vec![f32::MIN; SKY_BINS] }
     }
-    out
-});
 
-/// The low city round their feet: square blocks, where each is, how big across, how high.
-static LOW: LazyLock<Vec<(V3, f32, f32)>> = LazyLock::new(|| {
-    (0..90i64)
-        .map(|k| ([-2200.0 + 4400.0 * h(&[k, 1, 912]) / 1000.0, 0.0, -2000.0 - 2000.0 * h(&[k, 2, 912]) / 1000.0], 40.0 + 70.0 * h(&[k, 3, 912]) / 1000.0, 24.0 + 60.0 * h(&[k, 4, 912]) / 1000.0))
-        .collect()
-});
+    fn bin(x: f32, z: f32) -> usize {
+        ((x.atan2(-z).to_degrees() + 180.0) * 10.0).clamp(0.0, SKY_BINS as f32 - 1.0) as usize
+    }
 
-/// The city as it stands (what moves is `lights`'s).
-static CITY: LazyLock<Mesh> = LazyLock::new(|| {
+    /// A building from `ends[0]` to `ends[1]`, its nearest `near` off and its furthest `far`, `high` tall: how high up it's first
+    /// seen, if any of it is; and what it hides of those behind it, added.
+    fn over(&mut self, ends: [[f32; 2]; 2], near: f32, far: f32, high: f32) -> Option<f32> {
+        let (a, b) = (Self::bin(ends[0][0], ends[0][1]), Self::bin(ends[1][0], ends[1][1]));
+        let (lo, hi) = (a.min(b), a.max(b));
+        let wide = ((PARK_EDGE / NEAREST - PARK_EDGE / near.max(NEAREST)).max(0.0035).to_degrees() * 10.0).ceil() as usize;
+        let under = self.slope[lo.saturating_sub(wide)..(hi + wide + 1).min(SKY_BINS)].iter().fold(f32::MAX, |m, s| m.min(*s));
+        let from = if under == f32::MIN { 0.0 } else { (SET_EYE + (under - 0.0087) * near).max(0.0) };
+        if from >= high {
+            return None;
+        }
+        // It hides what's behind it but for its edges, where from off the middle a gap can open between it and its neighbour, a row
+        // nearer or further.
+        let top = (high - SET_EYE) / (far + PARK_BACK);
+        let edge = ((PARK_EDGE * ROW / (near.max(NEAREST) * near.max(NEAREST))).to_degrees() * 10.0).ceil() as usize;
+        if hi >= lo + 2 * edge {
+            for s in &mut self.slope[lo + edge..=hi - edge] {
+                *s = s.max(top);
+            }
+        }
+        Some(from)
+    }
+}
+
+/// `laid` for the set: the buildings by number, nearest first; then the ground, out only to where it's a line of pixels on the
+/// horizon, in a few pieces, none of them taking in the park (where it'd be drawn whatever the camera looked at).
+fn laid_set(each: impl Fn(usize, &mut Mesh)) -> Mesh {
     let mut m = Vec::new();
-    // The ground out from the rim's far side to past the city, so that a camera up high sees no gap: under the rim's foot.
-    m.push(quad([[-2600.0, -0.02, -500.0], [2600.0, -0.02, -500.0], [2600.0, -0.02, -4300.0], [-2600.0, -0.02, -4300.0]], [0.0, 1.0, 0.0], GROUND));
-    arcology(&mut m);
-    for (i, tw) in TOWERS.iter().enumerate() {
-        let mut t = Vec::new();
-        tower(tw, i as i64, &mut t);
-        put(&t, &Xf::at(tw.at).then(Xf::ry(tw.turn)), &mut m);
+    for i in 0..buildings().len() {
+        each(i, &mut m);
     }
-    for (k, &(at, wide, high)) in LOW.iter().enumerate() {
-        m.extend(cube(add(at, [-wide / 2.0, 0.0, -wide / 2.0]), add(at, [wide / 2.0, high, wide / 2.0]), all(color(if k % 3 == 0 { WARM_CONCRETE } else { UNDER })), false));
-        // A row of lit windows along its front, toward the park.
-        let y = high * 0.6;
-        m.push(face([add(at, [-wide * 0.4, y, wide / 2.0 + 0.5]), add(at, [wide * 0.4, y, wide / 2.0 + 0.5]), add(at, [wide * 0.4, y + 3.0, wide / 2.0 + 0.5]), add(at, [-wide * 0.4, y + 3.0, wide / 2.0 + 0.5])], [0.0, 0.0, 1.0], color(WINDOW).unlit()));
+    let w = (city_widest() + 600.0) / 4.0;
+    for (z0, z1) in [(-480.0, -city_near()), (-city_near(), -1500.0), (-1500.0, -2500.0)] {
+        for k in 0..8 {
+            let (x0, x1) = (-city_widest() - 600.0 + k as f32 * w, -city_widest() - 600.0 + (k + 1) as f32 * w);
+            m.push(piece(x0, z0, x1, z1));
+        }
     }
+    m
+}
+
+/// The city's ground and its buildings as `each` makes them, each piece of ground before the buildings on it.
+fn laid(each: impl Fn(&Building, &mut Mesh)) -> Mesh {
+    let mut m = Vec::new();
+    let (all, ground) = (buildings(), &LAID.ground);
+    let mut next = 0;
+    for &(at, [x0, z0, x1, z1]) in ground {
+        for b in &all[next..at] {
+            each(b, &mut m);
+        }
+        next = next.max(at);
+        m.push(piece(x0, z0, x1, z1));
+    }
+    for b in &all[next..] {
+        each(b, &mut m);
+    }
+    m
+}
+
+/// A piece of the city's ground, its corners as far down as the Moon's round has them.
+fn piece(x0: f32, z0: f32, x1: f32, z1: f32) -> pms_draw::solid::Face {
+    let at = |x: f32, z: f32| [x, -0.02 - sink(x, z), z];
+    quad([at(x0, z0), at(x1, z0), at(x1, z1), at(x0, z1)], [0.0, 1.0, 0.0], GROUND)
+}
+
+/// The bridges between towers: a floor's box, faced as the tower it's from is, its roof and its underside.
+fn bridges(m: &mut Mesh) {
+    for b in &LAID.bridges {
+        let (x0, x1, z0, z1, y0, y1) = (b.from[0], b.to[0], b.from[1] - b.half, b.from[1] + b.half, b.y, b.y + 7.0);
+        let tall = tall_at(b.from[0], b.from[1]);
+        let side = |facing: i32| textured(city_facade).unlit().with(facade_param(b.style, facing, 12, tall, b.seed));
+        m.push(face([[x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]], [0.0, 0.0, 1.0], side(0)));
+        m.push(face([[x1, y0, z0], [x0, y0, z0], [x0, y1, z0], [x1, y1, z0]], [0.0, 0.0, -1.0], side(512)));
+        m.push(quad([[x0, y1, z1], [x1, y1, z1], [x1, y1, z0], [x0, y1, z0]], [0.0, 1.0, 0.0], ROOF));
+        m.push(quad([[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]], [0.0, -1.0, 0.0], UNDER));
+    }
+}
+
+/// The city's faces but its buildings' and its ground's, onto `m`'s.
+fn city(mut m: Mesh) -> Mesh {
     tether(&mut m);
     elevated(&mut m);
-    // The screens' frames, dark (what's on them is `lights`'s).
+    // The screens' frames, dark (what's on them is `screen`'s).
     for sc in SCREENS.iter() {
         let mut b = Vec::new();
-        block([-sc.w / 2.0 - 3.0, sc.y0 - 3.0, sc.front + 0.2], [sc.w / 2.0 + 3.0, sc.y0 + sc.h + 3.0, sc.front + 1.2], [22, 22, 26], &mut b);
+        b.extend(cube([-sc.w / 2.0 - 3.0, sc.y0 - 3.0, sc.front + 0.2], [sc.w / 2.0 + 3.0, sc.y0 + sc.h + 3.0, sc.front + 1.2], all(color([22, 22, 26])), false));
         put(&b, &sc.xf, &mut m);
     }
     m
-});
+}
 
 /// A big screen on a tower's front: the tower's own space, how wide and tall, how high its foot, where its tower's front is (its
 /// own z); the cells across it; when it changes, by its own clock.
@@ -166,23 +970,26 @@ struct Screen {
     offset: f32,
 }
 
-/// The screens: on the broadest slabs, below where they step back, one tall and one wide in turn; and one wide across the
-/// arcology's second tier.
+/// The screens: on the broadest fronts toward the park, of the corporations' and the agency's, below where they step back, one tall
+/// and one wide in turn; and one on the tallest.
 static SCREENS: LazyLock<Vec<Screen>> = LazyLock::new(|| {
     let mut out = Vec::new();
-    for (i, tw) in TOWERS.iter().enumerate().filter(|(_, t)| t.form == Form::Slab && t.wide >= 70.0) {
-        let step = if tw.high > 300.0 { tw.high * 0.66 } else { tw.high };
-        let w = (tw.wide * 0.72).min(80.0);
-        let y0 = tw.high * 0.1 + 24.0;
+    for (i, b) in buildings().iter().enumerate().skip(1) {
+        if ![2, 3, 4, 5].contains(&b.style) || !(-3000.0..-1700.0).contains(&b.at[1]) {
+            continue;
+        }
+        let Some(t) = b.tiers.iter().position(|t| t[0] >= 24.0 && t[2] >= 90.0) else { continue };
+        let [hw, hd, top] = b.tiers[t];
+        let w = (hw * 2.0 * 0.72).min(80.0);
+        let y0 = if t == 0 { 26.0 } else { b.tiers[t - 1][2] + 10.0 };
         let tall = if out.len() % 2 == 0 { 1.3 } else { 0.62 };
-        let h = [w * tall, w * 0.62].into_iter().find(|h| y0 + h < step - 15.0);
-        let Some(h) = h else { continue };
-        out.push(Screen { xf: Xf::at(tw.at).then(Xf::ry(tw.turn)), w, h, y0, front: tw.deep / 2.0, cols: 28, offset: h_unit(i as i64) });
+        let Some(h) = [w * tall, w * 0.62].into_iter().find(|h| y0 + h < top - 12.0) else { continue };
+        out.push(Screen { xf: Xf::at([b.at[0], b.y, b.at[1]]), w, h, y0, front: hd, cols: 28, offset: h_unit(i as i64) });
         if out.len() >= 9 {
             break;
         }
     }
-    out.push(Screen { xf: Xf::at(ARCOLOGY), w: 170.0, h: 42.0, y0: 44.0, front: 200.0, cols: 44, offset: 0.37 });
+    out.push(Screen { xf: Xf::at(TALLEST), w: 70.0, h: 40.0, y0: 60.0, front: 46.0, cols: 36, offset: 0.37 });
     out
 });
 
@@ -194,17 +1001,23 @@ fn h_unit(k: i64) -> f32 {
 type Mosaic = Vec<(usize, usize, usize, Rgb)>;
 
 /// The world's ads as screen `i` shows them, each a mosaic of its cells: (row up from its foot, first column, the column after the
-/// last, color), each row's cells of one color run together. Made once, for every screen and ad.
-static MOSAICS: LazyLock<Vec<Vec<Mosaic>>> = LazyLock::new(|| {
+/// last, color), each row's cells of one color run together. Made once, for every screen and ad, before the city's first seen
+/// (making.rs).
+pub(super) static MOSAICS: LazyLock<Vec<Vec<Mosaic>>> = LazyLock::new(|| {
     SCREENS.iter().map(|sc| (0..super::shops::ADS).map(|which| mosaic(which, sc.cols, sc.h / sc.w)).collect()).collect()
 });
 
 /// Ad `which` on a grid `cols` across and as many down as `tall` (its height over its width) makes square cells: each cell the
 /// color of the topmost of the ad's faces over its middle.
 fn mosaic(which: usize, cols: usize, tall: f32) -> Mosaic {
-    let flat = Wall { at: [0.0; 3], across: [1.0, 0.0, 0.0], up: [0.0, 1.0, 0.0], n: [0.0, 0.0, 1.0] };
+    let flat = Wall::facing_park([0.0; 3]);
     let mut faces = Vec::new();
     super::shops::ad(&flat, [0.0, 0.0], 1.0, tall, which, &mut faces);
+    // The topmost first (of two as high, the later drawn), each with the box round it, so that most are passed over at a glance: there
+    // are thousands of cells, and hundreds of faces.
+    let mut faces: Vec<([f32; 4], pms_draw::solid::Face)> = faces.into_iter().map(|f| (f.pts.iter().fold([f32::MAX, f32::MIN, f32::MAX, f32::MIN], |b, p| [b[0].min(p[0]), b[1].max(p[0]), b[2].min(p[1]), b[3].max(p[1])]), f)).collect();
+    faces.sort_by(|a, b| b.1.pts[0][2].total_cmp(&a.1.pts[0][2]));
+    faces.reverse();
     let rows = ((cols as f32 * tall).round() as usize).max(1);
     let inside = |pts: &[V3; 4], x: f32, y: f32| {
         let mut sign = 0.0f32;
@@ -233,7 +1046,7 @@ fn mosaic(which: usize, cols: usize, tall: f32) -> Mosaic {
         for c in 0..=cols {
             let col = (c < cols).then(|| {
                 let x = (c as f32 + 0.5) / cols as f32;
-                faces.iter().filter(|f| inside(&f.pts, x, y)).max_by(|a, b| a.pts[0][2].total_cmp(&b.pts[0][2])).map_or([10, 10, 14], |f| f.mat.color)
+                faces.iter().find(|(b, f)| x >= b[0] && x <= b[1] && y >= b[2] && y <= b[3] && inside(&f.pts, x, y)).map_or([10, 10, 14], |(_, f)| f.mat.color)
             });
             match (run, col) {
                 (Some((_, rc)), Some(cc)) if rc == cc => {}
@@ -258,7 +1071,8 @@ fn screen(i: usize, t: f32, out: &mut Mesh) {
     let z = sc.front + 1.8;
     let n = sc.xf.dir([0.0, 0.0, 1.0]);
     let cell = |r: usize, c0: usize, c1: usize, c: Rgb, out: &mut Mesh| {
-        let (x0, x1, y0, y1) = (-sc.w / 2.0 + c0 as f32 * cw, -sc.w / 2.0 + c1 as f32 * cw, sc.y0 + r as f32 * ch, sc.y0 + (r + 1) as f32 * ch);
+        // Seen from the park, whose left is the way of +x on what faces it from out there.
+        let (x0, x1, y0, y1) = (sc.w / 2.0 - c1 as f32 * cw, sc.w / 2.0 - c0 as f32 * cw, sc.y0 + r as f32 * ch, sc.y0 + (r + 1) as f32 * ch);
         out.push(face([sc.xf.pt([x0, y0, z]), sc.xf.pt([x1, y0, z]), sc.xf.pt([x1, y1, z]), sc.xf.pt([x0, y1, z])], n, color(c).unlit()));
     };
     if phase.fract() * 9.0 < 0.4 {
@@ -279,237 +1093,6 @@ fn screen(i: usize, t: f32, out: &mut Mesh) {
 /// A box from `lo` to `hi` of `c`.
 fn block(lo: V3, hi: V3, c: Rgb, out: &mut Mesh) {
     out.extend(cube(lo, hi, all(color(c)), false));
-}
-
-/// Strips of windows up a face: the face at `z` (its outward side `n`, 1 or -1, the pair given together) from `x0` to `x1` across and `y0` to `y1` up;
-/// `cols` strips across it, each a column of panes, lit in a checker dealt by `seed` (most lit, some dark), of `light`.
-fn strips((z, n): (f32, f32), (x0, x1): (f32, f32), (y0, y1): (f32, f32), cols: usize, light: Rgb, seed: i64, out: &mut Mesh) {
-    let pane = 9.0f32;
-    let rows = ((y1 - y0) / pane).floor().max(1.0) as usize;
-    let col_w = (x1 - x0) / cols as f32;
-    for c in 0..cols {
-        let (a, b) = (x0 + col_w * (c as f32 + 0.3), x0 + col_w * (c as f32 + 0.7));
-        for r in 0..rows {
-            // A checker, with a hash to break it up: a pane on where its row and column's parity agree, and one in five the
-            // other way.
-            let on = (r + c) % 2 == 0;
-            let flip = h(&[seed, c as i64, r as i64, 913]) < 200.0;
-            if on == flip {
-                continue;
-            }
-            let y = y0 + r as f32 * pane;
-            let zz = z + n * 0.6;
-            out.push(face([[a, y + 1.0, zz], [b, y + 1.0, zz], [b, y + pane - 1.0, zz], [a, y + pane - 1.0, zz]], [0.0, 0.0, n], color(light).unlit()));
-        }
-    }
-}
-
-/// A tower, its middle at the origin, as its form has it.
-fn tower(tw: &Tower, seed: i64, out: &mut Mesh) {
-    match tw.form {
-        Form::Slab => slab(tw, seed, out),
-        Form::Round => round(tw, seed, out),
-        Form::Needle => needle(tw, seed, out),
-        Form::Twist => twist(tw, seed, out),
-        Form::Twin => twin(tw, seed, out),
-        Form::Deco => deco(tw, seed, out),
-    }
-}
-
-/// A flat polygon round at `y`, `n` corners `r` out, facing up (a round tower's roof).
-fn lid(y: f32, r: f32, n: usize, c: Rgb, out: &mut Mesh) {
-    let pts: Vec<V3> = (0..n).map(|i| { let a = -(i as f32) / n as f32 * TAU; [a.cos() * r, y, a.sin() * r] }).collect();
-    polygon(&pts, [0.0, 1.0, 0.0], c, false, out);
-}
-
-/// Bands of light round the front half of a drum `r` round (the half toward the park, +z), `tall` each, from `y0` to `y1` every
-/// `every`, some floors dark, dealt by `seed`.
-#[allow(clippy::too_many_arguments)]
-fn rings(r: f32, y0: f32, y1: f32, every: f32, tall: f32, n: usize, light: Rgb, seed: i64, out: &mut Mesh) {
-    let mut y = y0;
-    let mut f = 0i64;
-    while y + tall < y1 {
-        if h(&[seed, f, 914]) > 250.0 {
-            for i in 0..n / 2 {
-                let (a0, a1) = (i as f32 / n as f32 * TAU, (i + 1) as f32 / n as f32 * TAU);
-                let p = |a: f32, y: f32| [a.cos() * (r + 0.6), y, a.sin() * (r + 0.6)];
-                let mid = (a0 + a1) / 2.0;
-                out.push(face([p(a0, y), p(a1, y), p(a1, y + tall), p(a0, y + tall)], [mid.cos(), 0.0, mid.sin()], color(light).unlit()));
-            }
-        }
-        y += every;
-        f += 1;
-    }
-}
-
-/// A round tower: a podium, a drum, rings of lit floors round its front, a narrower drum on its roof and a spire.
-fn round(tw: &Tower, seed: i64, out: &mut Mesh) {
-    let (r, high) = (tw.wide * 0.5, tw.high);
-    let light = if tw.cold { COLD } else { WINDOW };
-    let skin = if seed % 3 == 0 { PALE } else { CONCRETE };
-    block([-r - 10.0, 0.0, -r - 10.0], [r + 10.0, high * 0.08, r + 10.0], UNDER, out);
-    super::dress::ring([0.0; 3], r, high * 0.08, r, high, 16, skin, out);
-    rings(r, high * 0.08 + 10.0, high - 6.0, 11.0, 4.5, 16, light, seed, out);
-    lid(high, r, 16, UNDER, out);
-    super::dress::ring([0.0; 3], r * 0.55, high, r * 0.55, high + 22.0, 12, skin, out);
-    lid(high + 22.0, r * 0.55, 12, UNDER, out);
-    beam([0.0, high + 22.0, 0.0], [0.0, high + 90.0, 0.0], 2.0, PALE, out);
-}
-
-/// A needle: octagonal, in four stages each narrower than the last, cold light in rings up it, a long spire.
-fn needle(tw: &Tower, seed: i64, out: &mut Mesh) {
-    let high = tw.high * 1.15;
-    let mut r = tw.wide * 0.42;
-    let mut y = 0.0;
-    for (k, share) in [0.4f32, 0.3, 0.2, 0.1].into_iter().enumerate() {
-        let top = y + high * share;
-        let r1 = r * 0.82;
-        super::dress::ring([0.0; 3], r, y, r1, top, 8, if k % 2 == 0 { [70, 84, 100] } else { [86, 100, 118] }, out);
-        rings(r1, y + 6.0, top - 4.0, 18.0, 3.0, 8, COLD, seed * 5 + k as i64, out);
-        lid(top, r1, 8, UNDER, out);
-        y = top;
-        r = r1 * 0.88;
-    }
-    beam([0.0, y, 0.0], [0.0, y + high * 0.22, 0.0], 2.5, PALE, out);
-}
-
-/// A tower that twists as it rises: floor plates stacked, each turned a little further than the one under it, a lit band along each
-/// one's front and a dark gap under each.
-fn twist(tw: &Tower, seed: i64, out: &mut Mesh) {
-    let (hw, hd, high) = (tw.wide * 0.42, tw.deep * 0.42, tw.high);
-    let light = if tw.cold { COLD } else { WINDOW };
-    block([-hw - 10.0, 0.0, -hd - 10.0], [hw + 10.0, 14.0, hd + 10.0], UNDER, out);
-    let n = ((high - 14.0) / 22.0).round().max(4.0) as usize;
-    let each = (high - 14.0) / n as f32;
-    let way = if seed % 2 == 0 { 1.0 } else { -1.0 };
-    for k in 0..n {
-        let y = 14.0 + k as f32 * each;
-        let mut plate = Vec::new();
-        block([-hw, y + 2.0, -hd], [hw, y + each, hd], if k % 2 == 0 { PALE } else { WARM_CONCRETE }, &mut plate);
-        block([-hw * 0.85, y, -hd * 0.85], [hw * 0.85, y + 2.0, hd * 0.85], UNDER, &mut plate);
-        if h(&[seed, k as i64, 916]) > 200.0 {
-            plate.push(face([[-hw + 3.0, y + 6.0, hd + 0.6], [hw - 3.0, y + 6.0, hd + 0.6], [hw - 3.0, y + each - 5.0, hd + 0.6], [-hw + 3.0, y + each - 5.0, hd + 0.6]], [0.0, 0.0, 1.0], color(light).unlit()));
-        }
-        put(&plate, &Xf::ry(way * k as f32 * 0.075), out);
-    }
-}
-
-/// Twins: two slabs side by side, one taller, window strips up their fronts, a skybridge between them lit along its front.
-fn twin(tw: &Tower, seed: i64, out: &mut Mesh) {
-    let (hw, hd, high) = (tw.wide * 0.21, tw.deep * 0.45, tw.high);
-    let light = if tw.cold { COLD } else { WINDOW };
-    block([-tw.wide * 0.55, 0.0, -hd - 10.0], [tw.wide * 0.55, high * 0.06, hd + 10.0], UNDER, out);
-    for (k, (dx, tall)) in [(-tw.wide * 0.3, high), (tw.wide * 0.3, high * 0.84)].into_iter().enumerate() {
-        let mut one = Vec::new();
-        block([-hw, high * 0.06, -hd], [hw, tall, hd], CONCRETE, &mut one);
-        strips((hd, 1.0), (-hw, hw), (high * 0.06 + 8.0, tall - 6.0), 2, light, seed * 3 + k as i64, &mut one);
-        block([-hw * 0.5, tall, -hd * 0.5], [hw * 0.5, tall + 14.0, hd * 0.5], UNDER, &mut one);
-        put(&one, &Xf::at([dx, 0.0, 0.0]), out);
-    }
-    let y = high * 0.55;
-    block([-tw.wide * 0.1, y, -hd * 0.45], [tw.wide * 0.1, y + 14.0, hd * 0.45], PALE, out);
-    out.push(face([[-tw.wide * 0.1, y + 4.0, hd * 0.45 + 0.6], [tw.wide * 0.1, y + 4.0, hd * 0.45 + 0.6], [tw.wide * 0.1, y + 10.0, hd * 0.45 + 0.6], [-tw.wide * 0.1, y + 10.0, hd * 0.45 + 0.6]], [0.0, 0.0, 1.0], color(BAND).unlit()));
-}
-
-/// Stepped back in four tiers the deco way, each narrower, window strips up each tier's front, a band lit along each setback, a
-/// stepped crown and a spire.
-fn deco(tw: &Tower, seed: i64, out: &mut Mesh) {
-    let (hw, hd, high) = (tw.wide * 0.5, tw.deep * 0.5, tw.high);
-    let light = if tw.cold { COLD } else { WINDOW };
-    let skin = if seed % 2 == 0 { WARM_CONCRETE } else { PALE };
-    let mut y = 0.0;
-    for (k, (wide, upto)) in [(1.0f32, 0.45f32), (0.8, 0.7), (0.6, 0.88), (0.38, 1.0)].into_iter().enumerate() {
-        let (w, d, top) = (hw * wide, hd * wide, high * upto);
-        block([-w, y, -d], [w, top, d], skin, out);
-        strips((d, 1.0), (-w, w), (y + 6.0, top - 6.0), ((w / 12.0) as usize).max(2), light, seed * 7 + k as i64, out);
-        out.push(face([[-w, top - 3.0, d + 0.8], [w, top - 3.0, d + 0.8], [w, top - 0.5, d + 0.8], [-w, top - 0.5, d + 0.8]], [0.0, 0.0, 1.0], color(BAND).unlit()));
-        y = top;
-    }
-    block([-hw * 0.24, high, -hd * 0.24], [hw * 0.24, high + 16.0, hd * 0.24], skin, out);
-    block([-hw * 0.12, high + 16.0, -hd * 0.12], [hw * 0.12, high + 30.0, hd * 0.12], skin, out);
-    beam([0.0, high + 30.0, 0.0], [0.0, high + 100.0, 0.0], 2.0, PALE, out);
-}
-
-/// A slab tower, its middle at the origin: a podium wider than it a tenth of its height, the shaft, stepped back at two thirds
-/// of the way up on the taller ones, its crown; window strips up its front and back.
-fn slab(tw: &Tower, seed: i64, out: &mut Mesh) {
-    let (hw, hd, high) = (tw.wide / 2.0, tw.deep / 2.0, tw.high);
-    let light = if tw.cold { COLD } else { WINDOW };
-    let skin = if seed % 4 == 1 { WARM_CONCRETE } else { CONCRETE };
-    block([-hw - 14.0, 0.0, -hd - 14.0], [hw + 14.0, high * 0.1, hd + 14.0], UNDER, out);
-    let step = if high > 300.0 { high * 0.66 } else { high };
-    block([-hw, high * 0.1, -hd], [hw, step, hd], skin, out);
-    let cols = ((tw.wide / 18.0) as usize).max(2);
-    for (z, n) in [(hd, 1.0f32), (-hd, -1.0)] {
-        strips((z, n), (-hw, hw), (high * 0.1 + 8.0, step - 6.0), cols, light, seed * 2 + (n > 0.0) as i64, out);
-    }
-    // Stepped back: the rest of it narrower, its own strips.
-    let (sw, sd) = if step < high { (hw * 0.72, hd * 0.8) } else { (hw, hd) };
-    if step < high {
-        block([-sw, step, -sd], [sw, high, sd], skin, out);
-        for (z, n) in [(sd, 1.0f32), (-sd, -1.0)] {
-            strips((z, n), (-sw, sw), (step + 6.0, high - 6.0), (cols - 1).max(2), light, seed * 2 + 7 + (n > 0.0) as i64, out);
-        }
-    }
-    match tw.crown {
-        Crown::Flat => {
-            // A parapet and a plant room on the roof.
-            block([-sw, high, -sd], [sw, high + 4.0, sd], UNDER, out);
-            block([-sw * 0.4, high + 4.0, -sd * 0.4], [sw * 0.4, high + 18.0, sd * 0.4], skin, out);
-        }
-        Crown::Cut => {
-            // Up from the front's top to the back's, the cut face toward the park.
-            let rise = sw * 0.9;
-            let (f0, f1, b0, b1) = ([-sw, high, sd], [sw, high, sd], [-sw, high, -sd], [sw, high, -sd]);
-            let (b0u, b1u) = (add(b0, [0.0, rise, 0.0]), add(b1, [0.0, rise, 0.0]));
-            out.push(quad([f0, f1, b1u, b0u], [0.0, 2.0 * sd, rise], skin));
-            out.push(quad([b1, b0, b0u, b1u], [0.0, 0.0, -1.0], skin));
-            out.push(quad([f0, b0u, b0, f0], [-1.0, 0.0, 0.0], skin));
-            out.push(quad([f1, b1, b1u, f1], [1.0, 0.0, 0.0], skin));
-        }
-        Crown::Hung => {
-            // A block hung out over the front near the top, deeper than the shaft, its underside dark and a band lit along it.
-            let y0 = high - 46.0;
-            block([-sw - 6.0, y0, -sd], [sw + 6.0, high + 8.0, sd + 22.0], skin, out);
-            out.push(face([[-sw - 6.0, y0 + 10.0, sd + 22.6], [sw + 6.0, y0 + 10.0, sd + 22.6], [sw + 6.0, y0 + 16.0, sd + 22.6], [-sw - 6.0, y0 + 16.0, sd + 22.6]], [0.0, 0.0, 1.0], color(light).unlit()));
-        }
-    }
-}
-
-/// The arcology: a stepped square base, a square core going up past a kilometre, six square decks on it each hung out further
-/// than the one under it to the middle of the stack and drawn in again above, a band of lit windows round each deck's rim, a crown
-/// and a mast.
-fn arcology(m: &mut Mesh) {
-    let c = ARCOLOGY;
-    let at = |dx: f32, y: f32, dz: f32| [c[0] + dx, y, c[2] + dz];
-    for (half, y0, y1) in [(240.0f32, 0.0f32, 40.0f32), (200.0, 40.0, 90.0), (150.0, 90.0, 150.0)] {
-        block(at(-half, y0, -half), at(half, y1, half), UNDER, m);
-    }
-    block(at(-70.0, 150.0, -70.0), at(70.0, 1060.0, 70.0), PALE, m);
-    // Window strips up the core, all four sides.
-    for (z, n) in [(70.0f32, 1.0f32), (-70.0, -1.0)] {
-        let mut strip = Vec::new();
-        strips((z, n), (-60.0, 60.0), (170.0, 1040.0), 5, WINDOW, 77 + n as i64, &mut strip);
-        put(&strip, &Xf::at(c), m);
-        let mut side = Vec::new();
-        strips((z, n), (-60.0, 60.0), (170.0, 1040.0), 5, WINDOW, 79 + n as i64, &mut side);
-        put(&side, &Xf::at(c).then(Xf::ry(PI / 2.0)), m);
-    }
-    let decks = [(300.0f32, 170.0f32), (420.0, 215.0), (540.0, 245.0), (660.0, 230.0), (780.0, 190.0), (890.0, 140.0)];
-    for (y, half) in decks {
-        block(at(-half, y, -half), at(half, y + 34.0, half), WARM_CONCRETE, m);
-        // Its underside stepped in to the core, and the band round its rim.
-        block(at(-half * 0.7, y - 14.0, -half * 0.7), at(half * 0.7, y, half * 0.7), UNDER, m);
-        for (z, n) in [(half, 1.0f32), (-half, -1.0)] {
-            for turn in [0.0f32, PI / 2.0] {
-                let band = vec![face([[-half + 6.0, y + 12.0, z + n * 0.8], [half - 6.0, y + 12.0, z + n * 0.8], [half - 6.0, y + 22.0, z + n * 0.8], [-half + 6.0, y + 22.0, z + n * 0.8]], [0.0, 0.0, n], color(BAND).unlit())];
-                put(&band, &Xf::at(c).then(Xf::ry(turn)), m);
-            }
-        }
-    }
-    block(at(-90.0, 1060.0, -90.0), at(90.0, 1110.0, 90.0), WARM_CONCRETE, m);
-    block(at(-40.0, 1110.0, -40.0), at(40.0, 1170.0, 40.0), PALE, m);
-    beam(at(0.0, 1170.0, 0.0), at(0.0, 1380.0, 0.0), 5.0, PALE, m);
 }
 
 /// The space elevator: its anchor (a massive block, four buttresses out from it to the ground), the tether going up out of sight
@@ -558,25 +1141,52 @@ fn elevated(m: &mut Mesh) {
     }
 }
 
-/// The parts of it a camera might see, as balls (middle, radius), for `seen`.
-const PARTS: [(V3, f32); 5] = [([360.0, 600.0, -2900.0], 700.0), ([-780.0, 1500.0, -3450.0], 1600.0), ([-1100.0, 250.0, -2900.0], 1000.0), ([1100.0, 250.0, -2900.0], 1000.0), ([-290.0, 40.0, -1660.0], 900.0)];
-
-/// The city onto `out`, if `seen` says the camera can see any of it, with what moves in it at `t`.
-pub(super) fn city(t: f32, seen: &dyn Fn(V3, f32) -> bool, out: &mut Mesh) {
-    if !PARTS.iter().any(|(p, r)| seen(*p, *r)) {
-        return;
+/// The parts of it a camera might see, as balls (middle, radius), for `shows`: the city a square a mile across at a time, and further
+/// off nearly two, none of them so big as to take in the park; and the tether up out of it.
+static PARTS: LazyLock<Vec<(V3, f32)>> = LazyLock::new(|| {
+    let mut out = vec![([-780.0, 1500.0, -3450.0], 1600.0)];
+    let mut z = -city_near();
+    while z > -city_far() - 600.0 {
+        let side = if z > -6000.0 { 1600.0 } else { 2800.0 };
+        let mut x = -city_widest() - 600.0;
+        while x < city_widest() + 600.0 {
+            out.push(([x + side / 2.0, 400.0, z - side / 2.0], side * 0.72 + 300.0));
+            x += side;
+        }
+        z -= side;
     }
-    out.extend(CITY.iter().copied());
-    lights(t, out);
-    for i in 0..SCREENS.len() {
-        screen(i, t, out);
+    out
+});
+
+/// Whether the camera can see any of it, as `seen` says.
+pub(super) fn shows(seen: &dyn Fn(V3, f32) -> bool) -> bool {
+    PARTS.iter().any(|(p, r)| seen(*p, *r))
+}
+
+/// What moves in it at `t` and can be seen, onto `out`.
+pub(super) fn moving(t: f32, seen: &dyn Fn(V3, f32) -> bool, out: &mut Mesh) {
+    lights(t, seen, out);
+    for (i, sc) in SCREENS.iter().enumerate() {
+        if seen(sc.xf.pt([0.0, sc.y0 + sc.h / 2.0, sc.front]), sc.w.max(sc.h)) {
+            screen(i, t, out);
+        }
     }
 }
+
+/// The tallest buildings' red lights: where each is, when it blinks, how big.
+static BLINKERS: LazyLock<Vec<(V3, f32, f32)>> = LazyLock::new(|| {
+    buildings()
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| b.high() > 280.0)
+        .map(|(i, b)| ([b.at[0], b.top() + if b.crown == Crown::Mast { (b.high() * 0.2).min(190.0) } else { 2.0 }, b.at[1]], i as f32 * 0.61, if i == 0 { 9.0 } else { 5.0 }))
+        .collect()
+});
 
 /// What moves: the searchlights sweeping slowly round from the city's ground into the sky, each in its own time; the red lights on
 /// the arcology's mast and the tallest towers, blinking; the tether's beacons, white, one after another up it; a train out along
 /// the line and back; a climber's light going up the tether.
-fn lights(t: f32, out: &mut Mesh) {
+fn lights(t: f32, seen: &dyn Fn(V3, f32) -> bool, out: &mut Mesh) {
     for (k, foot) in [[-250.0f32, 0.0, -2600.0], [900.0, 0.0, -3100.0], [-1300.0, 0.0, -2800.0]].iter().enumerate() {
         let a = t * (0.11 + 0.03 * k as f32) + k as f32 * 1.7;
         let lean = 0.32 + 0.12 * (t * 0.07 + k as f32).sin();
@@ -596,9 +1206,10 @@ fn lights(t: f32, out: &mut Mesh) {
             out.extend(cube(add(at, [-big, 0.0, -big]), add(at, [big, big * 2.0, big]), all(color(c).unlit()), false));
         }
     };
-    blink(add(ARCOLOGY, [0.0, 1380.0, 0.0]), 0.0, 9.0, RED, out);
-    for (i, tw) in TOWERS.iter().enumerate().filter(|(_, t)| t.high > 320.0) {
-        blink(add(tw.at, [0.0, tw.high + 20.0, 0.0]), i as f32 * 0.61, 5.0, RED, out);
+    for &(at, k, big) in BLINKERS.iter() {
+        if seen(at, big * 2.0) {
+            blink(at, k, big, RED, out);
+        }
     }
     // The tether's beacons: every four hundred metres up it, a light that runs up it, three seconds bottom to top.
     let n = ((TETHER_TOP - 400.0) / 400.0) as usize;
@@ -622,4 +1233,95 @@ fn lights(t: f32, out: &mut Mesh) {
     // The climber: up the tether, a quarter of an hour to the top, and round again.
     let y = 360.0 + (t * 9.0).rem_euclid(TETHER_TOP - 400.0);
     out.extend(cube(add(TETHER, [-30.0, y, -30.0]), add(TETHER, [30.0, y + 40.0, 30.0]), all(color(COLD).unlit()), false));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::super::bumps::{Sc, graphics_within, halved};
+    use super::super::super::gpu::{drawing_with, renderer_on};
+    use super::*;
+    use pms_draw::solid::{Face, Mat};
+
+    /// The graphics card (WARP, made for the test) draws the city's faces as solid does, as the feed has them (`city_facade_fine`):
+    /// every style, near enough for each window and far enough for what they come to, by night and by day; within the tolerance
+    /// PTV's pictures are held to.
+    #[test]
+    fn the_graphics_card_draws_the_city_as_solid_does() {
+        let Ok(warp) = pms_draw::straight::warp() else { return };
+        let mut gpu = Some(Box::new(renderer_on(warp)));
+        assert!(gpu.as_ref().is_some_and(|g| g.is_ready()), "the shaders compiled");
+        let mut m = Mesh::new();
+        for (k, style) in (0..8u8).enumerate() {
+            // In the city, so that there's what's round them in their glass and casting its shade on them.
+            for (far, wide, high) in [(70.0f32, 14.0f32, 40.0f32), (900.0, 40.0, 180.0)] {
+                let x = (k as f32 - 3.5) * wide * 2.6;
+                let b = Building { at: [x, -far - 700.0], y: 0.0, tiers: vec![[wide / 2.0, wide / 2.0, high]], style, lit: (k * 2) as u8, crown: Crown::Flat, seed: k as i32 * 31 + far as i32 };
+                build(&b, &mut m);
+            }
+        }
+        let m: Mesh = m.iter().map(|f| Face { mat: Mat { tex: f.mat.tex.map(|_| city_facade_fine as pms_draw::solid::Tex), ..f.mat }, ..*f }).collect();
+        let (w, h) = (640usize, 480usize);
+        let sc = Sc::new(w, h);
+        let eye = [0.0, 6.0, -640.0];
+        let cam = sc.cam(eye, [0.0, 30.0, -1100.0], 62.0);
+        let night = pms_draw::light::Light { ambient: 0.246, sun: ([-0.1, -0.3, 0.947], 0.0), earth: ([-0.074, 0.141, 0.987], 0.021) };
+        let day = pms_draw::light::Light { ambient: 0.55, sun: ([0.025, 0.964, -0.266], 1.0), earth: ([-0.074, 0.141, 0.987], 0.0) };
+        // The Sun low behind the camera: in the glass, and the buildings round them shading them.
+        let low = pms_draw::light::Light { ambient: 0.4, sun: (pms_draw::solid::norm([0.45, 0.35, 0.82]), 1.0), earth: ([-0.074, 0.141, 0.987], 0.0) };
+        for (when, light) in [("night", night), ("day", day), ("low Sun", low)] {
+            let ctx = Ctx { light: Some(light), eye, ..Ctx::default() };
+            let draw = || {
+                let mut fr = sc.frame(|_: usize, _: usize| [6, 6, 16]);
+                fr.draw(&m, &cam, 0.3, &ctx);
+                halved(&fr, &sc).px
+            };
+            let fine = || super::super::super::fine::drawing(Some((85, 48)), || graphics_within(80, draw));
+            let (cpu, on) = (fine(), drawing_with(&mut gpu, fine));
+            let far: Vec<i32> = cpu.iter().zip(&on).map(|(a, b)| (0..3).map(|i| (i32::from(a[i]) - i32::from(b[i])).abs()).max().unwrap_or(0)).collect();
+            let (over, mean) = (far.iter().filter(|d| **d > 60).count() as f64 / far.len() as f64, far.iter().map(|d| f64::from(*d)).sum::<f64>() / far.len() as f64);
+            let lit = cpu.iter().filter(|p| **p != [6, 6, 16]).count();
+            println!("{when}: {:.3}% off by more than 60, {mean:.3} on average, {:.0}% of it buildings", over * 100.0, lit as f64 * 100.0 / cpu.len() as f64);
+            assert!(lit * 10 > cpu.len(), "the buildings fill a good part of the picture");
+            assert!(over < 0.005 && mean < 1.0, "{when}: {:.2}% off by more than 60, {mean:.2} on average", over * 100.0);
+        }
+        assert_eq!(gpu.as_ref().map(|g| g.counts()).map(|c| c.0 >= 1), Some(true), "drawn by the graphics card");
+    }
+
+    /// The set's city, each building cut to what shows over the nearer ones (`Skyline`), draws the same picture as with them whole,
+    /// from anywhere a set's camera is over the park, low and high, looking across the city and to either side of it.
+    #[test]
+    fn the_sets_city_cut_shows_what_it_does_whole() {
+        let (cut, whole): (&'static Fixed, &'static Fixed) = (Box::leak(Box::new(Fixed::only(set_city(true)))), Box::leak(Box::new(Fixed::only(set_city(false)))));
+        // Night, when the windows are lit and any gap would show most.
+        let light = pms_draw::light::Light { ambient: 0.246, sun: ([-0.1, -0.3, 0.947], 0.0), earth: ([-0.074, 0.141, 0.987], 0.021) };
+        let sc = Sc::new(128, 96);
+        let (mut worst, mut off, mut all) = ((0.0f32, [0.0f32; 3]), 0usize, 0usize);
+        for x in [-70.0, 0.0, 70.0] {
+            for z in [-85.0, -20.0, 45.0] {
+                for y in [1.5, 8.0, 20.0] {
+                    for way in [-35f32, 0.0, 35.0] {
+                        let eye = [x, y, z];
+                        let a = way.to_radians();
+                        let cam = sc.cam(eye, [x - a.sin() * 1000.0, 40.0, z - a.cos() * 1000.0], 62.0);
+                        let ctx = Ctx { light: Some(light), eye, ..Ctx::default() };
+                        let draw = |what: &'static Fixed| {
+                            let mut fr = sc.frame(|_: usize, _: usize| [0u8, 0, 0]);
+                            fr.draw_fixed(what, &cam, 0.3, &ctx);
+                            halved(&fr, &sc).px
+                        };
+                        let (a, b) = (draw(cut), draw(whole));
+                        let differ = a.iter().zip(&b).filter(|(p, q)| (0..3).any(|i| p[i].abs_diff(q[i]) > 24)).count();
+                        off += differ;
+                        all += a.len();
+                        let share = differ as f32 / a.len() as f32;
+                        if share > worst.0 {
+                            worst = (share, [x, y, z]);
+                        }
+                    }
+                }
+            }
+        }
+        println!("{off} of {all} pixels differ; the most, {:.2}%, from {:?}", worst.0 * 100.0, worst.1);
+        assert!(worst.0 < 0.002, "{:.2}% of a picture differs from {:?}", worst.0 * 100.0, worst.1);
+    }
 }

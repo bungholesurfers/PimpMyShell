@@ -253,7 +253,7 @@ mod tests {
         assert_eq!(console.newest(2, &mut seen), None, "and none newer");
     }
 
-    /// The header as a game written in another language reads and writes it (pimpbox-games-interface.md): its version and slot
+    /// The header as a game written in another language reads and writes it (pms-pimpbox/LINK.md): its version and slot
     /// size at 8 and 12, each slot's size at 16 on, a picture of any shape in a slot, rows packed; and a game that says no size
     /// (POOM before there were sizes) still means 640 by 400.
     #[test]

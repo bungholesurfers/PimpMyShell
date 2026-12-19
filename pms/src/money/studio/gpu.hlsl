@@ -1,4 +1,4 @@
-// BAD MONEY's studio on the graphics card (gpu.rs, crate::gpu3d): the room behind everything (stage.rs's `room`, the drawing's
+// BAD MONEY's studio on the graphics card (gpu.rs, pms-draw's gpu3d.rs): the room behind everything (stage.rs's `room`, the drawing's
 // `backdrop`) and the textures of the set and the people (stage.rs's, interview.rs's `sheen`), each as solid's does it, to the
 // same arithmetic as far as a graphics card's floats go. What's above this, gpu.rs writes from stage.rs's own numbers: the room's
 // colors, lit, and its walls; the textures' named colors; the letters. Keep each as the Rust it's ported from: a test draws every
@@ -7,6 +7,8 @@
 // The room Jetsung's jacket reflects (iss/earth.rs's `room_maps`, a Cornell box with the Utah teapot in it), and how it's sampled:
 // between the four texels round a point, at the one size asked for (gpu3d.rs's `mapped`).
 TextureCube<float4> Room : register(t5);
+// The arena, as the jacket reflects it after the box's walls fall (studio.rs's `jacket_maps`): none till NOVIDEO's traced it.
+TextureCube<float4> Arena : register(t6);
 SamplerState RoomSmooth : register(s0);
 
 // --- Helpers ------------------------------------------------------------------------------------------------------------------
@@ -168,7 +170,11 @@ float4 reflected(int2 p, float u, float v, float3 o, float bulge, float level) {
     float3 n = normalize(flat + (t * (u - 0.5) + b * (v - 0.5)) * bulge);
     float3 d = normalize(o - Eye.xyz);
     float along = dot(d, n);
-    float3 seen = Room.SampleLevel(RoomSmooth, d - n * (2.0 * along), level).rgb * 255.0;
+    // The arena's, where the face says so (interview.rs's `in_the_arena`: bit 30 of its second number) and it's there; the room's.
+    uint aw, ah, al;
+    Arena.GetDimensions(0, aw, ah, al);
+    float3 r = d - n * (2.0 * along);
+    float3 seen = (((p.y >> 30) & 1) == 1 && aw > 0 ? Arena.SampleLevel(RoomSmooth, r, level).rgb : Room.SampleLevel(RoomSmooth, r, level).rgb) * 255.0;
     return float4(seen, 1.0 - saturate(-along));
 }
 

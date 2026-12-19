@@ -5,20 +5,7 @@ use crate::tv::Canvas;
 
 pub(crate) type Rgb = [u8; 3];
 
-/// A part of a picture: left, top, width, height.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub(crate) struct Rect {
-    pub x: usize,
-    pub y: usize,
-    pub w: usize,
-    pub h: usize,
-}
-
-impl Rect {
-    pub const fn new(x: usize, y: usize, w: usize, h: usize) -> Rect {
-        Rect { x, y, w, h }
-    }
-}
+pub(crate) use pms_draw::Rect;
 
 pub(crate) struct Pic {
     pub w: usize,

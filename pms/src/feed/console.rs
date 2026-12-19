@@ -7,15 +7,17 @@
 //! The scaler is what a console's was: bilinear, each pixel from the four round where it falls, weighed in 256ths. From there the
 //! component cable and the capture card take it (component.rs).
 
+use std::sync::Arc;
+
 use pms_screen::Screen;
 
 use super::pic::Rect;
 use super::{SCREEN_H, SCREEN_W};
 
-/// The console's own picture, kept from one to the next: its screen (opened by name, while the console that has it is the one
-/// running), the newest of its pictures it's had, and that picture scaled.
+/// The console's own picture, kept from one to the next: its screen (while the console that has it is the one running), the newest
+/// of its pictures it's had, and that picture scaled.
 pub(crate) struct Console {
-    screen: Option<(u32, Screen)>,
+    screen: Option<(u32, Arc<Screen>)>,
     seen: u64,
     picture: Vec<u32>,
     px: Vec<u8>,
@@ -42,11 +44,11 @@ impl Console {
         &self.px
     }
 
-    /// The newest of the console's own pictures, scaled, if there's one newer than the last: the console being process `pid`
-    /// (another, and its screen's opened again). What changed: all of it.
-    pub fn draw(&mut self, pid: u32) -> Option<Rect> {
+    /// The newest of the console's own pictures, scaled, if there's one newer than the last: the console being process `pid`, whose
+    /// screen the set has as `shown` (another, and it's taken again). What changed: all of it.
+    pub fn draw(&mut self, pid: u32, shown: Option<&Arc<Screen>>) -> Option<Rect> {
         if self.screen.as_ref().is_none_or(|(p, _)| *p != pid) {
-            self.screen = Screen::open(crate::tv::CONSOLE).ok().filter(Screen::has_own).map(|s| (pid, s));
+            self.screen = shown.filter(|s| s.has_own()).map(|s| (pid, s.clone()));
             self.seen = 0;
         }
         let (_, screen) = self.screen.as_ref()?;

@@ -338,10 +338,16 @@ mod tests {
         // Filled in with the longest there'll be: a time of day where it's one, otherwise how long.
         let filled = |id: t::Id, language: usize| {
             let time = if [t::EMPTY, t::AT].contains(&id) { "16:40" } else { "99H" };
-            crate::lang::fill(id.of(language), &[("level", &"100"), ("time", &time), ("n", &"99")])
+            crate::lang::fill(id.of(language), &[("level", &"100"), ("time", &time), ("n", &"99"), ("of", &"99")])
         };
+        // The line under the light's meter is the card's alone, in its own small letters (glow.rs), with room for 26.
+        let card_only = [t::LIGHT_DEVICE, t::LIGHT_CARD, t::LIGHT_PROCESSOR];
         for language in 0..crate::lang::LANGUAGES.len() {
-            for id in t::all() {
+            for device in [t::LIGHT_CARD.of(language).to_string(), crate::lang::fill(t::LIGHT_PROCESSOR.of(language), &[("n", &99), ("of", &99)])] {
+                let said = crate::lang::fill(t::LIGHT_DEVICE.of(language), &[("device", &device)]);
+                assert!(said.chars().count() <= 26, "{} [ptv] {said:?} is more than 26", crate::lang::LANGUAGES[language].code);
+            }
+            for id in t::all().filter(|id| !card_only.contains(id)) {
                 let said = filled(id, language);
                 assert!(super::super::look::fits(&said), "{} [ptv] {}: {said:?} is more than {} or has a letter the font hasn't", crate::lang::LANGUAGES[language].code, id.key(), super::super::look::LINE);
                 // WE'LL BE RIGHT BACK may be said in three lines, and a blank.

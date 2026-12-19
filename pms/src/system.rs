@@ -165,7 +165,7 @@ fn registry_number(value: PCWSTR) -> Option<u32> {
     Some(number)
 }
 
-/// `Windows 11 Enterprise 25H2, build 26300.1234`. (`ProductName` won't do: it still says Windows 10 on 11.)
+/// `Windows 11 Pro 24H2, build 26100.1234`. (`ProductName` won't do: it still says Windows 10 on 11.)
 pub fn windows_version() -> String {
     let build = registry_text(w!("CurrentBuild")).unwrap_or_default();
     let number: u32 = build.parse().unwrap_or(0);

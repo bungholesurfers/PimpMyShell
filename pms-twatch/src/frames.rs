@@ -36,13 +36,13 @@ const _: () = assert!(FINE.is_power_of_two() && FINE > 1);
 /// level is the 4×4 average, the size wanted), and only that's read back. Where it can't, the whole big frame is read back and
 /// averaged here, on the CPU.
 ///
-/// What the CPU spends on a frame (2026-11-17, 85×48, NVIDIA): ~6 million cycles with the frame averaged here, ~4 with the GPU
+/// What the CPU spends on a frame (85×48): ~6 million cycles with the frame averaged here, ~4 with the GPU
 /// averaging. Most of what's left is Windows' player's own copy, the same whatever the size: its device isn't ours, so it makes
 /// a shared texture, draws on that and copies it over to `drawn`, a new one every frame, which it lets go of.
 ///
 /// `drawn` isn't shared itself, though the player would draw straight onto one that was, for ~1 million cycles less: it opens
 /// a shared texture of ours again every frame and never lets go of what it opened, so the process's video memory grows by a
-/// frame's worth each frame, 19 MB a second at 60 (0.1.8, 2026-11-18: 1.8 GB a set after a while, with a keyed mutex or an
+/// frame's worth each frame, 19 MB a second at 60 (0.1.8: 1.8 GB a set after a while, with a keyed mutex or an
 /// NT handle alike).
 pub(crate) struct Target {
     width: u32,

@@ -8,7 +8,7 @@
 use super::draw::{Img, Rgb, Role, role, text, width};
 use super::mograph::{INK, WHITE, ease_out};
 use super::package::Lay;
-use crate::iss::solid::{Cam, Ctx, Face, Frame, Mat, V3, color, textured};
+use pms_draw::solid::{Cam, Ctx, Face, Frame, Mat, V3, color, textured};
 use crate::lang::money as t;
 use pms_livinginabox::plain::{self, Paint};
 use std::sync::LazyLock;

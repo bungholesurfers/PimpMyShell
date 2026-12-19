@@ -1,0 +1,23 @@
+# pms_tap.dll, which Explorer loads: pms-tap's code, with the two functions COM asks a DLL for. A crate apart, because Cargo
+# gives a DLL's files no hash of their own: with the library in the same crate, each build that wants it with other features
+# (the daemon's, the tests') wrote over the last one's, and everything on it was compiled again.
+[package]
+name = "pms-tap-dll"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "pms_tap"
+crate-type = ["cdylib"]
+# Nothing here to test or to document: that's the library's, whose documentation has the same name.
+test = false
+doctest = false
+doc = false
+
+[dependencies]
+pms-tap = { path = ".." }
+windows-core = "0.62.2"
+
+[build-dependencies]
+pms-res = { path = "../../pms-res" }

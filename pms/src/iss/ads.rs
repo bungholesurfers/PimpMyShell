@@ -20,7 +20,7 @@ use super::bumps::{GOLD, INK, MOON, NAVY, PEE, Pose, Prop, RED, Rows, Sc, WHITE,
 use super::look::Scene;
 use super::news::{self, Hair, Look, MELLOW};
 use super::reel::{self, Reel, Water};
-use super::solid::{Cam, Ctx, Frame, Mesh, Rgb, Side, V3, add, all, at, color, cube, ease, mix, noise, norm, one, place, shade, textured, turn};
+use pms_draw::solid::{Cam, Ctx, Frame, Mesh, Rgb, Side, V3, add, all, at, color, cube, ease, mix, noise, norm, one, place, shade, textured, turn};
 use super::throne::{Kit, commode, worn};
 use super::{BREAK, Black, Bump, CLOCK, Chain, Now, Prog, SLOT_GRACE, When, deal_of, hash};
 use crate::feed::fonts::{CONDENSED, Cast, Cut, NORMAL};
@@ -631,7 +631,7 @@ fn pouch() -> &'static Mesh {
     }
 }
 
-fn pouch_mesh(front: super::solid::Tex) -> Mesh {
+fn pouch_mesh(front: pms_draw::solid::Tex) -> Mesh {
     let mut m = cube([-0.3, 0.0, -0.09], [0.3, 0.72, 0.09], one(Side::Front, textured(front), color([226, 222, 190])), false);
     m.extend(cube([-0.07, 0.72, -0.05], [0.07, 0.84, 0.05], all(color([60, 120, 200])), false));
     m

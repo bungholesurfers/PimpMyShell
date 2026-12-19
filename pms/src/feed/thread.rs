@@ -35,7 +35,7 @@ use super::console::Console;
 #[cfg(test)]
 use super::signal::Signal;
 use super::{FEED_H, FEED_W, Input, Rect, SCREEN_H, SCREEN_W};
-use crate::straight::Frame;
+use pms_draw::straight::Frame;
 
 /// What a set shows at a moment, as its feed needs it: THC's box's phase; P&D's 60th of a second; one of the set's own channels;
 /// the static between channels; or the console.
@@ -55,13 +55,33 @@ pub(crate) enum Moment {
 }
 
 /// The console as a set on its channel sees it: its process (another, and it's another console), how many of its own pictures
-/// it's put up, whether it's putting out anything at all, and what's in it, for the card to say.
-#[derive(Clone, PartialEq, Debug, Default)]
+/// it's put up, whether it's putting out anything at all, and what's in it, for the card to say; and its screen, as the set has it
+/// (in the studio, sandboxed, it can't be opened by its name).
+#[derive(Clone, Default)]
 pub(crate) struct ConsoleMoment {
     pub pid: u32,
     pub pictures: u64,
     pub on: bool,
     pub game: String,
+    pub screen: Option<std::sync::Arc<pms_screen::Screen>>,
+}
+
+/// The same moment: the same screen, not only one like it.
+impl PartialEq for ConsoleMoment {
+    fn eq(&self, other: &ConsoleMoment) -> bool {
+        let same = match (&self.screen, &other.screen) {
+            (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        same && self.pid == other.pid && self.pictures == other.pictures && self.on == other.on && self.game == other.game
+    }
+}
+
+impl std::fmt::Debug for ConsoleMoment {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConsoleMoment").field("pid", &self.pid).field("pictures", &self.pictures).field("on", &self.on).field("game", &self.game).field("screen", &self.screen.is_some()).finish()
+    }
 }
 
 impl Moment {
@@ -171,11 +191,41 @@ struct Job {
     ticker: Option<i64>,
     took: bool,
     on_tick: bool,
+    /// What the card says of what's playing (crate::feed's `about`), and of how much of it the player's reading: the bytes of
+    /// pictures taken in since when, and what that came to a second, in thousands of bits.
+    clip: String,
+    read: u64,
+    since: Option<Instant>,
+    kbps: Option<u64>,
 }
 
 impl Job {
     fn new(screen: Arc<Screen>) -> Job {
-        Job { screen, seen: 0, origin: None, drawn: vec![0; SCREEN_W * SCREEN_H * 4], console: None, signal: Chain::new(), component: None, input: Input::Broadcast, pending: None, preview: Preview::default(), drew: -1, ticker: None, took: false, on_tick: false }
+        Job { screen, seen: 0, origin: None, drawn: vec![0; SCREEN_W * SCREEN_H * 4], console: None, signal: Chain::new(), component: None, input: Input::Broadcast, pending: None, preview: Preview::default(), drew: -1, ticker: None, took: false, on_tick: false, clip: String::new(), read: 0, since: None, kbps: None }
+    }
+
+    /// How much the player's reading, a second at a time: what the pictures it's taken in came to, all the rows of each that
+    /// changed (four bytes a pixel), as the bit rate a player says it's playing at. Whether it's said something new.
+    fn reading(&mut self) -> bool {
+        let now = Instant::now();
+        let since = *self.since.get_or_insert(now);
+        let ms = now.duration_since(since).as_millis() as u64;
+        if ms < 1000 {
+            return false;
+        }
+        let kbps = Some(self.read * 8 / ms);
+        (self.read, self.since) = (0, Some(now));
+        let new = kbps != self.kbps;
+        self.kbps = kbps;
+        new
+    }
+
+    /// What the card's to say, now: the clip, and the bit rate once there's been a second of it.
+    fn words(&self) -> String {
+        if self.clip.is_empty() {
+            return String::new();
+        }
+        format!("{}{}", self.clip, self.kbps.map(super::rate).unwrap_or_default())
     }
 
     /// Only what `moment` comes in with is kept: the console and the component cable while it's the console's, the origin's thread
@@ -231,11 +281,13 @@ impl Job {
                 let (console, component) = (self.console.get_or_insert_with(Console::new), self.component.get_or_insert_with(Component::new));
                 let parts = if !c.on {
                     Some(component.no_input().to_vec())
-                } else if let Some(changed) = console.draw(c.pid) {
+                } else if let Some(changed) = console.draw(c.pid, c.screen.as_ref()) {
+                    self.read += (changed.w * changed.h * 4) as u64;
                     Some(component.encode(console.pixels(), &[changed]).to_vec())
                 } else if c.pictures == 0 {
                     // On, and nothing put out yet: black, with a picture's timing.
                     let changed = console.black();
+                    self.read += (changed.w * changed.h * 4) as u64;
                     Some(component.encode(console.pixels(), &[changed]).to_vec())
                 } else {
                     None
@@ -262,6 +314,7 @@ impl Job {
         let (mut changed, mut about, mut at) = (None, None, None);
         for mut d in origin.take(k) {
             self.took = true;
+            self.read += d.rows.len() as u64;
             (self.drew, self.ticker) = (d.drew, d.ticker);
             if let Some(parts) = d.changed.take() {
                 d.unpack(&parts, &mut self.drawn);
@@ -750,13 +803,20 @@ fn run() {
             if let (Some(t), Some(at)) = (&mut timing, at) {
                 t.moment(at);
             }
-            // What the card says stays as it was while there's nothing new to say (between channels).
-            if let Some(about) = about.or(drawn) {
+            // What the card says stays as it was while there's nothing new to say (between channels); and its bit rate, a second at
+            // a time.
+            let fresh = about.or(drawn);
+            let read = job.reading();
+            if let Some(clip) = &fresh {
+                job.clip.clone_from(clip);
+            }
+            if fresh.is_some() || read {
+                let words = job.words();
                 shared(|s| {
                     if let Some(slot) = s.slots.get_mut(&name)
-                        && slot.about != about
+                        && slot.about != words
                     {
-                        slot.about = about;
+                        slot.about = words;
                     }
                 });
             }
@@ -973,7 +1033,7 @@ impl Frames {
     /// Tick `n` (the sets' `k`, woken `woke` µs after its time): `fresh` if it drew a moment, the latest it drew (`moment`), the
     /// ticker's place, the cycles it spent, and what was measured round its present, if it presented.
     #[allow(clippy::too_many_arguments)]
-    fn line(&mut self, n: u64, k: u64, woke: i64, fresh: bool, moment: i64, ticker: Option<i64>, cycles: u64, m: Option<Measured>, early: Option<crate::straight::Shown>) {
+    fn line(&mut self, n: u64, k: u64, woke: i64, fresh: bool, moment: i64, ticker: Option<i64>, cycles: u64, m: Option<Measured>, early: Option<pms_draw::straight::Shown>) {
         use std::io::Write;
         if self.lines >= 36_000 {
             return;
@@ -1095,14 +1155,14 @@ fn below_the_sets() {
 }
 
 /// Where a channel's feed goes, while the set's remote is up on it: straight to the Media Pimper's card on a surface of its own
-/// (straight.rs), offered to the TAP as the screen's bigger picture (pms-screen's `offer_preview`, as Twatch TV's player offers its
+/// (pms-draw's straight.rs), offered to the TAP as the screen's bigger picture (pms-screen's `offer_preview`, as Twatch TV's player offers its
 /// own). Made when the feed starts and let go when it stops: a feed's two buffers on the GPU are 1.4 MB each, for nothing when
 /// nobody's looking. With no surface to be had there's no picture in the card, and it says it's connecting; another's tried in a
 /// minute.
 #[derive(Default)]
 pub(crate) struct Preview {
-    straight: Option<crate::straight::Straight>,
-    making: Option<std::sync::mpsc::Receiver<Result<crate::straight::Straight, String>>>,
+    straight: Option<pms_draw::straight::Straight>,
+    making: Option<std::sync::mpsc::Receiver<Result<pms_draw::straight::Straight, String>>>,
     offer: u64,
     retry_at: Option<Instant>,
     /// With `PMS_FEED_FRAMES` (`Frames`): what's measured round its latest present.
@@ -1131,7 +1191,7 @@ struct Measured {
     before: i64,
     after: i64,
     presents: Option<u32>,
-    shown: Option<crate::straight::Shown>,
+    shown: Option<pms_draw::straight::Shown>,
     compositor: Option<(u64, u64, u64, u64, u64)>,
 }
 
@@ -1157,7 +1217,7 @@ impl Preview {
                 },
                 None if self.retry_at.is_none_or(|at| Instant::now() >= at) => {
                     self.retry_at = None;
-                    self.making = Some(crate::straight::Straight::make(w, h));
+                    self.making = Some(pms_draw::straight::Straight::make(w, h));
                 }
                 None => {}
             }
@@ -1262,12 +1322,12 @@ mod bench {
     /// Each turn of the thread: its cycles said, and the device it's to draw on given it.
     pub(super) fn turn() {
         SPENT.store(cycles(), Relaxed);
-        crate::gpu::give(if ON_GPU.load(Relaxed) { crate::straight::held() } else { None });
+        pms_draw::gpu::give(if ON_GPU.load(Relaxed) { pms_draw::straight::held() } else { None });
     }
 
     /// Each turn of an origin's thread: the device it's to draw on given it.
     pub(super) fn origin_turn() {
-        crate::gpu::give(if ON_GPU.load(Relaxed) { crate::straight::held() } else { None });
+        pms_draw::gpu::give(if ON_GPU.load(Relaxed) { pms_draw::straight::held() } else { None });
     }
 
     /// A set with its card up, publishing `moment(i)` every `every` (on the sets' clock's ticks), for `warm` and then `measure`:

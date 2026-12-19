@@ -1,0 +1,245 @@
+# PTV's city, past the park's rim the other way from Earth: what's set by hand of how it's laid out and how its faces look.
+# Metres, x east, z toward the park (the city's at minus z); colours 0 to 255.
+
+[layout]
+# Where the city begins and ends away from the park, and how far out to each side it goes at its far end.
+near = 720.0
+far = 14000.0
+widest = 8200.0
+# Past here, buildings that can't be seen from the park are each made one box.
+boxes_from = 2500.0
+
+# Where the city's tall: each cluster's middle, how far round it reaches, and how much taller it makes it at its middle.
+[[cluster]]
+at = [300.0, -2900.0]
+reach = 1300.0
+peak = 760.0
+
+[[cluster]]
+at = [-1500.0, -2300.0]
+reach = 800.0
+peak = 420.0
+
+[[cluster]]
+at = [-2700.0, -4100.0]
+reach = 1100.0
+peak = 470.0
+
+[[cluster]]
+at = [2300.0, -3400.0]
+reach = 1000.0
+peak = 500.0
+
+[[cluster]]
+at = [3300.0, -5200.0]
+reach = 1300.0
+peak = 430.0
+
+[[cluster]]
+at = [-600.0, -5600.0]
+reach = 1500.0
+peak = 490.0
+
+[[cluster]]
+at = [1200.0, -1900.0]
+reach = 600.0
+peak = 240.0
+
+[[cluster]]
+at = [-2200.0, -2900.0]
+reach = 700.0
+peak = 330.0
+
+[[cluster]]
+at = [-4200.0, -8200.0]
+reach = 1200.0
+peak = 480.0
+
+[[cluster]]
+at = [1800.0, -9000.0]
+reach = 1400.0
+peak = 560.0
+
+[[cluster]]
+at = [5600.0, -7600.0]
+reach = 1100.0
+peak = 420.0
+
+[[cluster]]
+at = [-1200.0, -11500.0]
+reach = 1500.0
+peak = 600.0
+
+[[cluster]]
+at = [4200.0, -12500.0]
+reach = 1400.0
+peak = 500.0
+
+[[cluster]]
+at = [-6000.0, -12000.0]
+reach = 1300.0
+peak = 450.0
+
+# The supertalls, placed: where, how high, and in which style (below, by number).
+[[supertall]]
+at = [-1450.0, -2350.0]
+high = 820.0
+style = 2
+
+[[supertall]]
+at = [2350.0, -3350.0]
+high = 900.0
+style = 2
+
+[[supertall]]
+at = [-2700.0, -4150.0]
+high = 980.0
+style = 0
+
+[[supertall]]
+at = [3300.0, -5250.0]
+high = 860.0
+style = 4
+
+[[supertall]]
+at = [-650.0, -5650.0]
+high = 1050.0
+style = 3
+
+[[supertall]]
+at = [-4200.0, -8200.0]
+high = 1700.0
+style = 5
+
+[[supertall]]
+at = [1800.0, -9000.0]
+high = 2100.0
+style = 2
+
+[[supertall]]
+at = [-1200.0, -11500.0]
+high = 2400.0
+style = 3
+
+[[supertall]]
+at = [4200.0, -12500.0]
+high = 1900.0
+style = 2
+
+# The faces' styles, by number from 0: the wall's colour and the glass's, a floor's height and a bay's width, how much of a bay
+# across and of a floor up its window is, and the light in its windows; how much the glass reflects square on (more seen edge on),
+# how much the wall's metal reflects, and the glass's tints, one of them each building (none: clear).
+[[style]]
+name = "the settlers' stone"
+wall = [176, 162, 136]
+glass = [34, 38, 46]
+floor = 4.2
+bay = 3.2
+across = 0.42
+up = 0.55
+glow = [255, 206, 140]
+mirror = 0.06
+
+[[style]]
+name = "the settlers' brick"
+wall = [138, 84, 62]
+glass = [30, 32, 38]
+floor = 3.8
+bay = 2.8
+across = 0.45
+up = 0.55
+glow = [255, 196, 120]
+mirror = 0.06
+
+[[style]]
+name = "the corporations' blue glass"
+wall = [52, 66, 84]
+glass = [26, 40, 58]
+floor = 4.2
+bay = 1.6
+across = 0.88
+up = 0.74
+glow = [214, 232, 255]
+mirror = 0.3
+metal = 0.3
+tints = [[0.66, 0.84, 1.0], [0.66, 0.84, 1.0], [0.58, 0.92, 0.86], [1.0, 0.78, 0.58]]
+
+[[style]]
+name = "the corporations' silver"
+wall = [132, 140, 150]
+glass = [58, 70, 80]
+floor = 4.2
+bay = 1.6
+across = 0.88
+up = 0.7
+glow = [236, 242, 255]
+mirror = 0.5
+metal = 0.45
+tints = [[0.94, 0.96, 1.0], [0.94, 0.96, 1.0], [0.82, 0.84, 0.88], [1.0, 0.85, 0.5]]
+
+[[style]]
+name = "the agency's concrete, its windows in ribbons"
+wall = [124, 120, 114]
+glass = [36, 40, 46]
+floor = 3.9
+bay = 7.5
+across = 0.94
+up = 0.4
+glow = [222, 250, 236]
+mirror = 0.12
+
+[[style]]
+name = "the agency's white panels"
+wall = [200, 200, 194]
+glass = [40, 46, 54]
+floor = 3.6
+bay = 2.4
+across = 0.55
+up = 0.5
+glow = [232, 246, 255]
+mirror = 0.08
+
+[[style]]
+name = "sheds and works"
+wall = [104, 98, 92]
+glass = [30, 30, 32]
+floor = 9.0
+bay = 12.0
+across = 0.2
+up = 0.18
+glow = [255, 178, 90]
+mirror = 0.05
+
+[[style]]
+name = "homes"
+wall = [150, 142, 132]
+glass = [32, 34, 40]
+floor = 3.2
+bay = 3.6
+across = 0.5
+up = 0.58
+glow = [255, 214, 160]
+mirror = 0.06
+
+[glass]
+# How far a pane may be tipped out of its wall's plane (radians), so that what's seen in the glass breaks up pane by pane.
+tilt = 0.02
+# How blurred the Sun is in the corporations' brushed metal (radians), and how much of it the metal gives back as its sheen.
+brushed = 0.07
+sheen = 0.2
+# How much of the light that isn't the Sun's reaches a building's foot down in the streets, as against its top.
+canyon = 0.55
+# What's round a building is made up a square this big at a time; the buildings that shade it are looked for this far off the
+# Sun's way, and those seen in its glass this far along what's seen, the nearest first.
+cell = 50.0
+shade_from = 40.0
+seen_in = [90.0, 200.0, 360.0]
+
+# Who's in the buildings round one, where they aren't of its own style (half the time): four styles to pick from, west of `west`,
+# east of `east`, and between them.
+[districts]
+west = -1100.0
+east = 1100.0
+western = [0, 1, 0, 7]
+middle = [2, 3, 5, 7]
+eastern = [4, 5, 4, 2]

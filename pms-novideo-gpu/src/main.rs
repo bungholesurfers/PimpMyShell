@@ -31,9 +31,13 @@
 //!   race <ms since they started> <the card's rays since> <the processor's rays> <its texels> <its pixels> <its threads>
 //!
 //! What the processor traced is dropped: it was only racing.
+//!
+//! With `--stage` or `--arena` on its command line, and nothing on stdin, it makes the stage's light or the arena's cube map
+//! for P&D's musical instead (musical.rs).
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
 mod cpu;
+mod musical;
 
 use pms_livinginabox as room;
 use room::Progress;
@@ -63,6 +67,9 @@ const PROBE_RAYS: u32 = 3_000_000;
 const PROVEN: f64 = 1.5;
 
 fn main() {
+    if let Some(asked) = musical::asked() {
+        musical::main(asked);
+    }
     let mut shown = Vec::new();
     let want = room::LENA_PIXELS * room::LENA_PIXELS * 3;
     let read = std::io::stdin().lock().take(want as u64 + 1).read_to_end(&mut shown);

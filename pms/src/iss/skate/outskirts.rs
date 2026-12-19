@@ -3,18 +3,19 @@
 //! - **The fence** along behind the back lane, a gate in it, and **the service road** out through it toward the city's elevated
 //!   line (city.rs), lit, with power pylons along it.
 //! - **A solar farm** on the left, row on row of panels tilted to the sky; **an outpost** of habs on the right, their windows to
-//!   the park; **a container yard** by the gate with its gantry crane; **a dish** listening to Earth.
+//!   the park; **a dish** listening to Earth. (The container yard past the park's south side is yard.rs's.)
 //! - **Further out:** a regolith mine (its heap, a digger, a conveyor up to a hopper), a cargo pad with a squat hopper standing on
 //!   it, and **the mass driver**, a launch track rising off toward the horizon on its pylons, coils round it.
 //! - **Moving, drawn each picture** (`moving`): a rover along the road and back, pods shot up the mass driver, the pad's lights
 //!   and the dish's and the pylons' red ones blinking. Only what a camera can see (`seen`).
 //!
-//! All of it past where his ways go (park.rs's `BOUNDS`), so none of it is ever in his way or the cameras'.
+//! All of it past the park's walls, so none of it is ever in his way or the cameras'. It's laid out here from where the park's fence
+//! was once, nearer in: `BY` is how far out from that it all is.
 
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 use super::super::bumps::{NAVY, PEE, WHITE};
-use super::super::solid::{Mesh, Rgb, Side, V3, all, color, cube, one};
+use pms_draw::solid::{Mesh, Rgb, Side, V3, add, all, color, cube, one};
 use super::dress::{block, dome, ring, rover, tube};
 use super::park::{ASPHALT, CONCRETE, CONCRETE_DARK, STEEL, beam, lamp, polygon, quad};
 use super::rig::{Xf, put};
@@ -26,14 +27,16 @@ const HEAP: Rgb = [118, 116, 124];
 const RUST: Rgb = [200, 110, 50];
 const BLINK: Rgb = [255, 60, 50];
 const POD: Rgb = [140, 230, 255];
-const CONTAINERS: [Rgb; 5] = [[196, 70, 52], [52, 120, 180], [220, 170, 50], [70, 150, 96], [210, 210, 214]];
+
+/// How far all of it's moved.
+const BY: V3 = [0.0, 0.0, -30.0];
 
 /// The fence: along x at this z, from here to there, with the gate's gap (its middle, half its width).
 const FENCE_Z: f32 = -26.0;
-const FENCE_X: (f32, f32) = (-66.0, 64.0);
-const GATE: (f32, f32) = (20.0, 5.0);
+const FENCE_X: (f32, f32) = (-84.0, 84.0);
+const GATE: (f32, f32) = (12.0, 4.0);
 /// The service road: from the gate toward the city's elevated line, how far, how wide.
-const ROAD_FROM: [f32; 2] = [20.0, FENCE_Z + 1.0];
+const ROAD_FROM: [f32; 2] = [12.0, FENCE_Z + 1.0];
 const ROAD_TO: [f32; 2] = [-160.0, -820.0];
 const ROAD_LONG: f32 = 400.0;
 const ROAD_HALF: f32 = 3.6;
@@ -72,18 +75,11 @@ fn pylons() -> Vec<(V3, f32)> {
 
 /// The outskirts, into what's fixed of the park (park.rs's `FIXED`, by way of dress.rs).
 pub(super) fn outskirts(m: &mut Mesh) {
-    fence(m);
-    service_road(m);
-    solar(m);
-    outpost(m);
-    yard(m);
-    dish(m);
-    mine(m);
-    cargo_pad(m);
-    driver(m);
-    greenhouse(m);
-    far_habs(m);
-    boulders(m);
+    let mut all = Vec::new();
+    for build in [fence, service_road, solar, outpost, dish, mine, cargo_pad, driver, greenhouse, far_habs, boulders] {
+        build(&mut all);
+    }
+    put(&all, &Xf::at(BY), m);
 }
 
 /// The greenhouse: three long vaults side by side, their glass lit green from the grow lights inside, an end wall on each.
@@ -121,7 +117,7 @@ fn far_habs(m: &mut Mesh) {
 
 /// Boulders strewn over the ground out there, each a block tipped this way and that, dealt by where it is.
 fn boulders(m: &mut Mesh) {
-    let deal = |k: i64, i: i64| super::super::solid::noise(&[k, i, 313]).rem_euclid(1000) as f32 / 1000.0;
+    let deal = |k: i64, i: i64| pms_draw::solid::noise(&[k, i, 313]).rem_euclid(1000) as f32 / 1000.0;
     for i in 0..60i64 {
         let (x, z) = (-260.0 + deal(1, i) * 520.0, -40.0 - deal(2, i) * 360.0);
         // Not on the road, nor in what's built.
@@ -137,8 +133,10 @@ fn boulders(m: &mut Mesh) {
 }
 
 fn fence(m: &mut Mesh) {
+    // Its gate, and where the yard's lot comes through it (the level's `lot`, fenced on its own).
     let (gx, gw) = GATE;
-    for (x0, x1) in [(FENCE_X.0, gx - gw), (gx + gw, FENCE_X.1)] {
+    let ([lot0, _], [lot1, _]) = pms_skate::park::plan().lot;
+    for (x0, x1) in [(FENCE_X.0, gx - gw), (gx + gw, lot0), (lot1, FENCE_X.1)] {
         // Posts every four metres, a rail top and bottom, and the mesh between, seen through: two thin bars.
         let mut x = x0;
         while x <= x1 + 0.01 {
@@ -237,35 +235,8 @@ fn outpost(m: &mut Mesh) {
     tube([84.0, 1.6, -100.0], [104.0, 1.6, -82.0], 1.1, m);
     tube([84.0, 1.6, -100.0], [78.0, 1.6, -119.0], 1.1, m);
     tube([104.0, 1.6, -82.0], [116.0, 1.6, -103.0], 1.1, m);
-    rover([54.0, 0.0, -70.0], 0.7, [244, 226, 186], m);
-    rover([96.0, 0.0, -66.0], -0.4, [214, 46, 58], m);
-}
-
-/// Containers stacked by the gate, inside the fence's far side, and the gantry crane over them.
-fn yard(m: &mut Mesh) {
-    let (x0, z0) = (32.0f32, -38.0f32);
-    for i in 0..4 {
-        for j in 0..3 {
-            let stack = 1 + super::super::solid::noise(&[i, j, 77]).rem_euclid(3);
-            for k in 0..stack {
-                let c = CONTAINERS[super::super::solid::noise(&[i, j, k, 78]).rem_euclid(5) as usize];
-                let (x, z, y) = (x0 + i as f32 * 6.6, z0 - j as f32 * 2.9, k as f32 * 2.6);
-                m.extend(cube([x, y, z - 2.4], [x + 6.1, y + 2.55, z], one(Side::Top, color([c[0] / 2 + 60, c[1] / 2 + 60, c[2] / 2 + 60]), color(c)), false));
-            }
-        }
-    }
-    // The crane: four legs, two girders along, one across, its trolley and hook.
-    let (xa, xb, za, zb, high) = (x0 - 2.0, x0 + 28.0, z0 + 1.6, z0 - 10.4, 11.0);
-    for (x, z) in [(xa, za), (xb, za), (xa, zb), (xb, zb)] {
-        m.extend(cube([x - 0.35, 0.0, z - 0.35], [x + 0.35, high, z + 0.35], all(color(PEE)), false));
-    }
-    for z in [za, zb] {
-        m.extend(cube([xa - 0.4, high, z - 0.4], [xb + 0.4, high + 0.9, z + 0.4], all(color(PEE)), false));
-    }
-    let tx = x0 + 15.0;
-    m.extend(cube([tx - 0.6, high - 0.2, zb - 0.4], [tx + 0.6, high + 1.1, za + 0.4], all(color(RUST)), false));
-    beam([tx, high - 0.2, (za + zb) / 2.0], [tx, 6.0, (za + zb) / 2.0], 0.04, [60, 60, 70], m);
-    m.extend(cube([tx - 0.4, 5.6, (za + zb) / 2.0 - 0.4], [tx + 0.4, 6.0, (za + zb) / 2.0 + 0.4], all(color(RUST)), false));
+    rover([40.0, 0.0, -82.0], 0.7, [244, 226, 186], true, m);
+    rover([96.0, 0.0, -66.0], -0.4, [214, 46, 58], true, m);
 }
 
 /// The dish: a dish twelve metres across on its pedestal, tipped up toward Earth over the park, its feed on a tripod.
@@ -294,7 +265,7 @@ fn mine(m: &mut Mesh) {
     let corners = [[x - w / 2.0, 0.0, z + d / 2.0], [x + w / 2.0, 0.0, z + d / 2.0], [x + w / 2.0, 0.0, z - d / 2.0], [x - w / 2.0, 0.0, z - d / 2.0]];
     for i in 0..4 {
         let (a, b) = (corners[i], corners[(i + 1) % 4]);
-        let n = super::super::solid::norm(super::super::solid::cross(super::super::solid::sub(b, a), super::super::solid::sub(top, a)));
+        let n = pms_draw::solid::norm(pms_draw::solid::cross(pms_draw::solid::sub(b, a), pms_draw::solid::sub(top, a)));
         polygon(&[a, b, top], n, HEAP, false, m);
     }
     // The digger: its body on tracks, its boom and bucket into the heap.
@@ -368,6 +339,12 @@ fn driver(m: &mut Mesh) {
 /// What moves out there, at `t` seconds: a rover along the road and back, a pod shot up the mass driver every half minute, the
 /// cargo pad's lights going round, the pylons' and the dish's red lights blinking. Only what `seen` says a camera can see.
 pub(super) fn moving(t: f32, seen: &dyn Fn(V3, f32) -> bool, out: &mut Mesh) {
+    let mut all = Vec::new();
+    moved(t, &|p, r| seen(add(p, BY), r), &mut all);
+    put(&all, &Xf::at(BY), out);
+}
+
+fn moved(t: f32, seen: &dyn Fn(V3, f32) -> bool, out: &mut Mesh) {
     // The rover: out along the road and back in two minutes, slowing at each end, on its right side going out and its left back.
     let u = (t / 120.0).fract();
     let (gone, back) = if u < 0.5 { (u * 2.0, false) } else { (2.0 - u * 2.0, true) };
@@ -375,7 +352,7 @@ pub(super) fn moving(t: f32, seen: &dyn Fn(V3, f32) -> bool, out: &mut Mesh) {
     let at = on_road(8.0 + eased * (ROAD_LONG - 30.0), if back { -1.8 } else { 1.8 });
     if seen(at, 3.0) {
         let h = road_turn() + if back { PI } else { 0.0 };
-        rover(at, h, [70, 160, 230], out);
+        rover(at, h, [70, 160, 230], true, out);
     }
     // A pod up the mass driver: four seconds from the shed to the end, faster and faster, its glow behind it.
     let p = (t / 30.0).fract() * 30.0;

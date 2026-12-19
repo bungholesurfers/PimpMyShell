@@ -1,4 +1,4 @@
-//! Channel 5, the PimpCast: a local-weather channel of the sort that ran on cable boxes, in a space this small only by
+//! Channel 5, the PimpCast: local weather around the clock, as Weatherscan had it, in a space this small only by
 //! impression. It boots first, a logo tumbling on a gray screen over a band of the box's details, as the real thing did (at
 //! the same rates, on the same three axes), and then shows the forecast, which is always the same. 42 seconds into a run of it,
 //! the PC inside the box may crash and boot again, POST, PimpBSD, X and all (xdesk.rs), and the set rolls the picture back in: the

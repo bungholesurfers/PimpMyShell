@@ -28,6 +28,7 @@ mod interview;
 mod mail;
 mod market;
 mod mograph;
+mod musical;
 mod package;
 mod raysex;
 mod show;
@@ -404,8 +405,12 @@ fn idle_ms() -> u64 {
 }
 
 /// Whether the session's locked (or the secure desktop's up, a moment, for a UAC prompt): the desktop that takes the input then
-/// is Winlogon's, which isn't ours to open.
-fn locked() -> bool {
+/// is Winlogon's, which isn't ours to open. In the studio, as the daemon last said: a sandboxed one can't open the input desktop
+/// even when it's ours.
+pub(crate) fn locked() -> bool {
+    if crate::studio::inside() {
+        return crate::studio::locked();
+    }
     #[link(name = "user32")]
     unsafe extern "system" {
         fn OpenInputDesktop(flags: u32, inherit: i32, access: u32) -> *mut core::ffi::c_void;
@@ -425,6 +430,11 @@ fn locked() -> bool {
 mod tests {
     use super::*;
     use crate::lang::money as t;
+
+    /// Whether it's one of the musical's (musical/captions.rs).
+    fn sung(key: &str) -> bool {
+        ["SONG_", "SERMON_", "MICE_", "JET_"].iter().any(|p| key.starts_with(p)) || key == "STAGE_UNBAKED"
+    }
 
     /// How long a caption may be, by its key: the big ones are twice the size (eight across a set) or three times (five).
     fn most(key: &str) -> Option<usize> {
@@ -446,6 +456,7 @@ mod tests {
             k if k.starts_with("PATTERN_") => Some(9),
             "CHARTS_VERDICT" | "DARTS_WIN" | "DARTS_LOSE" => Some(9),
             "DARTS_DARTS" | "DARTS_EXPERTS" => Some(8),
+            k if sung(k) => None,
             "NOISE_1" | "NOISE_2" | "MAIL_1" | "MAIL_2" | "CHARTS_1" | "CHARTS_2" | "DARTS_1" | "DARTS_2" => Some(10),
             _ => Some(16),
         }
@@ -458,6 +469,8 @@ mod tests {
                 let said = crate::lang::fill(id.of(language), &[("sym", &"WWWWW"), ("pct", &99), ("n", &8), ("time", &"12:59"), ("sector", &"WWWWW"), ("from", &"WWWWW"), ("to", &"WWWWW")]);
                 assert!(!said.trim().is_empty(), "{}: {}", l.code, id.key());
                 let key = id.key().to_uppercase();
+                // The musical's: their `|`s mark what lights together, and aren't shown (its own test sees that they fit).
+                let said = if sung(&key) { said.replace('|', " ") } else { said };
                 for (i, line) in said.split('\n').enumerate() {
                     assert!(line.chars().all(|c| c == ' ' || crate::tv::glyph(c) != [0; 5]), "{}: {key}: {line:?} has a letter the font hasn't", l.code);
                     // A verdict's last line is three times the size; the others twice.
@@ -648,39 +661,50 @@ mod tests {
         out
     }
 
+    /// A whole loop, from before it starts, at 60 a second.
     #[test]
-    fn the_feed_shows_the_sets_moment_at_every_frame_and_its_ticker_the_same_entries_doing_the_same() {
-        // A whole loop, from before it starts, at 60 a second; and at 30 where the pictures go through Explorer, which moves the
-        // ticker 20 times a second; and the first minute of one on a set with two bands of ticker.
-        for (w, h, straight, dt, ms) in [(64, 48, true, 16, show::LOOP_MS as u64 + 4000), (85, 48, false, 33, show::LOOP_MS as u64 + 4000), (96, 72, true, 16, 60_000)] {
-            let frames = watch_both(w, h, straight, loop_at(NOON) - 2000, ms, dt);
-            let mut middles = 0;
-            for b in &frames {
-                assert_eq!(b.set, b.feed, "{w}x{h} at {}: the set's moment and the feed's", b.now);
-                if let (Some(s), Some(f)) = (b.set_ticker, b.feed_ticker) {
-                    assert_eq!(s.0, f.0, "{w}x{h} at {}: what the ticker's doing", b.now);
-                    // The same entry in the middle of both, as far into it (but where the set's middle is on the very edge of
-                    // one, which a pixel's rounding may tip either way).
-                    let (edge, share) = ((s.1).1, s.2);
-                    if edge >= 1 && edge < share - 1 {
-                        assert_eq!((s.1).0, (f.1).0, "{w}x{h} at {}: the entry in the middle", b.now);
-                        let (at_set, at_feed) = (edge as f32 / share as f32, (f.1).1 as f32 / f.2 as f32);
-                        assert!((at_set - at_feed).abs() < 0.05, "{w}x{h} at {}: {at_set} into it on the set, {at_feed} on the feed", b.now);
-                        middles += 1;
-                    }
-                } else {
-                    assert_eq!(b.set_ticker.is_some(), b.feed_ticker.is_some(), "{w}x{h} at {}: the ticker's up on both or neither", b.now);
+    fn the_feed_shows_the_sets_moment_and_its_ticker_the_same_entries_doing_the_same() {
+        feed_is_as_the_set(64, 48, true, 16, show::LOOP_MS as u64 + 4000);
+    }
+
+    /// And at 30 where the pictures go through Explorer, which moves the ticker 20 times a second; and the first minute of one on a
+    /// set with two bands of ticker.
+    #[test]
+    fn the_feed_shows_the_sets_moment_through_explorer_and_with_two_bands_of_ticker() {
+        feed_is_as_the_set(85, 48, false, 33, show::LOOP_MS as u64 + 4000);
+        feed_is_as_the_set(96, 72, true, 16, 60_000);
+    }
+
+    /// On a set `w` by `h`, for `ms` a frame every `dt`: the feed at the set's moment at every frame, its ticker showing the same
+    /// entries doing the same.
+    fn feed_is_as_the_set(w: usize, h: usize, straight: bool, dt: u64, ms: u64) {
+        let frames = watch_both(w, h, straight, loop_at(NOON) - 2000, ms, dt);
+        let mut middles = 0;
+        for b in &frames {
+            assert_eq!(b.set, b.feed, "{w}x{h} at {}: the set's moment and the feed's", b.now);
+            if let (Some(s), Some(f)) = (b.set_ticker, b.feed_ticker) {
+                assert_eq!(s.0, f.0, "{w}x{h} at {}: what the ticker's doing", b.now);
+                // The same entry in the middle of both, as far into it (but where the set's middle is on the very edge of
+                // one, which a pixel's rounding may tip either way).
+                let (edge, share) = ((s.1).1, s.2);
+                if edge >= 1 && edge < share - 1 {
+                    assert_eq!((s.1).0, (f.1).0, "{w}x{h} at {}: the entry in the middle", b.now);
+                    let (at_set, at_feed) = (edge as f32 / share as f32, (f.1).1 as f32 / f.2 as f32);
+                    assert!((at_set - at_feed).abs() < 0.05, "{w}x{h} at {}: {at_set} into it on the set, {at_feed} on the feed", b.now);
+                    middles += 1;
                 }
+            } else {
+                assert_eq!(b.set_ticker.is_some(), b.feed_ticker.is_some(), "{w}x{h} at {}: the ticker's up on both or neither", b.now);
             }
-            assert!(middles > frames.len() / 2, "{w}x{h}: the ticker's up most of the time: {middles} of {}", frames.len());
-            // Every change starts on the same frame on both: the part's moment, and the ticker's entry in the middle.
-            let changes = |pick: &dyn Fn(&Both) -> String| frames.windows(2).filter(|p| pick(&p[0]) != pick(&p[1])).map(|p| p[1].now).collect::<Vec<_>>();
-            let (set, feed) = (changes(&|b| format!("{:?}", b.set.1)), changes(&|b| format!("{:?}", b.feed.1)));
-            assert!(set.len() > ms as usize / 250, "{w}x{h}: {} changes of the part's picture", set.len());
-            assert_eq!(set, feed, "{w}x{h}");
-            let (set, feed) = (changes(&|b| format!("{:?}", b.set_ticker.map(|t| ((t.1).0, t.0)))), changes(&|b| format!("{:?}", b.feed_ticker.map(|t| ((t.1).0, t.0)))));
-            assert!(set.iter().filter(|at| !feed.contains(at)).count() <= set.len() / 100, "{w}x{h}: the ticker's entries change on the feed when they do on the set");
         }
+        assert!(middles > frames.len() / 2, "{w}x{h}: the ticker's up most of the time: {middles} of {}", frames.len());
+        // Every change starts on the same frame on both: the part's moment, and the ticker's entry in the middle.
+        let changes = |pick: &dyn Fn(&Both) -> String| frames.windows(2).filter(|p| pick(&p[0]) != pick(&p[1])).map(|p| p[1].now).collect::<Vec<_>>();
+        let (set, feed) = (changes(&|b| format!("{:?}", b.set.1)), changes(&|b| format!("{:?}", b.feed.1)));
+        assert!(set.len() > ms as usize / 250, "{w}x{h}: {} changes of the part's picture", set.len());
+        assert_eq!(set, feed, "{w}x{h}");
+        let (set, feed) = (changes(&|b| format!("{:?}", b.set_ticker.map(|t| ((t.1).0, t.0)))), changes(&|b| format!("{:?}", b.feed_ticker.map(|t| ((t.1).0, t.0)))));
+        assert!(set.iter().filter(|at| !feed.contains(at)).count() <= set.len() / 100, "{w}x{h}: the ticker's entries change on the feed when they do on the set");
     }
 
     #[test]
@@ -888,7 +912,7 @@ mod tests {
             let t = |f: FILETIME| (u64::from(f.dwHighDateTime) << 32 | u64::from(f.dwLowDateTime)) as f64 / 10_000.0;
             t(k) + t(u)
         };
-        let mut straight = crate::straight::Straight::new(FEED_W as u32, FEED_H as u32).map_err(|e| println!("no surface, so no present: {e}")).ok();
+        let mut straight = pms_draw::straight::Straight::new(FEED_W as u32, FEED_H as u32).map_err(|e| println!("no surface, so no present: {e}")).ok();
         let moment = |now: u64| Moment { tick: tick(now, true), w: 64, h: 48, straight: true };
         // The studio on the graphics card, as the feeds' thread has it (the device the feed's surface is presented with), and by
         // solid; `PMS_FEED_ONLY=cpu` or `gpu` for one of them.
@@ -897,7 +921,7 @@ mod tests {
         println!("{:30} {:>6} | {:>13} {:>13} {:>13} {:>13} {:>13} | {:>7} {:>9} {:>9}", "shot", "drawn", "3D ms/Mcyc", "2D ms/Mcyc", "signal", "present", "all", "real/s", "cpu ms/s", "Mcyc/s");
         let pick = std::env::var("PMS_FEED_SHOT").unwrap_or_default();
         for ((name, ms), on_gpu) in shots.iter().filter(|(n, _)| n.contains(pick.as_str())).flat_map(|s| modes.iter().map(move |g| (*s, *g))) {
-            crate::gpu::give(if on_gpu { crate::straight::held() } else { None });
+            pms_draw::gpu::give(if on_gpu { pms_draw::straight::held() } else { None });
             let name = format!("{name}{}", if on_gpu { " (GPU)" } else { "" });
             let mut feeder = Feeder::new(SCREEN_W, SCREEN_H);
             let mut signal = crate::feed::signal::Signal::new();
@@ -1002,8 +1026,8 @@ mod tests {
         let mut m = Money { straight: true, ..Money::default() };
         // With `PMS_FEED_GPU`, its studio on the graphics card, as the feeds' thread draws it: on the device a surface of the
         // feed's size has, its shaders compiled first.
-        let surface = std::env::var_os("PMS_FEED_GPU").and_then(|_| crate::straight::Straight::new(crate::feed::FEED_W as u32, crate::feed::FEED_H as u32).ok());
-        crate::gpu::give(surface.as_ref().and_then(|_| crate::straight::held()));
+        let surface = std::env::var_os("PMS_FEED_GPU").and_then(|_| pms_draw::straight::Straight::new(crate::feed::FEED_W as u32, crate::feed::FEED_H as u32).ok());
+        pms_draw::gpu::give(surface.as_ref().and_then(|_| pms_draw::straight::held()));
         let mut feeder = Feeder::new(crate::feed::SCREEN_W, crate::feed::SCREEN_H);
         let warm = std::time::Instant::now();
         while surface.is_some() && !feeder.gpu_ready() && warm.elapsed() < std::time::Duration::from_secs(20) {

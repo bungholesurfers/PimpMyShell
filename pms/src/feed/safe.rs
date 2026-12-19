@@ -34,22 +34,6 @@ pub(crate) const fn title(w: usize, h: usize) -> Rect {
     inset(w, h, 80)
 }
 
-impl Rect {
-    /// Whether `inner` is all inside this one.
-    pub(crate) const fn holds(&self, inner: Rect) -> bool {
-        inner.x >= self.x && inner.y >= self.y && inner.x + inner.w <= self.x + self.w && inner.y + inner.h <= self.y + self.h
-    }
-
-    /// The right side, and the bottom: one past the last column and row.
-    pub(crate) const fn right(&self) -> usize {
-        self.x + self.w
-    }
-
-    pub(crate) const fn bottom(&self) -> usize {
-        self.y + self.h
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

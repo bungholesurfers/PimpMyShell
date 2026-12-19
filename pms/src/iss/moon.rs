@@ -17,12 +17,18 @@
 //! - **Earth** from there shows its face to the Moon (the point under the Moon), as much of it lit as is, as big as it is from
 //!   that far (1.9 degrees across, give or take its distance), and turned as it really is in that sky.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use pms_draw::light::Light;
+use pms_draw::solid::V3;
 
 use super::earth::{Face, Globe, NOON_2000, greenwich, of_date, sun_sky};
-use super::solid::V3;
 
 type V = [f64; 3];
+
+/// A star as a picture has it: which way it is, its color, and how big a spot.
+pub(crate) type Star = (V3, [u8; 3], f32);
 
 /// The Earth's mean radius, km: how big it looks from the Moon.
 const EARTH_RADIUS: f64 = 6371.0;
@@ -91,26 +97,6 @@ pub(crate) fn moon_sky(unix: f64) -> (V, f64) {
     let (l, m, n) = (lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin());
     let way = [l, tilt.cos() * m - tilt.sin() * n, tilt.sin() * m + tilt.cos() * n];
     (way, 1.0 / parallax.to_radians().sin())
-}
-
-/// The light over the park: how much of it's everywhere, and the Sun's and Earth's, each which way it comes from in the park's
-/// directions and how strong (the Sun's 1 when it's up). Solid's faces are lit as much as they face each (solid.rs's `lit`).
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub(crate) struct Light {
-    pub ambient: f32,
-    pub sun: (V3, f32),
-    pub earth: (V3, f32),
-}
-
-impl Light {
-    /// Something that tells two lights apart, for what's kept for one (gpu3d.rs's kept faces).
-    pub(crate) fn key(&self) -> u64 {
-        let mut h = 0xcbf2_9ce4_8422_2325u64;
-        for x in [self.ambient, self.sun.0[0], self.sun.0[1], self.sun.0[2], self.sun.1, self.earth.0[0], self.earth.0[1], self.earth.0[2], self.earth.1] {
-            h = (h ^ u64::from(x.to_bits())).wrapping_mul(0x0100_0000_01b3);
-        }
-        h
-    }
 }
 
 /// The sky over the park at a moment: which way Earth is (the park's directions) and how big (radians from its middle to its
@@ -182,7 +168,18 @@ impl Sky {
     /// as bright as it's seen (a star of magnitude 1 and brighter in its whole color, and fainter ones less, by a third of a
     /// power of how much less light they give, so that the faintest are still seen: a picture hasn't the eye's range), and how
     /// big a spot (in the picture's pixels, before it's halved: more for the brightest).
-    pub(crate) fn stars(&self, unix: f64) -> Vec<(V3, [u8; 3], f32)> {
+    pub(crate) fn stars(&self, unix: f64) -> Rc<Vec<Star>> {
+        // They go round once in a month: worked out again every ten seconds, and kept for the pictures between.
+        let key = ((unix / 10.0).floor() as i64, self.earth.map(f32::to_bits));
+        STARS_NOW.with_borrow_mut(|now| {
+            if now.as_ref().is_none_or(|(k, _)| *k != key) {
+                *now = Some((key, Rc::new(self.stars_at(key.0 as f64 * 10.0))));
+            }
+            now.as_ref().map_or_else(Rc::default, |(_, s)| s.clone())
+        })
+    }
+
+    fn stars_at(&self, unix: f64) -> Vec<Star> {
         let behind = f64::from(self.erad * 1.05).cos();
         let e = norm(self.earth.map(f64::from));
         // Precession turns them all alike: worked out for the frame's three ways once, rather than for each star.
@@ -292,6 +289,9 @@ pub(crate) fn fake_said(real: i64, earth: V3) -> Option<(f32, f64, bool)> {
 }
 
 thread_local! {
+    /// The stars as they were last worked out: for when, with Earth where, and them.
+    #[allow(clippy::type_complexity)]
+    static STARS_NOW: RefCell<Option<((i64, [u32; 3]), Rc<Vec<Star>>)>> = const { RefCell::new(None) };
     /// The light last worked out on this thread, and the step it's for.
     static LIT: Cell<Option<(i64, Light)>> = const { Cell::new(None) };
 }

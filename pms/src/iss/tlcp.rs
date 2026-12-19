@@ -38,7 +38,7 @@ const FIELDS: [&str; 3] = ["Value", "TimeStamp", "Status.Class"];
 /// Live, the urine tank and its processor are one subscription, their `Value` and nothing else, and the clock another, with
 /// only its `Status.Class`: a long poll is answered when anything it subscribes to changes, and the clock's `Value` (the time)
 /// changes every second, as the other tanks' `TimeStamp` does every couple of seconds, whether their levels change or not.
-/// With those in it (as it was until 2026-11-28), "live" was a request every few seconds from everybody at once. The other
+/// With those in it, "live" would be a request every few seconds from everybody at once. The other
 /// tanks, and when the level last changed, stay as the last look had them (`Reading::keeping`).
 pub const TANKS: [&str; 2] = [URINE, PROCESSOR];
 const TANK_FIELDS: [&str; 1] = ["Value"];
@@ -50,9 +50,9 @@ fn spaced(words: &[&str]) -> String {
     words.join("%20")
 }
 
-/// How long the server may hold a look's answer for something to put in it, in milliseconds. With none (as it was until
-/// 2026-11-28) it answered at once, snapshot or no snapshot: tried by hand, one look in three came back without some of its
-/// items, and now and then with none. It doesn't wait when it has them, which is nearly always in well under a second.
+/// How long the server may hold a look's answer for something to put in it, in milliseconds. With none it
+/// answers at once, snapshot or no snapshot: one look in three comes back without some of its items, and now and then with
+/// none. It doesn't wait when it has them, which is nearly always in well under a second.
 const LOOK_WAITS: u32 = 2000;
 
 /// One check: a session made, with every item's snapshot in its answer (or what of it had come: iss's `with_last` keeps the
@@ -262,9 +262,9 @@ pub fn exactly(stamp: f64, now: i64) -> Option<f64> {
     Some(whole as f64 + (stamp - stamp.floor()) * 3600.0)
 }
 
-/// What a check got, 2026-11-17 at 15:20 GMT.
+/// A check's answer, as the server sent it.
 #[cfg(test)]
-pub(crate) const FIXTURE: &str = "CONOK,S1bc9db29d9da68d6Maa0T2054044,50000,0,*\r\nSERVNAME,Lightstreamer HTTP Server\r\nCLIENTIP,203.0.113.7\r\nCONS,unlimited\r\nSUBOK,1,5,3\r\nCONF,1,unlimited,filtered\r\nU,1,1,29|7718.118305555582|24\r\nU,1,2,32|7713.197138611078|24\r\nU,1,5,27789650398|7719.347332777778|24\r\nU,1,3,81.4199981689453125|7719.3468627777365|24\r\nU,1,4,66.69000244140625|7719.3468627777365|24\r\nLOOP,15000\r\n";
+pub(crate) const FIXTURE: &str = "CONOK,S0123456789abcdefMab1T0000001,50000,0,*\r\nSERVNAME,Lightstreamer HTTP Server\r\nCLIENTIP,203.0.113.7\r\nCONS,unlimited\r\nSUBOK,1,5,3\r\nCONF,1,unlimited,filtered\r\nU,1,1,29|7718.118305555582|24\r\nU,1,2,32|7713.197138611078|24\r\nU,1,5,27789650398|7719.347332777778|24\r\nU,1,3,81.4199981689453125|7719.3468627777365|24\r\nU,1,4,66.69000244140625|7719.3468627777365|24\r\nLOOP,15000\r\n";
 
 #[cfg(test)]
 mod tests {
@@ -286,7 +286,7 @@ mod tests {
     #[test]
     fn a_check_comes_back_as_each_items_fields() {
         let lines = parse(FIXTURE);
-        assert_eq!(lines[0], Line::Session("S1bc9db29d9da68d6Maa0T2054044".into()));
+        assert_eq!(lines[0], Line::Session("S0123456789abcdefMab1T0000001".into()));
         assert_eq!(lines.last(), Some(&Line::Loop));
         let mut known = Known::default();
         for line in &lines {

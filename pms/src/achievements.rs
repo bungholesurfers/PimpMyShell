@@ -623,6 +623,16 @@ pub fn card(waiting: bool) -> Option<crate::notices::Notice> {
     with(|t| t.card_when_shown(waiting)).map(|unlocked| crate::notices::achievements(&unlocked))
 }
 
+/// What's unlocked, for the card, when it's to come up (`card`): the studio says it to the daemon by its ids.
+pub fn to_show(waiting: bool) -> Option<Vec<&'static Def>> {
+    with(|t| t.card_when_shown(waiting))
+}
+
+/// An achievement by its id.
+pub fn by_id(id: &str) -> Option<&'static Def> {
+    ALL.iter().find(|d| d.id == id)
+}
+
 /// What's changed is written now: the daemon's going.
 pub fn save() {
     with(Tracker::save);

@@ -653,7 +653,8 @@ fn words(c: &mut Card, info: &str) -> R<()> {
         None => one("connecting"),
     };
     say(&c.state, state)?;
-    // No clock ticking along in it: every change of its words is a layout of the taskbar's XAML. A live feed has no length anyway.
+    // No clock ticking along in it: every change of its words is a layout of the taskbar's XAML (its bit rate changes once a second
+    // at the most). A live feed has no length anyway.
     say(&c.rate, if playing { one("rate") } else { "" })?;
     say(&c.time, if playing { one("live") } else { "" })?;
     say(&c.note, if playing { "" } else { state })
@@ -1017,7 +1018,8 @@ impl Menu {
 /// The set the card's for, while a menu's line is being picked (the card's borrowed then: it's the menu's own field that's read).
 /// On Number One's channel, the picture's Number One's free camera's to look round with (pms-screen's `look`, the daemon's
 /// iss/skate/control.rs): dragged across and down, it turns round him and up and down; its wheel brings it in or takes it out.
-/// The pointer's held while it's dragged, so that the drag goes on off the picture; never the keyboard.
+/// Dragged with the mouse's other button held, it's `slide`'s: the flying camera across and up. The pointer's held while it's
+/// dragged, so that the drag goes on off the picture; never the keyboard.
 fn look_round(el: &UIElement) -> R<()> {
     fn at(el: &UIElement, a: Option<&pms_xaml::PointerRoutedEventArgs>) -> Option<(f64, f64)> {
         let p = a?.GetCurrentPoint(el).ok()?;
@@ -1026,7 +1028,11 @@ fn look_round(el: &UIElement) -> R<()> {
     }
     let send = |dx: i32, dy: i32, wheel: i32| {
         if let Some(source) = source_now().filter(|_| ON_ISS.get()) {
-            crate::screen::look(&source, dx, dy, wheel);
+            if SLIDING.get() && wheel == 0 {
+                crate::screen::slide(&source, dx, dy);
+            } else {
+                crate::screen::look(&source, dx, dy, wheel);
+            }
         }
     };
     let me = el.downgrade().map_err(w)?;
@@ -1035,6 +1041,8 @@ fn look_round(el: &UIElement) -> R<()> {
         if let (Some(p), Some(pointer), true) = (at(&el, a.as_ref()), a.as_ref().and_then(|a| a.Pointer().ok()), ON_ISS.get())
             && el.CapturePointer(&pointer).unwrap_or(false)
         {
+            let right = a.as_ref().and_then(|a| a.GetCurrentPoint(&el).ok()).and_then(|p| p.Properties().ok()).and_then(|p| p.IsRightButtonPressed().ok());
+            SLIDING.set(right == Some(true));
             DRAG.set(Some(p));
             HELD_POINTER.set(Some(pointer));
         }
@@ -1089,6 +1097,8 @@ thread_local! {
     static ON_ISS: Cell<bool> = const { Cell::new(false) };
     /// Where the picture's being dragged from, while it is, and the pointer held for it.
     static DRAG: Cell<Option<(f64, f64)>> = const { Cell::new(None) };
+    /// Whether that drag's with the mouse's other button.
+    static SLIDING: Cell<bool> = const { Cell::new(false) };
     static HELD_POINTER: RefCell<Option<pms_xaml::Pointer>> = const { RefCell::new(None) };
     /// The set the card's for, as `show` last left it: for its menu, which can't look at the card while it's acting for it.
     static SOURCE: RefCell<String> = const { RefCell::new(String::new()) };

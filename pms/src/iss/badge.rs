@@ -22,7 +22,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use super::look::{Bug, Love, Move, Season, fill_rows, love};
-use super::solid::Rgb;
+use pms_draw::solid::Rgb;
 use crate::feed::Rect;
 use crate::feed::shape::{Ground, Layer, Map, Shade, Shape, Sprite, mix, render, render_n};
 
@@ -668,16 +668,56 @@ pub(crate) fn worm_mark_wide(cap: f32) -> i64 {
 }
 
 thread_local! {
-    /// The worm as the bottom line has it: how tall (eighths of a pixel), and its picture from its baseline's left.
-    static MARK: RefCell<Option<(u32, Rc<Sprite>)>> = const { RefCell::new(None) };
+    /// The worm as the graphics have it, at the last few sizes asked for: how tall (eighths of a pixel), and its picture from its
+    /// baseline's left.
+    static MARK: RefCell<Vec<(u32, Rc<Sprite>)>> = const { RefCell::new(Vec::new()) };
 }
+const MARKS: usize = 3;
 
 /// The worm (skate/flag.rs's logotype) in its red, edged a little in black, its baseline's left at (`x`, `y`) and its capitals
 /// `cap` pixels tall, on `s`: as the card's bottom line credits the station's readings to its partner. Kept while it's that size.
-pub(crate) fn worm_mark<S: super::fine::Surface + ?Sized>(s: &mut S, (x, y): (i64, i64), cap: f32) {
+pub(crate) fn worm_mark<S: super::fine::Surface + ?Sized>(s: &mut S, at: (i64, i64), cap: f32) {
+    crate::feed::shape::lay(&mut On(s), &worm_at(at, cap), None, None);
+}
+
+/// The same, big, filling with its red from its left: `k` of it (0 to 1), and the rest a shade of what's behind it.
+pub(crate) fn worm_filling<S: super::fine::Surface + ?Sized>(s: &mut S, at: (i64, i64), cap: f32, k: f32) {
+    let mark = worm_at(at, cap);
+    let split = at.0 + (worm_mark_wide(cap) as f32 * k).round() as i64;
+    for (from, to, much) in [(i64::MIN, split, 1.0), (split, i64::MAX, 0.22)] {
+        crate::feed::shape::lay(&mut Across { s, from, to, much }, &mark, None, None);
+    }
+}
+
+/// `much` of what's laid on it, from `from` to short of `to` across, and nothing anywhere else.
+struct Across<'a, S: ?Sized> {
+    s: &'a mut S,
+    from: i64,
+    to: i64,
+    much: f32,
+}
+
+impl<S: super::fine::Surface + ?Sized> Ground for Across<'_, S> {
+    fn size(&self) -> (i64, i64) {
+        self.s.size()
+    }
+
+    fn get(&self, x: i64, y: i64) -> Rgb {
+        self.s.get(x, y)
+    }
+
+    fn put(&mut self, x: i64, y: i64, c: Rgb) {
+        if (self.from..self.to).contains(&x) {
+            self.s.blend(x, y, c, self.much);
+        }
+    }
+}
+
+/// The worm's picture, its capitals `cap` pixels tall and its baseline's left at (`x`, `y`).
+fn worm_at((x, y): (i64, i64), cap: f32) -> Sprite {
     let key = (cap * 8.0).round() as u32;
     let sprite = MARK.with_borrow_mut(|m| {
-        if let Some((_, sp)) = m.as_ref().filter(|(k, _)| *k == key) {
+        if let Some((_, sp)) = m.iter().find(|(k, _)| *k == key) {
             return sp.clone();
         }
         let wide = 2.0 * super::skate::flag::WORM_HALF * cap;
@@ -694,13 +734,16 @@ pub(crate) fn worm_mark<S: super::fine::Surface + ?Sized>(s: &mut S, (x, y): (i6
             Part::Outline => (INK, 0.55),
             _ => (WORM_RED, 1.0),
         }));
-        *m = Some((key, sp.clone()));
+        if m.len() >= MARKS {
+            m.remove(0);
+        }
+        m.push((key, sp.clone()));
         sp
     });
     let mut moved = (*sprite).clone();
     moved.x0 += x;
     moved.y0 += y;
-    crate::feed::shape::lay(&mut On(s), &moved, None, None);
+    moved
 }
 
 /// Eased in and out, 0 to 1.
@@ -817,7 +860,7 @@ fn base(part: Part, q: (f32, f32), fr: &Frame, season: Option<Season>) -> Rgb {
                 // Rosettes on a grid, each nudged by a hash of its cell: a dark ring round a tawny middle.
                 let cell = 70.0;
                 let (cx, cy) = ((q.0 / cell).floor(), (q.1 / cell).floor());
-                let h = |a: f32, b: f32, k: i64| super::solid::noise(&[a as i64, b as i64, k]) as f32 / 255.0;
+                let h = |a: f32, b: f32, k: i64| pms_draw::solid::noise(&[a as i64, b as i64, k]) as f32 / 255.0;
                 let (ox, oy) = ((cx + 0.3 + 0.4 * h(cx, cy, 1)) * cell, (cy + 0.3 + 0.4 * h(cx, cy, 2)) * cell);
                 let d = ((q.0 - ox).powi(2) + (q.1 - oy).powi(2)).sqrt() / cell;
                 if d < 0.16 {
@@ -833,7 +876,7 @@ fn base(part: Part, q: (f32, f32), fr: &Frame, season: Option<Season>) -> Rgb {
                 BOW[((1.0 - along(q)).clamp(0.0, 0.999) * 6.0) as usize]
             }
         };
-        if side { super::solid::shade(c, 0.62) } else { c }
+        if side { pms_draw::solid::shade(c, 0.62) } else { c }
     };
     match (part, fr.skin) {
         (Part::Edge | Part::TvEdge, _) => INK,
@@ -851,7 +894,7 @@ fn base(part: Part, q: (f32, f32), fr: &Frame, season: Option<Season>) -> Rgb {
         (Part::Stalk, _) => STALK,
         (Part::Side(_), Some(s)) => skin(s, true),
         (Part::Face | Part::Drip | Part::Tv, Some(s)) => skin(s, false),
-        (Part::Side(k), None) if season == Some(Season::Pumpkin) => super::solid::shade(ORANGE_DARK, 0.7 + 0.15 * f32::from(k)),
+        (Part::Side(k), None) if season == Some(Season::Pumpkin) => pms_draw::solid::shade(ORANGE_DARK, 0.7 + 0.15 * f32::from(k)),
         (Part::Face | Part::Drip, None) if season == Some(Season::Pumpkin) => {
             // Its ribs, down it.
             let rib = 0.5 + 0.5 * ((q.0 - 120.0) / 520.0 * std::f32::consts::TAU * 2.5).cos();

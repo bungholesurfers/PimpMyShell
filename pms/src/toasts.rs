@@ -257,7 +257,7 @@ fn filetime_now() -> i64 {
 const RECHECK: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// The notification platform's database, kept open between asks: opening it costs about 25 times what the query does
-/// (4.79 M cycles against 0.19 M, measured 2026-11-24), and it's asked twice a second. It's in WAL mode, so each statement
+/// (4.79 M cycles against 0.19 M), and it's asked twice a second. It's in WAL mode, so each statement
 /// sees what was committed before it, and a connection between statements holds no read transaction that would stand in the
 /// way of the service's checkpoints. Dropped on any error, and opened again at the next ask.
 struct Db {
@@ -299,7 +299,7 @@ impl Db {
     }
 
     /// The notification center's `Mark`, read straight from the database: a read of a file, which costs Windows nothing. Asking
-    /// the listener has WpnUserService gather every notification there is, each time: about 57 ms of its time with 260 of them,
+    /// the listener has WpnUserService gather every notification there is, each time: tens of ms of its time with a few hundred of them,
     /// and with some setups, a stream of writes to its database. None if the database can't be read.
     fn mark(&mut self) -> Option<Mark> {
         self.ask(|db| {
@@ -1430,7 +1430,7 @@ mod tests {
         for not in [
             "",
             r"{6D809377-6AF0-444B-8957-A3773F02200E}\7-Zip\7zFM.exe",
-            r"C:\Users\User\AppData\Local\Programs\Nagare\nagare.exe",
+            r"C:\Program Files\Example\example.exe",
             "https://gitforwindows.org/faq",
             "a b",
             &"x".repeat(129),

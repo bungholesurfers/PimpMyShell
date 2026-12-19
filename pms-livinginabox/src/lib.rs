@@ -32,6 +32,7 @@
 
 pub mod cube;
 pub mod gpu;
+pub mod musical;
 pub mod plain;
 
 use cube::{Cube, averaged, code, colors_file};

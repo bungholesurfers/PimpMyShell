@@ -14,7 +14,7 @@
 //! put back as the set has it, drawn on, edged and halved, the rest as it was. The same picture as drawing it all anew, for
 //! less: on a feed's 640 by 480, about two thirds of what it was.
 //!
-//! A feed's studio (`on_gpu`) is drawn on the graphics card where it can be (crate::gpu3d, gpu.rs), the set and him every
+//! A feed's studio (`on_gpu`) is drawn on the graphics card where it can be (pms_draw::gpu3d, gpu.rs), the set and him every
 //! picture, and read back: the same pictures, but for an edge pixel here and there, for a fraction of the CPU. Where it can't,
 //! solid draws it, as above, for the same moment. A set's studio is always solid's.
 
@@ -25,8 +25,8 @@ mod stage;
 
 use super::draw::Img;
 use super::market::hash2;
-use crate::gpu3d::{Drawn, EXTRA, Gpu3d, Plate, Under};
-use crate::iss::solid::{Cam, Ctx, Face, Frame, Mesh, Rgb, V3, add, lerp, mul, place, sub};
+use pms_draw::gpu3d::{Back, Drawn, EXTRA, Gpu3d, Job, Out, Plate, Step, Under};
+use pms_draw::solid::{Cam, Ctx, Face, Frame, Mesh, Rgb, Sheets, V3, add, lerp, mul, place, sub};
 
 pub(super) use max::{Body, MouthShape};
 #[cfg(test)]
@@ -280,6 +280,9 @@ pub(super) struct Studio {
     /// The interview's people as the graphics card last drew them (`people`): over which rows, and the picture, for one it's
     /// late with.
     people: Option<(usize, usize, Vec<u8>)>,
+    /// What the graphics card last drew of a stage (`staged`), kept the same way: a picture of its own, so that one late at a
+    /// cut never stands in for the other's.
+    stage: Option<(usize, usize, Vec<u8>)>,
 }
 
 /// The set without him through a camera, at the size it's drawn (twice the screen's): its colors, and how far each pixel is; and
@@ -310,7 +313,7 @@ impl Room {
 
 /// The part of a picture `pw` by `ph` through `cam` that `faces` may be drawn on, and `grow` pixels round that: all of it for any
 /// that's behind the camera, which projects nowhere sensible.
-fn covers(faces: &[crate::iss::solid::Face], cam: &Cam, pw: usize, ph: usize, grow: usize) -> Room {
+fn covers(faces: &[pms_draw::solid::Face], cam: &Cam, pw: usize, ph: usize, grow: usize) -> Room {
     let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
     for f in faces {
         for p in f.pts {
@@ -376,6 +379,37 @@ fn halve(c: &[Rgb], (pw, ph): (usize, usize), w: usize, r: Room, out: &mut [Rgb]
     }
 }
 
+/// Which maps the jacket reflects: the room's (earth.rs's), and the arena's once NOVIDEO's traced it (novideo.rs's `arena`). New
+/// whenever either is.
+fn maps_generation() -> u64 {
+    let arena = crate::novideo::arena().map_or(0, |a| a.as_ptr() as u64 ^ a.len() as u64);
+    crate::iss::earth::room_generation().wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ arena
+}
+
+/// The maps as the graphics card takes them, from register t5 on: the room, and after it the arena (gpu.hlsl's `Arena`), if
+/// it's there and the room is.
+fn jacket_maps() -> Vec<pms_draw::gpu3d::Map> {
+    let mut maps = crate::iss::earth::room_maps();
+    if maps.len() == 1
+        && let Some(arena) = crate::novideo::arena().and_then(cube_map)
+    {
+        maps.push(arena);
+    }
+    maps
+}
+
+/// A cube map's file (a DDS of six faces of BC1 blocks with all their sizes, as the room's is) as the graphics card takes it;
+/// none, if it isn't one.
+fn cube_map(file: &'static [u8]) -> Option<pms_draw::gpu3d::Map> {
+    const HEADERS: usize = 148;
+    const BC1: u32 = 71;
+    let word = |at: usize| file.get(at..at + 4).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let (size, levels, format) = (word(16), word(28), word(128));
+    let face: usize = (0..levels.min(16)).map(|l| ((size >> l).max(1).div_ceil(4) as usize).pow(2) * 8).sum();
+    let sound = word(0) == 0x2053_4444 && word(84) == u32::from_le_bytes(*b"DX10") && word(12) == size && format == BC1 && size >= 4 && (1..=16).contains(&levels) && file.len() == HEADERS + 6 * face;
+    sound.then(|| pms_draw::gpu3d::Map { size, levels, format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_BC1_UNORM, bytes: &file[HEADERS..] })
+}
+
 impl Studio {
     /// A studio whose pictures are drawn `k` times finer than the screen each way (`FINE`, or 1: as they're shown).
     #[cfg(test)]
@@ -385,8 +419,8 @@ impl Studio {
 
     /// A feed's studio on `gpu`, a test's device, its shaders compiled and ready.
     #[cfg(test)]
-    pub fn on(gpu: std::sync::Arc<crate::straight::Gpu>) -> Studio {
-        Studio { gpu: Some(Box::new(Gpu3d::on(gpu::program(), gpu, None).with_maps_from(crate::iss::earth::room_generation, crate::iss::earth::room_maps))), ..Studio::default() }
+    pub fn on(gpu: std::sync::Arc<pms_draw::straight::Gpu>) -> Studio {
+        Studio { gpu: Some(Box::new(Gpu3d::on(gpu::program(), gpu, None).with_maps_from(maps_generation, jacket_maps))), ..Studio::default() }
     }
 
     /// Whether its graphics card has drawn the interview's people.
@@ -395,15 +429,21 @@ impl Studio {
         self.people.is_some()
     }
 
+    /// Whether its graphics card has drawn a stage (`staged`).
+    #[cfg(test)]
+    pub fn drew_stage(&self) -> bool {
+        self.stage.is_some()
+    }
+
     /// Whether it draws on the graphics card now.
     #[cfg(test)]
     pub fn gpu_ready(&self) -> bool {
         self.gpu.as_ref().is_some_and(|g| g.is_ready())
     }
 
-    /// A feed's studio: drawn on the graphics card where it can be (crate::gpu3d), by solid where it can't.
+    /// A feed's studio: drawn on the graphics card where it can be (pms_draw::gpu3d), by solid where it can't.
     pub fn on_gpu() -> Studio {
-        Studio { gpu: Some(Box::new(Gpu3d::new(gpu::program()).with_maps_from(crate::iss::earth::room_generation, crate::iss::earth::room_maps))), ..Studio::default() }
+        Studio { gpu: Some(Box::new(Gpu3d::new(gpu::program()).with_maps_from(maps_generation, jacket_maps))), ..Studio::default() }
     }
 
     /// `scene` through `lens`, in the rows above `rows` of `out`.
@@ -474,6 +514,39 @@ impl Studio {
         if drawn == Drawn::Fresh || (drawn == Drawn::Late && had) {
             img.px[rows].copy_from_slice(&out);
             self.people = Some((top, h, out));
+            return true;
+        }
+        false
+    }
+
+    /// Whether its graphics card can draw now (it may still be late, or fail, a picture at a time): if it can't yet, what it needs
+    /// is seen to for a later picture.
+    pub fn gpu_now(&mut self) -> bool {
+        self.gpu.as_mut().is_some_and(|g| g.ready())
+    }
+
+    /// What `steps` ask for (faces, each run with its own light; outlines; passes over it all) over the rows `top` to `top + h` of
+    /// `img`, at twice the screen's size and halved, their faces taking what they take from `sheets`: on the graphics card, where
+    /// this studio has one and it can (money/musical's scene). Whether it did; or, if it's late, whether the last it drew there
+    /// stands in.
+    pub fn staged(&mut self, img: &mut Img, top: usize, h: usize, steps: Vec<Step<'_>>, sheets: &Sheets<'_>) -> bool {
+        let Some(gpu) = self.gpu.as_mut() else { return false };
+        let w = img.w;
+        let rows = top * w * 4..(top + h) * w * 4;
+        if w == 0 || h == 0 || rows.end > img.px.len() {
+            return false;
+        }
+        let (had, mut out) = match self.stage.take() {
+            Some((t, n, px)) if (t, n) == (top, h) && px.len() == rows.len() => (true, px),
+            _ => (false, vec![0; rows.len()]),
+        };
+        let mut words = [[0u32; 4]; 9];
+        words[..EXTRA].copy_from_slice(&gpu::words().unwrap_or([[0; 4]; EXTRA]));
+        let job = Job { rw: w * 2, rh: h * 2, w, h, back: Back::Picture(&img.px[rows.clone()]), steps, bend: 0.0, words, far: pms_draw::gpu3d::ROOM_FAR, maps: true };
+        let drawn = gpu.job_with(&job, sheets, Out::Bgra(&mut out));
+        if drawn == Drawn::Fresh || (drawn == Drawn::Late && had) {
+            img.px[rows].copy_from_slice(&out);
+            self.stage = Some((top, h, out));
             return true;
         }
         false
@@ -653,7 +726,7 @@ mod tests {
     #[test]
     fn the_camera_moves_as_it_says() {
         let l = Lens::of(View::Front);
-        let d = |l: &Lens| crate::iss::solid::dot(sub(l.eye, l.at), sub(l.eye, l.at)).sqrt();
+        let d = |l: &Lens| pms_draw::solid::dot(sub(l.eye, l.at), sub(l.eye, l.at)).sqrt();
         assert!((d(&l.dolly(0.5)) - d(&l) / 2.0).abs() < 1e-4, "half as far");
         assert!((d(&l.orbit(1.0)) - d(&l)).abs() < 1e-4, "round, as far");
         assert!(l.zoom(2.0).fov < l.fov && l.zoom(0.5).fov > l.fov);

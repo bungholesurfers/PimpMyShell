@@ -1346,15 +1346,15 @@ impl Feed {
     /// rebooting, which changes every ten seconds or so.
     pub fn about(&self, now: i64) -> String {
         let t = self.programme(now);
-        let (clip, which) = match self.mode {
+        let clip = match self.mode {
             Mode::Programme if !self.panes.is_empty() => {
                 let (i, ..) = self.pane_now(t);
-                (self.panes[i].title().t().to_string(), (t / self.cycle()) as u32 * 64 + i as u32)
+                self.panes[i].title().t()
             }
-            Mode::Programme => (String::new(), 0),
-            Mode::Other(..) => (t::CLIP_BOX.t().to_string(), 63),
+            Mode::Programme => "",
+            Mode::Other(..) => t::CLIP_BOX.t(),
         };
-        crate::feed::about(&clip, which)
+        crate::feed::about(clip)
     }
 
     /// One pane, drawn whole into `next`.

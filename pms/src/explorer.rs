@@ -20,7 +20,7 @@ use crate::lang::explorer as e;
 
 /// What the taskbar's own menu sends, for Exit Explorer.
 const EXIT_EXPLORER: u32 = WM_USER + 436;
-/// How long a copy's window can stay hidden as the copy starts: about a second here, measured. One that stays hidden longer is the
+/// How long a copy's window can stay hidden as the copy starts: about a second, measured. One that stays hidden longer is the
 /// last copy's, which Explorer keeps after it's done.
 const COPY_SHOWS_WITHIN: Duration = Duration::from_secs(3);
 /// How long Explorer gets to leave, in milliseconds.
@@ -32,7 +32,7 @@ const WINDOWS_MAY_RESTART_IT: Duration = Duration::from_millis(1500);
 /// How long a new one gets to put its taskbar up.
 const COMES_BACK_WITHIN: Duration = Duration::from_secs(15);
 /// How many TAPs Explorer has to have loaded, and how much memory it has to hold, for a restart to be worth mentioning. Every new
-/// build it meets is one more TAP. A fresh Explorer here holds about 130 MB, and one with 44 TAPs held 360 MB.
+/// build it meets is one more TAP. A fresh Explorer holds something like 130 MB, and one with a few dozen TAPs several hundred.
 const TAPS_WORTH_IT: usize = 10;
 const MEMORY_WORTH_IT: u64 = 300 << 20;
 

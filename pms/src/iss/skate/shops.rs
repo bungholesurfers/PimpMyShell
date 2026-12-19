@@ -5,13 +5,12 @@
 //! A motel at the west end behind its lot, a petrol station by the side road (the Moon's the last place left to fill up), a bus
 //! stop, and lightbox ads along the sidewalks, the broader world's: work boots to fashion.
 //!
-//! What's lit inside, and the neon, glows (gi.rs's `glows`): it lights the sidewalk in front at night, and by day it's dim, as a
-//! lamp that's off is. The ads light themselves day and night, as a billboard's lit from inside. Signs and ads are art, not text:
+//! What's lit inside, and the neon, glows day and night (gi.rs's `glows`): it lights the sidewalk in front. The ads light themselves day and night, as a billboard's lit from inside. Signs and ads are art, not text:
 //! never translated. Every name and brand is our own.
 
 use std::f32::consts::{FRAC_PI_2, PI};
 
-use super::super::solid::{Mat, Mesh, Rgb, Side, V3, all, color, cube, one};
+use pms_draw::solid::{Mat, Mesh, Rgb, Side, V3, all, color, cube, one};
 use super::brands::{Set, Wall, disc, rounded};
 use super::park::{CONCRETE, CONCRETE_DARK, ROAD_FAR, ROAD_NEAR, STEEL, WALK, face};
 use super::rig::{Xf, put};
@@ -26,8 +25,13 @@ pub(super) const RED: Rgb = [255, 65, 57];
 pub(super) const YELLOW: Rgb = [255, 223, 71];
 pub(super) const BLUE: Rgb = [91, 151, 255];
 pub(super) const GREEN: Rgb = [121, 255, 122];
+/// A tube under a ceiling, by far the brightest of them (the decks' and the car wash's, lots.rs).
+pub(super) const TUBE: Rgb = [214, 234, 255];
+/// WcDong's red and gold (lots.rs).
+pub(super) const SIGN_RED: Rgb = [218, 41, 28];
+pub(super) const GOLD: Rgb = [255, 199, 44];
 /// All of them, for the light's bake (gi.rs's `glows`): each a color nothing else in the park has.
-pub(super) const GLOWING: [Rgb; 9] = [WARM, COOL, LOW, PINK, TEAL, RED, YELLOW, BLUE, GREEN];
+pub(super) const GLOWING: [Rgb; 12] = [WARM, COOL, LOW, PINK, TEAL, RED, YELLOW, BLUE, GREEN, TUBE, SIGN_RED, GOLD];
 
 /// Where the fronts stand: past the far sidewalk, a step back, a forecourt between at the sidewalk's height.
 const FRONT: f32 = ROAD_FAR + WALK + 1.5;
@@ -98,17 +102,17 @@ pub(super) fn strip(out: &mut Mesh) {
     }
 }
 
-fn mat(c: Rgb) -> Mat {
+pub(super) fn mat(c: Rgb) -> Mat {
     color(c)
 }
 
-fn glow(c: Rgb) -> Mat {
+pub(super) fn glow(c: Rgb) -> Mat {
     color(c).unlit()
 }
 
 /// Someone at `at` (on the floor they're on), facing `yaw` from facing the park (-z), `seed` their looks: standing, or sitting on a
 /// seat at `at`'s height plus 0.45; in their own clothes, inside.
-fn person(at: V3, yaw: f32, seed: usize, sitting: bool, out: &mut Mesh) {
+pub(super) fn person(at: V3, yaw: f32, seed: usize, sitting: bool, out: &mut Mesh) {
     let (skin, top, legs) = (SKINS[seed % SKINS.len()], CLOTHES[(seed * 3 + 1) % CLOTHES.len()], TROUSERS[(seed * 7 + 2) % TROUSERS.len()]);
     let mut m = Vec::new();
     let hip = if sitting { 0.47 } else { 0.86 };
@@ -130,7 +134,7 @@ fn person(at: V3, yaw: f32, seed: usize, sitting: bool, out: &mut Mesh) {
 }
 
 /// A box from `lo` to `hi`, in `c`.
-fn boxed(lo: V3, hi: V3, c: Rgb, out: &mut Mesh) {
+pub(super) fn boxed(lo: V3, hi: V3, c: Rgb, out: &mut Mesh) {
     out.extend(cube(lo, hi, all(mat(c)), false));
 }
 
@@ -397,7 +401,7 @@ fn motel(out: &mut Mesh) {
             let x = x0 + 1.2 + k as f32 * 2.9;
             let door = if (k + floor) % 2 == 0 { [176, 40, 44] } else { [40, 90, 150] };
             wall.fill(&[[x, y], [x + 0.9, y], [x + 0.9, y + 2.05], [x, y + 2.05]], 0.02, mat(door), out);
-            let lit = super::super::solid::noise(&[k, floor, 73]) % 3 != 0;
+            let lit = pms_draw::solid::noise(&[k, floor, 73]) % 3 != 0;
             wall.fill(&[[x + 1.2, y + 0.9], [x + 2.4, y + 0.9], [x + 2.4, y + 2.0], [x + 1.2, y + 2.0]], 0.02, if lit { glow(WARM) } else { mat([50, 56, 70]) }, out);
         }
     }
@@ -426,13 +430,13 @@ fn motel(out: &mut Mesh) {
 /// behind, lit; its price sign on a post by the corner; a car filling up, its driver by the pump.
 fn petrol(out: &mut Mesh) {
     let (x0, x1, z0, z1) = (45.0f32, 63.0f32, FRONT - 0.5, FRONT + 7.5);
-    out.extend(cube([42.0, 0.0, ROAD_FAR + WALK], [66.0, 0.03, FRONT + 15.0], one(Side::Top, mat([150, 150, 158]), mat(CONCRETE_DARK)), false));
+    out.extend(cube([42.0, 0.0, ROAD_FAR + WALK], [66.0, 0.03, FRONT + 15.2], one(Side::Top, mat([150, 150, 158]), mat(CONCRETE_DARK)), false));
     // The canopy: four columns, its slab, the lights under it, its fascia all round in its colors.
     for (x, z) in [(x0 + 2.0, z0 + 1.5), (x1 - 2.0, z0 + 1.5), (x0 + 2.0, z1 - 1.5), (x1 - 2.0, z1 - 1.5)] {
         boxed([x - 0.25, 0.0, z - 0.25], [x + 0.25, 4.8, z + 0.25], [230, 230, 232], out);
     }
     out.extend(cube([x0, 4.8, z0], [x1, 5.6, z1], one(Side::Front, mat([214, 40, 40]), mat([246, 246, 246])), false));
-    out.extend(cube([x0, 5.15, z0 - 0.01], [x1, 5.32, z1 + 0.01], all(mat([250, 210, 40])), false));
+    out.extend(cube([x0 - 0.01, 5.15, z0 - 0.01], [x1 + 0.01, 5.32, z1 + 0.01], all(mat([250, 210, 40])), false));
     for z in [z0 + 1.5, z0 + 4.0, z0 + 6.5] {
         out.push(face([[x0 + 1.0, 4.79, z - 0.4], [x0 + 1.0, 4.79, z + 0.4], [x1 - 1.0, 4.79, z + 0.4], [x1 - 1.0, 4.79, z - 0.4]], [0.0, -1.0, 0.0], glow(COOL)));
     }
@@ -443,7 +447,7 @@ fn petrol(out: &mut Mesh) {
         out.extend(cube([x - 1.8, 0.0, z0 + 3.2], [x + 1.8, 0.16, z0 + 4.8], one(Side::Top, mat(CONCRETE), mat([250, 210, 40])), false));
         for dx in [-0.9f32, 0.9] {
             boxed([x + dx - 0.3, 0.16, z0 + 3.75], [x + dx + 0.3, 1.75, z0 + 4.25], [236, 236, 238], out);
-            boxed([x + dx - 0.31, 1.35, z0 + 3.74], [x + dx + 0.31, 1.75, z0 + 4.26], [214, 40, 40], out);
+            boxed([x + dx - 0.31, 1.35, z0 + 3.74], [x + dx + 0.31, 1.76, z0 + 4.26], [214, 40, 40], out);
             out.extend(cube([x + dx - 0.18, 0.95, z0 + 3.73], [x + dx + 0.18, 1.2, z0 + 3.75], all(glow(GREEN)), false));
         }
     }
@@ -453,7 +457,7 @@ fn petrol(out: &mut Mesh) {
     // The shop behind, lit.
     let (sz, sh) = (z1 + 1.5, 3.6);
     out.extend(cube([x0 + 1.0, 0.0, sz], [x1 - 1.0, sh, sz + 6.0], one(Side::Top, mat(ROOF), mat([236, 236, 232])), false));
-    out.extend(cube([x0 + 0.8, sh - 0.6, sz - 0.2], [x1 - 0.8, sh, sz + 0.1], all(mat([214, 40, 40])), false));
+    out.extend(cube([x0 + 0.8, sh - 0.6, sz - 0.2], [x1 - 0.8, sh + 0.02, sz + 0.1], all(mat([214, 40, 40])), false));
     let shop = Wall::facing_park([0.0, 0.0, sz]);
     shop.fill(&[[x0 + 2.0, 0.3], [x1 - 6.0, 0.3], [x1 - 6.0, 2.5], [x0 + 2.0, 2.5]], 0.02, glow(COOL), out);
     shop.fill(&[[x1 - 4.6, 0.03], [x1 - 3.0, 0.03], [x1 - 3.0, 2.3], [x1 - 4.6, 2.3]], 0.02, glow(COOL), out);
@@ -494,8 +498,8 @@ fn lightbox(at: V3, which: usize, out: &mut Mesh) {
     let [x, _, z] = at;
     boxed([x - 0.12, 0.0, z - 0.75], [x + 0.12, 2.5, z + 0.75], [52, 54, 62], out);
     for (side, k) in [(-1.0f32, which), (1.0, which + 7)] {
-        let wall = Wall { at: [x + side * 0.125, 0.0, 0.0], across: [0.0, 0.0, -side], up: [0.0, 1.0, 0.0], n: [side, 0.0, 0.0] };
-        ad(&wall, [-side * z - 0.65, 0.35], 1.3, 2.0, k, out);
+        let wall = Wall { at: [x + side * 0.125, 0.0, 0.0], across: [0.0, 0.0, side], up: [0.0, 1.0, 0.0], n: [side, 0.0, 0.0] };
+        ad(&wall, [side * z - 0.65, 0.35], 1.3, 2.0, k, out);
     }
 }
 

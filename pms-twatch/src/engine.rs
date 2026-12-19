@@ -54,7 +54,7 @@ const KEPT: usize = 3;
 /// How much may wait for the stream before it to play out, in seconds, before it's put on regardless.
 const WAITS: f32 = 8.0;
 /// How long no new frame has to have come from a stream that's all been read for it to have played out: the engine doesn't
-/// say when one has (no ENDED from a byte stream with no length, 2026-11-26).
+/// say when one has (no ENDED from a byte stream with no length).
 const PLAYED_OUT: Duration = Duration::from_millis(400);
 /// The made-up address the extension answers with the MSE object.
 const MSE_ADDRESS: &str = "blob:pms-twatch";

@@ -16,14 +16,16 @@ autostart = true
 demos = false
 
 # The helpers out of their sandboxes, for the training alone: a sandboxed one can't write what it recorded into
-# target\pgo-profiles, so POOM, pms-fetch, Twatch TV's player and NOVIDEO's tracers would go untrained. (People have them
-# sandboxed.)
+# target\pgo-profiles, so POOM, pms-fetch, Twatch TV's player, NOVIDEO's tracers, the TVs' studio (every channel's drawing) and
+# Twaterama would go untrained. (People have them sandboxed.)
 [sandbox]
 fetch = false
 twatch = false
 streamlink = false
 poom = false
 novideo = false
+studio = false
+twaterama = false
 
 [backdrop]
 tint  = "#7F060606"

@@ -1,0 +1,79 @@
+# PTV's traffic: how its drivers drive on the road past the park, the junction's lights, the sky's, and what it's all painted.
+# Metres, seconds; colours 0 to 255.
+
+[driving]
+# How far ahead a driver looks for what's in front, and for bends and the drive-thru; and further, for what's slow or stopped.
+look = 200.0
+look_slow = 340.0
+# How hard a car's pushed sideways in a bend at the most (m/s²): how fast it takes one.
+grip = 3.0
+# How fast the road's taken at the most (m/s), and the side road's.
+road_most = 28.0
+side_most = 26.0
+# How long moving over a lane takes.
+change = 3.0
+# MOBIL's sum: how much a driver minds what it costs the others; how much it has to gain by moving over; how much rather it keeps
+# right; the hardest it'll have the one it pulls in front of brake (m/s²).
+polite = 0.3
+gain = 0.2
+keep_right = 0.1
+safe = 3.0
+# How much time to spare a car that gives way wants, past what it takes to get across or in.
+spare = 2.5
+# How busy the road gets per lane, cars an hour: at its quietest, and in a rush. Past about 760 the side road's junction jams.
+quiet = 80.0
+rush = 760.0
+
+[lights]
+# The junction's lights: the road's green at the least and the most (once the side road's waiting), the side road's, amber, and all
+# red between; and how hard a driver brakes for amber at the most (m/s²), rather than going on through.
+road_green = [30.0, 70.0]
+side_green = [7.0, 20.0]
+amber = 3.5
+all_red = 2.0
+amber_brake = 3.5
+
+[sky]
+# How many routes the busy sky high over everything has, the lowest how high, and how far each is over the one under it (a car
+# hovers no more than a metre off its route: nothing on one ever comes near anything on another).
+routes = 80
+lowest = 156.0
+apart = 8.0
+# How far out from the park the routes across the sky go, each way; how far behind the car in front a car on its route keeps, at
+# the least.
+out = 3600.0
+gap = 28.0
+# How far off a car's too small to make out, and is a dot: on a set, and on the card. How far off a dot's as bright as it gets (on a
+# set, on the card), how far off it's gone, faded out over how far.
+far_car = [200.0, 600.0]
+dot_full = [400.0, 1600.0]
+dot_gone = 3000.0
+dot_fade = 600.0
+
+[paint]
+# The garage's paints for what hovers: a body's and its trim's.
+hover = [
+    [[214, 46, 58], [244, 236, 220]],
+    [[92, 206, 176], [244, 236, 220]],
+    [[46, 160, 214], [236, 236, 244]],
+    [[244, 226, 186], [214, 46, 58]],
+    [[246, 140, 52], [52, 56, 82]],
+    [[176, 132, 222], [246, 210, 46]],
+    [[196, 200, 214], [46, 160, 214]],
+    [[246, 210, 46], [52, 56, 82]],
+]
+# What glows under them; their glass, lit and in shade; their jets.
+glows = [[130, 236, 255], [255, 130, 220], [255, 214, 120]]
+glass = [150, 214, 236]
+glass_dark = [70, 110, 140]
+jet = [255, 170, 70]
+# And for what has wheels, a few of each, picked from as often as each is listed: the supercar's red (or now and then yellow, or
+# black), the hatchback's two tones, the four-by-four's olive, sand or grey, the pickup's bare steel (or a black wrap).
+wedge = [[[196, 22, 26], [30, 30, 34]], [[196, 22, 26], [30, 30, 34]], [[240, 196, 30], [30, 30, 34]], [[30, 30, 34], [70, 72, 78]]]
+hatch = [[[236, 236, 230], [28, 28, 32]], [[196, 32, 38], [28, 28, 32]], [[226, 226, 220], [74, 78, 92]]]
+hog = [[[92, 100, 62], [50, 52, 46]], [[176, 156, 112], [62, 60, 54]], [[104, 114, 122], [46, 50, 54]]]
+pickup = [[[168, 172, 176], [70, 72, 76]], [[168, 172, 176], [70, 72, 76]], [[44, 46, 50], [30, 30, 34]]]
+# Their tinted glass, tyres and wheels.
+tint = [38, 44, 54]
+tyre = [24, 24, 28]
+rim = [150, 152, 158]

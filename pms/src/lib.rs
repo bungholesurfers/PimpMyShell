@@ -28,11 +28,8 @@ pub mod signing;
 pub mod system;
 mod load;
 pub mod parts;
-mod gpu;
-mod gpu3d;
 mod money;
 mod pimpcast;
-mod straight;
 pub mod pressure;
 pub mod problem;
 pub mod procs;
@@ -46,6 +43,9 @@ pub mod tv;
 pub mod twatch;
 pub mod wads;
 pub mod notices;
+#[cfg(test)]
+mod speaks;
+pub mod studio;
 pub mod novideo;
 mod toasts;
 mod tray;
@@ -82,6 +82,14 @@ pub(crate) static LOG_TO_FILE: AtomicBool = AtomicBool::new(false);
 /// console), which `pms_tap::logfile` keeps to three files of 1 MB.
 pub fn log_to_file() {
     LOG_TO_FILE.store(true, Ordering::Release);
+}
+
+/// A line another process of ours logged (the studio, on its stderr), already stamped and redacted there: into this one's log, as it is.
+pub fn log_line(line: &str) {
+    eprintln!("{line}");
+    if LOG_TO_FILE.load(Ordering::Acquire) {
+        pms_tap::logfile::append(pms_tap::logfile::Log::Daemon, &pms_tap::logfile::redact(line));
+    }
 }
 
 pub fn log(msg: impl AsRef<str>) {

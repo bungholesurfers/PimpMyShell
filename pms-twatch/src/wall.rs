@@ -31,6 +31,9 @@
 //! `<slot> preview <handle>`, the surface its bigger picture's on (0: none any more). A
 //! stream the engine can't play says `fallback` and is over: the daemon starts a player of its own for it (main.rs), which
 //! has Windows' MediaPlayer play it.
+//!
+//! A graphics card that's reset takes the device every stream's on with it, and the engines: then it says `lost <why>`, about
+//! them all, and ends, and the daemon starts every stream again on another player, with a new device.
 
 use std::io::BufRead;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -53,8 +56,8 @@ pub(crate) const SLOTS: usize = 32;
 const ACROSS: u32 = 8;
 /// The pixels between two streams' parts, so that neither's edge takes on the other's colours where it's shown.
 const GAP: u32 = 2;
-/// The biggest a stream's bigger picture is drawn, in pixels.
-const MOST_PREVIEW: (u32, u32) = (960, 540);
+/// The biggest a stream's bigger picture is drawn, in pixels: a display's, for Twaterama's TV that fills one.
+const MOST_PREVIEW: (u32, u32) = (1920, 1080);
 /// The beats a second everything's timed by.
 const BEATS: u32 = 60;
 
@@ -242,6 +245,19 @@ pub(crate) fn run() -> R<()> {
     Ok(())
 }
 
+/// Why Windows took a device away, from its reason: which says whose work it was that hung the card, when one did.
+fn why_lost(code: windows_core::HRESULT) -> String {
+    use windows::Win32::Graphics::Dxgi::{DXGI_ERROR_DEVICE_HUNG, DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET, DXGI_ERROR_DRIVER_INTERNAL_ERROR};
+    let what = match code {
+        DXGI_ERROR_DEVICE_HUNG => "the card hung on this player's own work",
+        DXGI_ERROR_DEVICE_RESET => "the card hung on another program's work and was reset",
+        DXGI_ERROR_DEVICE_REMOVED => "the card or its driver went (a reset, or the driver updated)",
+        DXGI_ERROR_DRIVER_INTERNAL_ERROR => "the graphics driver failed",
+        _ => "",
+    };
+    format!("{what} ({:#010X})", code.0 as u32)
+}
+
 /// Starts slot `slot`'s stream, on a thread of its own (it has playlists to fetch first): `words` are `play`'s.
 fn play(slots: &Slots, device: &ID3D11Device, slot: usize, words: &str, proxy: Option<String>) {
     stop(slots, slot);
@@ -384,9 +400,22 @@ fn bigger(stream: &mut Stream, device: &ID3D11Device) {
 fn draw(slots: &Slots, device: &ID3D11Device, context: &ID3D11DeviceContext) {
     let (mut atlas, mut made) = (None::<Atlas>, 0u64);
     let mut every = 3;
+    let began = Instant::now();
     loop {
         let now = beat(every);
         let Ok(mut all) = slots.lock() else { return };
+        // The card's been reset, or its driver's gone: nothing on this device works again, so nothing here can go on. Said
+        // before any engine's failing is blamed on the engine.
+        let lost = match unsafe { device.GetDeviceRemovedReason() } {
+            Err(e) => Some(e.code()),
+            // Trying out what follows (`player loses`): as if the card were reset 25 s in.
+            Ok(()) if engine::FAILS.load(Ordering::Relaxed) == 4 && began.elapsed() > Duration::from_secs(25) => Some(windows::Win32::Graphics::Dxgi::DXGI_ERROR_DEVICE_RESET),
+            Ok(()) => None,
+        };
+        if let Some(code) = lost {
+            crate::say(&format!("lost {}", why_lost(code)));
+            std::process::exit(0);
+        }
         let (cap, wanted) = (FPS.load(Ordering::Relaxed), engine::picture_wanted());
         // The parts are the size the screens want: one size for all, the biggest asked for.
         let size = all.iter().filter_map(|s| if let Slot::Playing(stream) = s { stream.screen.wanted() } else { None }).reduce(|a, b| (a.0.max(b.0), a.1.max(b.1)));

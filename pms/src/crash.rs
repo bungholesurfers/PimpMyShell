@@ -8,7 +8,7 @@
 //! - A crash that isn't a panic (an access violation, say) is written to crash.txt by the unhandled-exception filter, its code
 //!   and where, the same way, and Windows has it from there.
 //! - `report_crashes`: crashes go to Windows (its event log names the module), whoever started the daemon. Starting it again
-//!   is pmsd's supervisor's (supervisor.rs): Windows' own restart (RegisterApplicationRestart) didn't, here.
+//!   is pmsd's supervisor's (supervisor.rs): Windows' own restart (RegisterApplicationRestart) can't be relied on.
 //! - `keep_running`: a thread of its own that's started again after a panic, for the ones that would otherwise go quietly.
 //!
 //! No minidump: a dump holds memory, and with it notifications' text and SOCKS logins.
@@ -75,6 +75,17 @@ unsafe extern "system" {
 
 /// SEM_NOGPFAULTERRORBOX: crashes aren't reported (and so not restarted).
 const NO_FAULT_REPORT: u32 = 2;
+
+/// Whether this is a helper of the daemon's (the studio), whose panics and crashes go to the daemon's log on its stderr, and
+/// nowhere else: crash.txt is the daemon's, for its next start, and a sandboxed helper can't reach the logs' folder anyway.
+static APART: AtomicBool = AtomicBool::new(false);
+
+/// A helper's panics and crashes are said on its stderr, for the daemon's log, from now on. First thing in its `main`.
+pub fn install_apart() {
+    APART.store(true, Ordering::Release);
+    std::panic::set_hook(Box::new(on_panic));
+    unsafe { SetUnhandledExceptionFilter(Some(on_exception)) };
+}
 
 /// The daemon's panics and crashes are recorded from now on. First thing in `main`.
 pub fn install() {
@@ -149,7 +160,9 @@ fn on_panic(info: &std::panic::PanicHookInfo) {
     // Kept for the next start to tell of, should this end the daemon: a panic of the main thread does, and so does one in a
     // window procedure or another callback of Windows', which can't unwind. One that a thread survives is overwritten by the next,
     // and the next start only takes a record written just before the run stopped (lastrun.rs).
-    let _ = std::fs::write(record_path(), record(&what, &place, &frames));
+    if !APART.load(Ordering::Acquire) {
+        let _ = std::fs::write(record_path(), record(&what, &place, &frames));
+    }
     if name == "main" {
         log("the daemon stops: that panic was on its main thread (crash.txt has it)");
         // As a crash: Windows records it, and the supervisor starts the daemon again.
@@ -189,8 +202,9 @@ unsafe extern "system" fn on_exception(pointers: *const ExceptionPointers) -> i3
     /// EXCEPTION_CONTINUE_SEARCH.
     const ON_TO_WINDOWS: i32 = 0;
     static ONCE: AtomicBool = AtomicBool::new(false);
-    let Some((record_path, log_path)) = PATHS.get() else { return ON_TO_WINDOWS };
-    if ONCE.swap(true, Ordering::AcqRel) {
+    let apart = APART.load(Ordering::Acquire);
+    let paths = PATHS.get();
+    if (paths.is_none() && !apart) || ONCE.swap(true, Ordering::AcqRel) {
         return ON_TO_WINDOWS;
     }
     let (code, address) = match unsafe { pointers.as_ref().and_then(|p| p.record.as_ref()) } {
@@ -221,6 +235,29 @@ unsafe extern "system" fn on_exception(pointers: *const ExceptionPointers) -> i3
         as_str(&place.bytes[..place.len]),
         as_str(&frames.bytes[..frames.len])
     );
+    // A helper's goes on its stderr, a line as the daemon's log has them, which the daemon reads into it.
+    if apart {
+        let mut line = Fixed::<2304> { bytes: [0; 2304], len: 0 };
+        let t = unsafe { windows::Win32::System::SystemInformation::GetSystemTime() };
+        let _ = writeln!(
+            line,
+            "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z pms-studio crashed: {}, stack: {}",
+            t.wYear,
+            t.wMonth,
+            t.wDay,
+            t.wHour,
+            t.wMinute,
+            t.wSecond,
+            t.wMilliseconds,
+            as_str(&what.bytes[..what.len]),
+            as_str(&frames.bytes[..frames.len])
+        );
+        if let Ok(err) = unsafe { windows::Win32::System::Console::GetStdHandle(windows::Win32::System::Console::STD_ERROR_HANDLE) } {
+            let _ = unsafe { WriteFile(err, Some(&line.bytes[..line.len]), None, None) };
+        }
+        return ON_TO_WINDOWS;
+    }
+    let Some((record_path, log_path)) = paths else { return ON_TO_WINDOWS };
     put(record_path, &out.bytes[..out.len], false);
     if crate::LOG_TO_FILE.load(Ordering::Acquire) {
         let mut line = Fixed::<512> { bytes: [0; 512], len: 0 };

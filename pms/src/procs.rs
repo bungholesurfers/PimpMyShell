@@ -373,8 +373,8 @@ fn program(pid: u32) -> Option<std::path::PathBuf> {
 /// says started it.
 ///
 /// What a process says started it is only a number, which Windows gives to another process once the first has ended: a
-/// browser whose first process ended long ago can have children that name whatever has that number now (reported 2026-11:
-/// dozens of firefox.exe listed under PimpMyShell). And a browser opened by a click on a set really is started by the
+/// browser whose first process ended long ago can have children that name whatever has that number now (dozens
+/// of a browser's processes could be listed under PimpMyShell). And a browser opened by a click on a set really is started by the
 /// daemon, and is no more PimpMyShell's for it.
 fn belongs(program: &std::path::Path, started: u64, parent_started: u64, folders: &[std::path::PathBuf]) -> bool {
     started >= parent_started && folders.iter().any(|folder| program.starts_with(folder))

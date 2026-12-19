@@ -91,6 +91,8 @@ const HELP: &str = r#"commands:
   looking                           what the pointer's rested on for that: `looking <n> <meter> <bar|-> <device|->`
   meters clear|off | status         (normally driven by the daemon, from pms.toml)
 
+  places                            where each screen's picture is, in the screen's pixels: a line each,
+                                    `<left> <top> <width> <height> <source>` (Twaterama flies them from there)
   layout                            button bounds + free intervals (DIPs, taskbar-relative);
                                     starts live tracking. `layout stop` ends it.
                                     (`pms layout watch` re-prints on every change)
@@ -110,7 +112,7 @@ pub fn execute(line: &str) -> String {
     let began = std::time::Instant::now();
     let result = std::panic::catch_unwind(|| dispatch(&args)).unwrap_or_else(|_| Err("command panicked".into()));
     // What only looks, or takes it all down, doesn't dress the taskbar; anything else may have (`DRESSED`).
-    const LOOKS: [&str; 11] = ["help", "?", "ping", "status", "tree", "find", "props", "layout", "detach", "reset", "looking"];
+    const LOOKS: [&str; 12] = ["help", "?", "ping", "status", "tree", "find", "props", "layout", "detach", "reset", "looking", "places"];
     if args.first().is_some_and(|c| !LOOKS.contains(&c.as_str())) {
         crate::DRESSED.store(true, std::sync::atomic::Ordering::Release);
     }
@@ -174,6 +176,8 @@ fn dispatch(args: &[String]) -> R<String> {
 "))
         }
         "reset" => run_on_ui(crate::reset).map(|s| format!("reset; {s}")),
+        // places: where each screen's picture is on the screen (screen.rs).
+        "places" => run_on_ui(|_| crate::screen::places()).and_then(|r| r),
         "alert" => {
             let rest = rest.to_vec();
             ui(move |ctx| crate::alert::command(ctx, &rest))

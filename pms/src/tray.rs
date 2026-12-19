@@ -93,6 +93,12 @@ const WM_TRAY: u32 = WM_APP + 1;
 const WM_STATE: u32 = WM_APP + 2;
 /// Show the queued balloon.
 const WM_BALLOON: u32 = WM_APP + 3;
+/// Twaterama's keys have changed: registered again (`twaterama_keys`).
+const WM_KEYS: u32 = WM_APP + 4;
+/// Twaterama's keys, as Windows knows them for this window.
+const RAMA_KEYS: i32 = 1;
+/// What Twaterama's keys are to be (`[twatch] twaterama_key`).
+static RAMA_KEYS_ARE: Mutex<String> = Mutex::new(String::new());
 /// The keyboard's "select" on the icon (NIN_SELECT | NINF_KEY), which the bindings lack.
 const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
 const ID_SETTINGS: usize = 1;
@@ -601,6 +607,68 @@ fn shared() -> &'static Shared {
     SHARED.get().expect("tray started")
 }
 
+/// The keys that open Twaterama from anywhere and leave it, as the settings have them (`[twatch] twaterama_key`): registered
+/// again by the tray's window if they've changed.
+pub(crate) fn twaterama_keys(keys: &str) {
+    let Ok(mut kept) = RAMA_KEYS_ARE.lock() else { return };
+    if *kept != keys {
+        *kept = keys.to_string();
+        drop(kept);
+        if SHARED.get().is_some() {
+            post(WM_KEYS);
+        }
+    }
+}
+
+/// Whether `text` is keys that can be taken from anywhere, as `keys_of` reads them: what the settings check.
+pub(crate) fn keys_ok(text: &str) -> bool {
+    keys_of(text).is_some()
+}
+
+/// What `text` says the keys are ("Ctrl+Alt+T"): the modifiers, at least one, and a letter, a digit or F1 to F12.
+fn keys_of(text: &str) -> Option<(windows::Win32::UI::Input::KeyboardAndMouse::HOT_KEY_MODIFIERS, u32)> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN};
+    let mut parts: Vec<String> = text.split('+').map(|p| p.trim().to_ascii_lowercase()).collect();
+    let key = parts.pop()?;
+    let mut mods = HOT_KEY_MODIFIERS(0);
+    for p in parts {
+        mods |= match p.as_str() {
+            "ctrl" | "control" => MOD_CONTROL,
+            "alt" => MOD_ALT,
+            "shift" => MOD_SHIFT,
+            "win" | "windows" => MOD_WIN,
+            _ => return None,
+        };
+    }
+    let vk = match key.as_bytes() {
+        [c] if c.is_ascii_alphanumeric() => u32::from(c.to_ascii_uppercase()),
+        [b'f', n @ ..] => match std::str::from_utf8(n).ok()?.parse::<u32>().ok()? {
+            n @ 1..=12 => 0x6F + n,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    (mods.0 != 0).then_some((mods, vk))
+}
+
+/// Twaterama's keys registered for `hwnd` as they're to be, instead of as they were.
+fn register_keys(hwnd: HWND) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey};
+    let _ = unsafe { UnregisterHotKey(Some(hwnd), RAMA_KEYS) };
+    let text = RAMA_KEYS_ARE.lock().map(|k| k.clone()).unwrap_or_default();
+    if text.trim().is_empty() {
+        return;
+    }
+    match keys_of(&text) {
+        Some((mods, vk)) => {
+            if let Err(e) = unsafe { RegisterHotKey(Some(hwnd), RAMA_KEYS, mods | MOD_NOREPEAT, vk) } {
+                log(format!("tray: Twaterama's keys {text} couldn't be had, another program may have them ({e})"));
+            }
+        }
+        None => log(format!("tray: Twaterama's keys `{text}` aren't keys it knows")),
+    }
+}
+
 fn post(msg: u32) {
     let hwnd = *shared().hwnd.lock().unwrap();
     if hwnd != 0 {
@@ -663,6 +731,7 @@ fn run() {
     };
     *shared().hwnd.lock().unwrap() = hwnd.0 as isize;
     add_icon(hwnd, icon());
+    register_keys(hwnd);
     let mut msg = MSG::default();
     while unsafe { GetMessageW(&mut msg, None, 0, 0) }.as_bool() {
         unsafe {
@@ -734,6 +803,15 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
             data.uFlags = NIF_ICON;
             data.hIcon = icon();
             let _ = unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) };
+            LRESULT(0)
+        }
+        WM_KEYS => {
+            register_keys(hwnd);
+            LRESULT(0)
+        }
+        // Twaterama's keys: whatever's in front, it opens, or it's left. The keys were this process's, so it may come forward.
+        WM_HOTKEY if wparam.0 == RAMA_KEYS as usize => {
+            crate::twatch::twaterama();
             LRESULT(0)
         }
         WM_STATE => {
@@ -920,4 +998,21 @@ fn promote(exe: &str) -> Option<Result<(), String>> {
     }
     let _ = unsafe { RegCloseKey(root) };
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN};
+
+    #[test]
+    fn twaterama_s_keys_read_as_written() {
+        assert_eq!(keys_of("Ctrl+Alt+T"), Some((MOD_CONTROL | MOD_ALT, u32::from(b'T'))));
+        assert_eq!(keys_of(" win + shift + f11 "), Some((MOD_WIN | MOD_SHIFT, 0x7A)));
+        assert_eq!(keys_of("Control+1"), Some((MOD_CONTROL, u32::from(b'1'))));
+        // A key on its own would take it from every program; and what isn't a key isn't one.
+        for wrong in ["T", "Ctrl+", "Ctrl+Alt+Tab", "Hyper+T", "Ctrl+F13", ""] {
+            assert_eq!(keys_of(wrong), None, "{wrong}");
+        }
+    }
 }

@@ -99,25 +99,22 @@ pub(crate) fn card_words(input: Input) -> String {
     s
 }
 
-/// What the card says about what's playing: the clip that's on, for its title bar, and the bit rate in its status bar, which
-/// comes from `which` (a number for the clip, as each channel counts them): the same clip, the same rate. Each change of the
-/// card's words is a layout of Explorer's XAML on the taskbar's thread, so both change only when the clip does, and nothing in
-/// it ticks.
-pub(crate) fn about(clip: &str, which: u32) -> String {
-    let mut x = which ^ 0x7ac3;
-    x ^= x >> 16;
-    x = x.wrapping_mul(0x7feb_352d);
-    x ^= x >> 15;
-    x = x.wrapping_mul(0x846c_a68b);
-    let rate = 256 + (x ^ (x >> 16)) % 96;
-    format!("pimper\tclip\t{clip}\npimper\trate\t{}\n", t::KBPS.with(&[("n", &rate)]))
+/// What the card says about what's playing: the clip that's on, for its title bar.
+pub(crate) fn about(clip: &str) -> String {
+    format!("pimper\tclip\t{clip}\n")
+}
+
+/// And the bit rate in its status bar: how much the player's reading a second of the pictures that come in (thread.rs's
+/// `Job::reading`), in thousands of bits; in millions, from ten thousand. Each change of the card's words is a layout of
+/// Explorer's XAML on the taskbar's thread, so it's said once a second, and only when it's changed.
+pub(crate) fn rate(kbps: u64) -> String {
+    let said = if kbps < 10_000 { t::KBPS.with(&[("n", &kbps)]) } else { t::MBPS.with(&[("n", &((kbps + 500) / 1000))]) };
+    format!("pimper\trate\t{said}\n")
 }
 
 /// What the card says of the console's feed: the game that's in it, or, with none, the console.
 pub(crate) fn about_console(game: &str) -> String {
-    let clip = if game.trim().is_empty() { t::CLIP_CONSOLE.t().to_string() } else { game.to_string() };
-    let which = clip.bytes().fold(304u32, |h, b| h.wrapping_mul(31).wrapping_add(u32::from(b)));
-    about(&clip, which)
+    about(if game.trim().is_empty() { t::CLIP_CONSOLE.t() } else { game })
 }
 
 #[cfg(test)]
@@ -125,7 +122,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_cards_words_are_a_line_each_and_a_clip_keeps_its_rate() {
+    fn the_cards_words_are_a_line_each() {
         for input in [Input::Broadcast, Input::Component] {
             let words = card_words(input);
             for what in ["title", "address", "playing", "connecting", "stopped", "paused", "live", "menu", "source", "input"] {
@@ -140,7 +137,9 @@ mod tests {
         assert_eq!(Input::of(crate::tv::GAME), Input::Component);
         assert_eq!(about_console("FREEDOOM"), about_console("FREEDOOM"));
         assert!(about_console("").starts_with(&format!("pimper\tclip\t{}\n", t::CLIP_CONSOLE.t())));
-        assert_eq!(about("BAD MONEY", 7), about("BAD MONEY", 7));
-        assert!(about("BAD MONEY", 7).starts_with("pimper\tclip\tBAD MONEY\npimper\trate\t"));
+        assert_eq!(about("BAD MONEY"), "pimper\tclip\tBAD MONEY\n");
+        // Its bit rate, in thousands, and from ten thousand in millions.
+        assert_eq!(rate(270), format!("pimper\trate\t{}\n", t::KBPS.with(&[("n", &270)])));
+        assert_eq!(rate(589_824), format!("pimper\trate\t{}\n", t::MBPS.with(&[("n", &590)])));
     }
 }

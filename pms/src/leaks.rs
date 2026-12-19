@@ -38,7 +38,7 @@ const OF_THE_PC: u64 = 40;
 const FADES_TO: u64 = 95;
 
 /// The notification service is out of the ordinary when it's written this much in `WINDOW`, or holds this much: Windows
-/// itself writes some 50 KB a notification (measured 2026-11-27), so this is thousands of them a minute, or something else.
+/// itself writes some 50 KB a notification, so this is thousands of them a minute, or something else.
 const WROTE_MUCH: u64 = 150 << 20;
 const HOLDS_MUCH: u64 = 1 << 30;
 const WINDOW: Duration = Duration::from_secs(60);

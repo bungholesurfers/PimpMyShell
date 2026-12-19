@@ -280,35 +280,41 @@ float3 earth_over(float3 c, float3 d, float px, float each) {
     float gap = sqrt(dot(to, to)), reach_ring = RING_RADIUS + RING_WIDTH;
     float3 way = earth_unit(PaintG.xyz * to.x + PaintH.xyz * to.y + PaintJ.xyz * to.z);
     float ring_cos = gap > reach_ring * 1.01 ? cos(min(asin(reach_ring / gap) + 2.0 * look, 3.14159265)) : -2.0;
-    if (dot(d, way) < ring_cos)
-        return earth_globe(c, d, px, each);
     float3 dd = earth_turned(d), a = RING_AXIS;
     float da = dot(dd, a);
-    if (ring_far_from(to, dd, da, look))
-        return earth_globe(c, d, px, each);
+    // The ring's two halves, where the look's near it (none: Earth alone). Each half, and Earth, asked for in one place, as the compiler
+    // writes them out again everywhere they're asked for.
     float4 h0 = float4(0, 0, 0, 0), h1 = float4(0, 0, 0, 0);
     float t0 = 0.0, t1 = 0.0, p0, p1;
-    if (abs(da) > 0.7) {
-        float t = dot(to, a) / da;
-        float3 q = eye + dd * t - RING_MIDDLE;
-        float3 flat_ = q - a * dot(q, a);
-        float3 u = dot(flat_, flat_) > 1e-12 ? earth_unit(flat_) : RING_EAST;
-        h0 = ring_half(eye, dd, u, cross(a, u), 0.0, sun, look, t0, p0);
-    } else {
-        float3 v = earth_unit(dd - a * da);
-        float3 u = cross(v, a);
-        float t = dot(to, v) / dot(dd, v);
-        float x = dot(eye + dd * t - RING_MIDDLE, u);
-        float seed = acos(clamp(x / RING_RADIUS, -1.0, 1.0));
+    if (!(dot(d, way) < ring_cos) && !ring_far_from(to, dd, da, look)) {
+        bool along = abs(da) > 0.7;
+        float3 u, v;
+        float seed;
+        if (along) {
+            float t = dot(to, a) / da;
+            float3 q = eye + dd * t - RING_MIDDLE;
+            float3 flat_ = q - a * dot(q, a);
+            u = dot(flat_, flat_) > 1e-12 ? earth_unit(flat_) : RING_EAST;
+            v = cross(a, u);
+            seed = 0.0;
+        } else {
+            v = earth_unit(dd - a * da);
+            u = cross(v, a);
+            float t = dot(to, v) / dot(dd, v);
+            float x = dot(eye + dd * t - RING_MIDDLE, u);
+            seed = acos(clamp(x / RING_RADIUS, -1.0, 1.0));
+        }
         h0 = ring_half(eye, dd, u, v, -seed, sun, look, t0, p0);
-        h1 = ring_half(eye, dd, u, v, seed, sun, look, t1, p1);
-        float apart = rem(p1 - p0 + 3.14159265, 6.28318531) - 3.14159265;
-        if (h0.x > 0.0 && abs(apart) * RING_RADIUS < look * t0)
-            h1 = float4(0, 0, 0, 0);
-    }
-    if (h1.x > 0.0 && t1 > t0) {
-        float4 hs = h0; h0 = h1; h1 = hs;
-        float ts = t0; t0 = t1; t1 = ts;
+        if (!along) {
+            h1 = ring_half(eye, dd, u, v, seed, sun, look, t1, p1);
+            float apart = rem(p1 - p0 + 3.14159265, 6.28318531) - 3.14159265;
+            if (h0.x > 0.0 && abs(apart) * RING_RADIUS < look * t0)
+                h1 = float4(0, 0, 0, 0);
+        }
+        if (h1.x > 0.0 && t1 > t0) {
+            float4 hs = h0; h0 = h1; h1 = hs;
+            float ts = t0; t0 = t1; t1 = ts;
+        }
     }
     float middle = far * dot(d, e);
     if (h0.x > 0.0 && t0 > middle)

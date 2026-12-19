@@ -1,6 +1,6 @@
 //! The engine's own tests don't build here (they need the original C), so what we changed in it is tested from POOM's program,
 //! which links it with the C functions it needs. Each of these took the game down, with Freedoom or with speed demos, before
-//! it was fixed (engine/NOTICE.md, 2026-11-18).
+//! it was fixed (engine/NOTICE.md).
 
 use std::sync::Mutex;
 
