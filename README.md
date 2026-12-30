@@ -9,7 +9,7 @@ Station's urine tank, live.
 **[Download it][releases]** · [What you get](#what-you-get) · [Is it safe?](#is-it-safe-what-does-it-change) ·
 [Everything else](#everything-else)
 
-![The meters beside the tray, a TV on its crab channel, and the TV's remote above it](assets/readme/taskbar.jpg)
+![The taskbar with its meters, a TV and a microwave. Above the TV, its remote and a big picture of what's on: an astronaut skating on the Moon](assets/readme/taskbar.jpg)
 
 ## Get it
 
@@ -48,6 +48,8 @@ update itself.
 - **A backdrop of your own** (blur, tint, grain), and buttons that glow in each app's color.
 - **A microwave.** It's a kitchen timer. It blinks 12:00 until you use it.
 
+![Channel 3's crab out on the taskbar, sitting on a meter. The sign on his TV says LOOKING FOR THE CORNER. The microwave is making noodles](assets/readme/crab.png)
+
 ### On TV
 
 Point at the set for its remote, and at a picture of what's on, big. Left alone, it changes channels by itself.
@@ -65,6 +67,8 @@ Point at the set for its remote, and at a picture of what's on, big. Left alone,
 | 401 | **P&D**, Pump & Dump: business news with a host who's wrong on purpose |
 | 1295 | [Captain Midnight](https://en.wikipedia.org/wiki/Captain_Midnight_broadcast_signal_intrusion) |
 
+![Nine pictures from the channels: a mouse DJ, the skate park, a crab selling flamingos, a stock tip, the weather, Freedoom, a stage shaped like a cat, Captain Midnight, and the crab](assets/readme/channels.jpg)
+
 **[What's on, channel by channel](docs/TV.md)**
 
 ### Twatch TV and Twaterama
@@ -72,6 +76,10 @@ Point at the set for its remote, and at a picture of what's on, big. Left alone,
 A Twatch TV plays whichever of your favorite Twitch channels is live, right there in the taskbar. There's no sign-in, and it's
 off until you turn it on. **Twaterama** is all of them at once: the sets fly up out of the taskbar and fill your screen, up to
 32 of them. **[How they work](docs/TWATCH.md)**
+
+![Twaterama: six TVs filling the screen edge to edge, mice singing on the biggest](assets/readme/twaterama.jpg)
+
+The other TVs come along too. These six are on our own channels.
 
 ### Good manners
 

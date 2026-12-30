@@ -7,7 +7,7 @@ members = ["pms-recon", "pms-tap", "pms-tap/dll", "pms-xaml", "pms-screen", "pms
 # One version for every crate - PimpMyShell's, which each exe and the TAP carry in their version resource, the
 # installer is named for, and the release's tag must match (cargo xtask, release.yml).
 [workspace.package]
-version = "0.1.12"
+version = "0.1.13"
 edition = "2024"
 license = "MIT"
 

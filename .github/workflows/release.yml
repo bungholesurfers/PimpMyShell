@@ -110,7 +110,10 @@ jobs:
 
       # Fat LTO over one codegen unit, optimised with the kept profile when there is one; no training here. ROCK is built with
       # the rest, by CMake and the runner's Visual Studio (rock.rs finds it, and says plainly if there's none), with no PGO.
+      # Two at a time: four of the big programs in fat LTO at once take more memory than the runner has.
       - name: Build
+        env:
+          CARGO_BUILD_JOBS: 2
         run: |
           if (Test-Path pgo\pms.profdata) {
             cargo xtask pgo-build
