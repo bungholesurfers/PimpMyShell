@@ -1,3 +1,8 @@
 # `cargo xtask <task>`: PimpMyShell's build tasks (xtask/). `cargo xtask help` lists them.
 [alias]
 xtask = "run --quiet --release -p xtask --"
+
+# A crate's new version waits a week before anything here takes it (what Cargo.lock has already stays): a bad one is mostly found, and pulled,
+# within days. One that can't wait: CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE=0 cargo update -p <crate> --precise <version>.
+[registry]
+global-min-publish-age = "7 days"

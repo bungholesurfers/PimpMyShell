@@ -44,29 +44,52 @@ language = "auto"
 # own counters, and the TVs, don't have it.
 # meter_top_users = false
 
-# While a game fills the screen and keeps your graphics card busy, the TVs show GAME ON and draw nothing, Twatch TVs make way, and
-# the console stops, unless you've played it since it started (then it rests). All come back when the game's over. On by default.
+# While a game fills the screen and keeps your graphics card busy, the TVs show GAME ON and draw nothing, Twatch TVs make way (they go
+# second to it, then drop to their smallest, and stop only when memory's nearly gone), and the console stops, unless you've played it since it started (then it rests). All come back when the game's over. On by default.
 # rest_for_games = false
 
 # While a window fills the screen the taskbar's on, so the taskbar can't be seen (a game, a video), the TVs stop drawing, the console
 # rests, and Twatch TVs with their sound off stop; ones with sound go on playing it. Back the moment the taskbar is. On by default.
 # rest_when_covered = false
 
+# When the internet goes out, the TVs go to snow and the cable guy pulls up on them: "BETWEEN 8 AND 5", what's wrong, and how long
+# it's been, with his work order in the Media Pimper; and a notification says so once it's back. A click on a TV, or its remote,
+# sends him away until the next time. To know what's wrong, PimpMyShell asks your own router whether it's there. On by default.
+# cable_guy = false
+
+# When something on your PC needs you, Captain Midnight breaks into the TVs about it for 14 seconds, as he did into HBO in 1986: a disk
+# that's nearly full (under 3% free, or under 2 GB), memory running out (95% for half a minute), a battery at 5%, or a program that's
+# stopped answering for 45 seconds. Once each time it happens, and not while you're playing a game or away. A click on a TV, or its
+# remote, cuts him off. On by default.
+# captain_midnight = false
+
+# Every few hours the crab on channel 3 climbs out of the TV and walks along the taskbar to your busiest meter. He sits on it for a while
+# (hopping, if it's hot; asleep, if there's nothing on), looks in on another if that's busier by then, and goes home; channel 3 has a sign
+# up meanwhile. Point at the meter he's on, and he runs home. By himself, he only comes out while you're there to see it, and not while
+# you're playing a game. `pms crab` lets him out. On by default.
+# crab_gets_out = false
+
+# Channel 1 plays a video to whatever your PC's playing, and its videos move to the music: a helper in a sandbox of its own,
+# pms-ears.exe, hears what comes out of your PC, never a microphone, and says only the beat, how loud it is and how high. Nothing it
+# hears is kept, or goes anywhere, and it's only there while a TV has a video on. Off, the videos go by the clock. On by default.
+# ph1_listens = false
+
 # A TV starting up (PimpMyShell starting, or a TV added) flips up through its channels, from tv_intro_from to tv_intro_to,
 # where Smart-o-Matic takes over: by default from Captain Midnight's 1295, round to the console on channel 304. Off, it comes on
-# where it was left, and as it was left. The channels: 2, 3, 4, 5, 37, 304, 401 and 1295. (The console was on 6 until 0.1.8: a 6 here is read as 304.)
+# where it was left, and as it was left. The channels: 1, 2, 3, 4, 5, 37, 99, 304, 401 and 1295. (The console was on 6 until 0.1.8: a 6 here is read as 304.)
 # tv_intro      = false
 # tv_intro_from = 1295
 # tv_intro_to   = 304
 
 # [smart_o_matic]: a TV left to wander its channels stays on each for as long as it's worth, and a random while more, so that no
 # two sets keep step; and on the PIMPBOX's channel 304 it then stays until the race or demo on the screen is over, five minutes
-# more at the most. As it comes:
+# more at the most, and on H$N, 99, until what's being sold has had its 24 seconds (it goes there less often than to the rest, as it does
+# to 1295). As it comes:
 #
 #   [smart_o_matic]
 #   wait_for_the_end = true                    # false: it leaves 304 when its time's up, in the middle of a race or not
 #   extra_percent    = 50                      # how much longer at random, up to, in percent of the channel's time: 0 to 200
-#   seconds = { 2 = 2, 3 = 22, 4 = 2, 5 = 69, 37 = 37, 304 = 67, 401 = 41, 1295 = 13 }
+#   seconds = { 1 = 48, 2 = 2, 3 = 22, 4 = 2, 5 = 84, 37 = 37, 99 = 24, 304 = 67, 401 = 69, 1295 = 13 }
 #                                              # each channel's time, in seconds (1 to 3600), by its number; one that isn't
 #                                              # said here stays as long as it does above
 
@@ -91,12 +114,16 @@ language = "auto"
 # restarted without asking. Off by default: a notification asks first, and offers to turn this on.
 # restart_leaks = true
 
+# Windows' own notification service (WpnUserService) can leak: once it's held over 1 GB of memory for half a minute, it's restarted, and
+# a notification tells you. false: you're only told.
+# restart_notification_service = false
+
 # A notification when Explorer has at least 10 old copies of our DLL and 300 MB of memory. Explorer only restarts if you ask.
 # notify_explorer = false
 
 # Software update. update_check: whether the daemon checks GitHub for a newer version by itself - a while
-# after each start (1 to 30 minutes), then every day or two - and downloads it; it installs only once you
-# say so. On by default, but the first run asks you first (a minute in), and checks nothing until you
+# after each start (1 to 30 minutes), then every day or two - and downloads it; it installs once you
+# say so, or by itself (update_itself). On by default, but the first run asks you first (a minute in), and checks nothing until you
 # answer: OK, or closing the question, is on; "No, don't check" is off. A check starts by reading
 # https://raw.githubusercontent.com/bungholesurfers/PimpMyShell/main/update/stable.txt (on the latest
 # channel, https://github.com/bungholesurfers/PimpMyShell/releases/latest).
@@ -104,6 +131,11 @@ language = "auto"
 # newest release published). Only installers signed with PimpMyShell's release key are ever run.
 # update_check   = true
 # update_channel = "stable"
+# update_itself: a new version takes over by itself, while you're away from the PC or at the next sign-in, if it's been approved for
+# that by hand (its signature is in the repository's update folder). If it doesn't work, the one before it comes back, with your
+# settings. Off, its installer is downloaded, and runs once you say so. Settings made new by an installed copy have it on from the start,
+# which the first run's question says; it's off where the file says nothing, and it does nothing while update_check is off.
+# update_itself  = true
 # update_warn: a notification, at most once a run, when checks by themselves can't be made (the download helper's
 # sandbox can't be) or none has worked for a week.
 # update_warn    = false
@@ -122,6 +154,7 @@ grain = 0.01
 
 # [hotmic]: wash the taskbar in a breathing color while any app has the microphone open.
 [hotmic]
+# enabled = false       # off, its settings kept
 color     = "#E53935"
 period_ms = 1600      # one breath; 0 = steady
 low       = 0.25      # opacity range of the breath
@@ -142,6 +175,11 @@ position  = "tray"    # where the "in use by" label goes: "tray", after the mete
 #                                              # or a flush the second it happens, for about 120 requests an hour instead of 4
 #   notify_went  = false                       # no notification when somebody on the station's gone (the tank's risen); they
 #                                              # come no more often than every quarter of an hour
+#   notify_pass  = false                       # no notification two minutes before the station goes over your house where you could
+#                                              # see it (worked out here, for the place THC's weather is for: none without one)
+#   bought       = ["tube_man", "flamingos"]   # what stands by PTV's skate park, from the shopping channel (99): "tube_man", "hot_tub",
+#                                              # "gold_crab", "flamingos", "duck", "safety_sign", "lawn_chair". None, unless
+#                                              # you've bought some
 #   notify_flush = false                       # no notification when the station empties its urine tank (a drain from 30% or
 #                                              # more reaching its bottom); on unless you say, while Number One's switched on
 #   bumps        = "often"                     # PTV's bumps, shows and ads on the channel: "often" (the whole clock, something every
@@ -151,6 +189,14 @@ position  = "tray"    # where the "in use by" label goes: "tray", after the mete
 #                                              # you'd see them: not on battery or while you're away), "quarterly" (the homage on the
 #                                              # hour and an ident on each quarter, nothing else; "hourly" is read as this) or "off".
 #                                              # `pms bump` plays one now
+
+# [shop]: what's been bought on H$N, the TV's shopping channel (99), that's no setting of its own. RETURN IT on the TV's remote takes it
+# out again.
+#
+#   [shop]
+#   bought        = ["big_chain", "one_bug"]   # "on_hold", "slow_cooker", "tour_shirts", "big_chain", "one_bug", "the_before",
+#                                              # "more_ram", "hydraulics", "tall_rat", "factory_film", "meter_reader",
+#                                              # "tank_miles", "stuck_pixel". None, unless you've bought some
 
 # [pimpbox]: the PIMPBOX, the console on TV channel 304, whatever game's in it. Each game's own settings are in a table of its own
 # ([poom], below; ROCK has none yet), their sandboxes in [sandbox] and the console's efficiency mode in [efficiency]. (Until 0.1.11,
@@ -212,10 +258,11 @@ position  = "tray"    # where the "in use by" label goes: "tray", after the mete
 #   check_seconds = 600                        # how often each favorite is looked at: in no order, spread out, never two at once
 #   check_extra_seconds = 300                  # plus a random wait of up to this for each, picked afresh each time
 #   media_controls = "never"                   # in Windows' media controls (volume flyout, lock screen, media keys): "never", "unmuted" or "playing"
-#   twaterama_quality = "720p60"               # in Twaterama every stream at least this well, and better where it's shown big enough: "720p60" or "1080p60"
-#   twaterama_key = ""                         # keys that open Twaterama from anywhere and leave it, as "Ctrl+Alt+T"; "" for none (keys taken from anywhere are taken from every other program)
-#   twaterama_view = "row"                     # how Twaterama shows the TVs as it opens: "row", "grid", "mosaic" or "float"; Tab switches, and the way it's left is kept here
+#   twaterama_quality = "720p60"               # in Twaterama every stream at least this well, better where it's shown big enough, and less only while the PC or the connection can't keep it up: "720p60" or "1080p60"
+#   twaterama_key = ""                         # keys that open Twaterama from anywhere, minimize it and bring it back, as "Ctrl+Alt+T"; "" for none (keys taken from anywhere are taken from every other program)
+#   twaterama_view = "mosaic"                  # how Twaterama shows the TVs as it opens: "row", "grid", "mosaic" or "float"; Tab switches, and the way it's left is kept here
 #   twaterama_favorites = true                 # Twaterama plays every live favorite it can, not only what the sets on the taskbar show; its switch changes it, kept here
+#   twaterama_most = 32                        # at most this many TwaTVs in Twaterama at once, up to 32, the taskbar's counted (they always come in): each is a stream of its own
 
 # The network settings live in a file of their own beside this one, pms-network.toml, so that this file can be shared without
 # them: a SOCKS5 proxy, and what goes through it (Settings > Network says what each sends where). Nothing goes through it until

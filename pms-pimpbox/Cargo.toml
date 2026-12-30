@@ -43,7 +43,10 @@ windows = { version = "0.62.2", features = [
 pms-res = { path = "../pms-res" }
 
 [profile.release]
-debug = true
+# As PimpMyShell's own Cargo.toml says why.
+debug = "line-tables-only"
+# The programs name where their code is ("./pms/src/tv.rs"), not the folders of the PC it was built on.
+trim-paths = "object"
 
 [lints.rust]
 # Set by `cargo xtask pgo-instrument`: an instrumented build, which writes its profile before going with its parent.

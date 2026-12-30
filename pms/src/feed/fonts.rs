@@ -20,6 +20,9 @@ use std::mem::ManuallyDrop;
 use std::rc::Rc;
 use std::sync::Mutex;
 
+use windows::Win32::Graphics::Direct2D::Common::{
+    D2D1_BEZIER_SEGMENT, D2D1_FIGURE_BEGIN, D2D1_FIGURE_END, D2D1_FILL_MODE, D2D1_PATH_SEGMENT, ID2D1SimplifiedGeometrySink, ID2D1SimplifiedGeometrySink_Impl,
+};
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_ISOLATED, DWRITE_FONT_METRICS, DWRITE_FONT_SIMULATIONS_NONE, DWRITE_FONT_STRETCH, DWRITE_FONT_STYLE, DWRITE_FONT_STYLE_ITALIC, DWRITE_FONT_STYLE_NORMAL,
     DWRITE_FONT_WEIGHT,
@@ -28,6 +31,7 @@ use windows::Win32::Graphics::DirectWrite::{
     IDWriteFactory5, IDWriteFontFace, IDWriteFontSetBuilder1, IDWriteTextFormat,
 };
 use windows::core::{BOOL, HSTRING, Interface, w};
+use windows_numerics::Vector2;
 
 use super::sans::Mask;
 
@@ -225,7 +229,7 @@ impl Fonts {
         let found = unsafe { f.face.GetGlyphIndices(&(c as u32), 1, &mut g) }.is_ok() && g != 0;
         let mut m = DWRITE_GLYPH_METRICS::default();
         let got = found && unsafe { f.face.GetDesignGlyphMetrics(&g, 1, &mut m, false) }.is_ok();
-        let out = got.then(|| (g, m.advanceWidth as f32 / f.units));
+        let out = got.then_some((g, m.advanceWidth as f32 / f.units));
         f.glyphs.insert(c, out);
         out
     }
@@ -411,6 +415,73 @@ pub(super) fn pick(cast: &'static Cast) -> Option<Font> {
 /// How far the pen goes for `c` in `font`, in ems; none if it hasn't the letter.
 pub(super) fn advance(font: Font, c: char) -> Option<f32> {
     with(|f| f.glyph(font.slot, c).map(|(_, a)| a))
+}
+
+/// Letter `c`'s outline, in ems: runs of points from its pen's place on the line it stands on, down as y goes, and how far the pen goes for it.
+/// None if the face hasn't the letter.
+pub(super) fn outline(font: Font, c: char) -> Option<(Runs, f32)> {
+    with(|f| {
+        let (g, wide) = f.glyph(font.slot, c)?;
+        let face = &f.loaded[font.slot].1.as_ref()?.face;
+        let runs = Rc::new(RefCell::new(Vec::new()));
+        let pen: ID2D1SimplifiedGeometrySink = Pen { runs: runs.clone(), at: Cell::new((0.0, 0.0)) }.into();
+        let (g, still) = (g, 0.0f32);
+        unsafe { face.GetGlyphRunOutline(1.0, &g, Some(&still), None, 1, false, false, &pen) }.ok()?;
+        drop(pen);
+        Some((runs.take(), wide))
+    })
+}
+
+/// An outline: runs of points, each back to its own first.
+type Runs = Vec<Vec<(f32, f32)>>;
+
+/// What DirectWrite draws an outline with: it writes down where it's been, a curve as a few lines.
+#[windows_core::implement(ID2D1SimplifiedGeometrySink)]
+struct Pen {
+    runs: Rc<RefCell<Runs>>,
+    at: Cell<(f32, f32)>,
+}
+
+/// How many lines a curve of a letter's is: a letter as tall as the screen's still round.
+const BENDS: usize = 8;
+
+impl ID2D1SimplifiedGeometrySink_Impl for Pen_Impl {
+    fn SetFillMode(&self, _: D2D1_FILL_MODE) {}
+
+    fn SetSegmentFlags(&self, _: D2D1_PATH_SEGMENT) {}
+
+    fn BeginFigure(&self, from: &Vector2, _: D2D1_FIGURE_BEGIN) {
+        self.at.set((from.X, from.Y));
+        self.runs.borrow_mut().push(vec![(from.X, from.Y)]);
+    }
+
+    fn AddLines(&self, points: *const Vector2, many: u32) {
+        let points = unsafe { std::slice::from_raw_parts(points, many as usize) };
+        if let (Some(run), Some(last)) = (self.runs.borrow_mut().last_mut(), points.last()) {
+            run.extend(points.iter().map(|p| (p.X, p.Y)));
+            self.at.set((last.X, last.Y));
+        }
+    }
+
+    fn AddBeziers(&self, curves: *const D2D1_BEZIER_SEGMENT, many: u32) {
+        for c in unsafe { std::slice::from_raw_parts(curves, many as usize) } {
+            let (p, a, b, q) = (self.at.get(), (c.point1.X, c.point1.Y), (c.point2.X, c.point2.Y), (c.point3.X, c.point3.Y));
+            if let Some(run) = self.runs.borrow_mut().last_mut() {
+                run.extend((1..=BENDS).map(|i| i as f32 / BENDS as f32).map(|t| {
+                    let u = 1.0 - t;
+                    let of = |p: f32, a: f32, b: f32, q: f32| u * u * u * p + 3.0 * u * u * t * a + 3.0 * u * t * t * b + t * t * t * q;
+                    (of(p.0, a.0, b.0, q.0), of(p.1, a.1, b.1, q.1))
+                }));
+            }
+            self.at.set(q);
+        }
+    }
+
+    fn EndFigure(&self, _: D2D1_FIGURE_END) {}
+
+    fn Close(&self) -> windows_core::Result<()> {
+        Ok(())
+    }
 }
 
 /// How much nearer (less than none) `b` goes to `a` before it in `font` than their widths say, in ems.

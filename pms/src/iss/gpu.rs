@@ -449,6 +449,24 @@ mod tests {
                 }
             }
         }
+        // From the park on the Moon with the Sun half behind it and all gone, on the 31st of December 2028: the red ring round it, from far off
+        // and in the eclipse camera's telephoto. (Dark but for that: held to it closely.)
+        for minutes in [15 * 60 + 5, 16 * 60 + 50] {
+            let sky = super::super::moon::Sky::at((1_861_833_600i64 + minutes * 60) as f64);
+            for (fov, fine) in [(34.0, false), (34.0, true), (4.6, true)] {
+                let cam = sc.cam([0.0; 3], sky.earth, fov);
+                let paint = Paint::Sky { cam, earth: Some(sky.globe), fine, stars: false };
+                let cpu = bytes(Frame::new(sc.rw, sc.rh, paint).halved(sc.w, sc.h));
+                let on = bytes(drawing_with(&mut gpu, || Frame::new(sc.rw, sc.rh, paint).halved(sc.w, sc.h)));
+                // Red, and bright once the Sun's all gone; coming up before that.
+                let reddest = cpu.chunks(4).filter(|p| p[2] > p[0].saturating_mul(2)).map(|p| p[2]).max().unwrap_or(0);
+                println!("an eclipse, {minutes}, {fov}, fine {fine}: its ring's red is {reddest}");
+                assert!(reddest > if minutes > 16 * 60 { 100 } else { 20 }, "a red ring, {minutes}, {fov}: {reddest}");
+                let (over, mean) = compare(&cpu, &on, 24);
+                assert!(over < 0.003 && mean < 0.5, "an eclipse, {minutes}, {fov}, fine {fine}: {:.2}% off by more than 24, {mean:.2} on average", over * 100.0);
+                painted += 1;
+            }
+        }
         println!("Earth, {painted} skies: at worst {:.3}% of a picture's pixels off by more than 60, {worst_mean:.3} on average", worst_over * 100.0);
         assert_eq!(gpu.as_ref().map(|g| g.counts()), Some((painted, 0)), "each painted by the graphics card");
     }

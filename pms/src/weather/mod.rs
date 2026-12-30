@@ -13,22 +13,28 @@
 //!   minutes, the text forecast hourly, by way of pms-fetch (`Use::Weather`, on the settings' Network page).
 
 pub mod model;
-mod nws;
-mod openmeteo;
+pub(crate) mod nws;
+pub(crate) mod openmeteo;
 pub mod place;
 mod poll;
 
 pub use model::{Alert, Current, Day, Hour, Period, Sky, Units, Weather};
 pub use openmeteo::{Found, MOST_FOUND, SEARCH_LENGTH};
+pub(crate) use poll::whereabouts;
 pub use poll::{follow, units_of};
 
 use std::sync::{Arc, Mutex};
 
 static LATEST: Mutex<Option<Arc<Weather>>> = Mutex::new(None);
 
-/// The latest weather fetched, if there is any.
+/// The latest weather fetched, if there is any: without the station's pass once that's over, which was put in with it.
 pub fn latest() -> Option<Arc<Weather>> {
-    LATEST.lock().ok()?.clone()
+    let mut latest = LATEST.lock().ok()?;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    if let Some(w) = latest.as_mut().filter(|w| w.over.is_some_and(|(pass, _)| pass.ends <= now)) {
+        Arc::make_mut(w).over = None;
+    }
+    latest.clone()
 }
 
 /// Keeps `w` as the latest, for whatever draws next.

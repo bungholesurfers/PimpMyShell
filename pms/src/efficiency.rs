@@ -8,12 +8,15 @@
 //! - **The daemon**, as soon as it's read its settings, and again whenever they change.
 //! - **The helpers**, each as it's started (pms-spawn sets it before the helper runs any of its own code): pms-fetch,
 //!   Streamlink, and the PIMPBOX's games and demos being looked at.
-//! - **Twatch TV's players**, as they're started, and again when the settings change.
+//! - **Twatch TV's players**, as they're started, and again when the settings change; but not while Twaterama's open.
 //! - **The PIMPBOX and its game**, by the console itself, which knows when its window's open: by default, while it's closed.
 //!   A game you're playing is Windows' to decide, as it would be any other.
 //!
 //! Each asks too that the finer timers it, or something in it, might ask for are ignored, so that Windows doesn't wake the
 //! processor more often for them; but for the players, where Windows' own media stack may want them.
+//!
+//! Apart from that, and whatever the settings say of it: while other programs want the PC (others.rs), what draws pictures, the players
+//! and the studio, goes behind them, on the processors and on the graphics card (`behind`, `put`).
 
 use std::sync::RwLock;
 
@@ -51,6 +54,36 @@ pub fn flags(part: Part) -> u32 {
 /// The same, as these settings say.
 pub fn flags_in(config: &Config, part: Part) -> u32 {
     flags_of(&config.efficiency.clone().unwrap_or_default(), part)
+}
+
+/// `power`, and behind everybody else's programs while they want the PC.
+pub fn behind(power: u32) -> u32 {
+    if crate::pressure::way() > crate::others::Way::Clear { power | power::BEHIND } else { power }
+}
+
+/// How the studio is just now: as the settings have the daemon, whose the TVs were; but not in efficiency mode while the Media Pimper's
+/// `up`, which is somebody watching sixty frames a second. And behind others, if they want the PC.
+pub fn studio(up: bool) -> u32 {
+    behind(if up { power::WINDOWS } else { flags(Part::Daemon) })
+}
+
+/// Puts `child` as `power` has it, from now on, and in the same place in the line for the graphics card: whether that's been done too.
+/// It can't be for a program that hasn't anything on a card yet, and is worth asking again.
+pub fn put(child: &pms_spawn::Child, power: u32) -> bool {
+    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    // Windows' own names for them: D3DKMT_SCHEDULINGPRIORITYCLASS_BELOW_NORMAL and _NORMAL.
+    let class = if power & power::BEHIND != 0 { 1 } else { 2 };
+    static ENTRY: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    // Looked for by name, so that a Windows without it is only one where the card's shared out as ever.
+    let entry = ENTRY.get_or_init(|| unsafe {
+        let gdi = LoadLibraryW(windows_core::w!("gdi32.dll")).ok()?;
+        GetProcAddress(gdi, windows_core::s!("D3DKMTSetProcessSchedulingPriorityClass")).map(|entry| entry as usize)
+    });
+    child.set_power(power);
+    entry.is_none_or(|entry| {
+        let set = unsafe { std::mem::transmute::<usize, unsafe extern "system" fn(windows::Win32::Foundation::HANDLE, i32) -> i32>(entry) };
+        unsafe { set(windows::Win32::Foundation::HANDLE(child.handle()), class) == 0 }
+    })
 }
 
 fn flags_of(e: &Efficiency, part: Part) -> u32 {

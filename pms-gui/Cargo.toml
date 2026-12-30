@@ -7,7 +7,7 @@ license.workspace = true
 [dependencies]
 pms = { path = "../pms" }
 pms-tap = { path = "../pms-tap" }
-eframe = "0.37"
+eframe = "0.38"
 pms-ui = { path = "../pms-ui" }
 windows-reactor = "0.100"
 windows-core = "0.62.2"

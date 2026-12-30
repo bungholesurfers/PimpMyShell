@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use pms::config::{self, Agg, Config, CounterSpec, Exprs, Max, MeterSpec, Toasts};
+use pms::config::{self, Agg, Config, CounterSpec, MeterSpec, Toasts};
 use pms::update::Status;
 
 use crate::copy;
@@ -227,8 +227,20 @@ pub struct Model {
     /// What's wrong with the file. While there is something, nothing here is saved: it's someone's work.
     pub problem: Option<pms::problem::Problem>,
     pub daemon_running: bool,
+    /// What came of asking it to stop, from the thread that sees to it (`stop_daemon`), for the next look to say; and whether that's still
+    /// at it.
+    stopping: Arc<Mutex<Option<(String, bool)>>>,
+    is_stopping: Arc<std::sync::atomic::AtomicBool>,
     /// What the last sample card asked for came to (`try_card`), and whether that's that it couldn't be asked for.
     pub card_note: (String, bool),
+    /// What asking the daemon for the cable guy came to (`try_cable_guy`), and whether that's that he couldn't be asked for: said by the
+    /// thread that asks again, where it wasn't at once (`ask_for`).
+    pub cable_guy_note: Arc<Mutex<(String, bool)>>,
+    /// And for Captain Midnight, and the crab.
+    pub captain_midnight_note: Arc<Mutex<(String, bool)>>,
+    pub crab_note: Arc<Mutex<(String, bool)>>,
+    /// What asking the daemon for the microwave came to (`put_microwave_out`), and whether that's that it couldn't be asked for.
+    pub microwave_note: (String, bool),
     /// What asking the daemon for NOVIDEO's window came to, if it couldn't (`open_novideo`).
     pub novideo_note: String,
     pub autostart: String,
@@ -343,7 +355,13 @@ impl Model {
             message,
             problem,
             daemon_running: false,
+            stopping: Arc::default(),
+            is_stopping: Arc::default(),
             card_note: Default::default(),
+            cable_guy_note: Arc::default(),
+            captain_midnight_note: Arc::default(),
+            crab_note: Arc::default(),
+            microwave_note: (String::new(), false),
             novideo_note: String::new(),
             autostart: String::new(),
             last_log: String::new(),
@@ -378,6 +396,9 @@ impl Model {
 
     pub fn poll_daemon(&mut self) {
         self.daemon_running = pms::daemon::running();
+        if let Some(said) = self.stopping.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
+            self.message = said;
+        }
         // What a daemon that's gone was asked says nothing about the next one.
         if !self.daemon_running {
             self.card_note = Default::default();
@@ -586,6 +607,12 @@ impl Model {
         }
     }
 
+    /// Takes in what's in the file now, if that's changed, before something's set here that's to be saved whatever it was: as a save
+    /// lets the file win over what's here (`follow_disk`).
+    pub fn take_in(&mut self) {
+        self.follow_disk();
+    }
+
     /// Saves now, without waiting for edits to settle.
     pub fn save_now(&mut self) {
         (self.edited_at, self.settle) = (Some(Instant::now() - SAVE_AFTER), SAVE_AFTER);
@@ -595,11 +622,11 @@ impl Model {
     /// Starts a check (and, for the installed copy, the download) on a thread of its own.
     pub fn start_check(&mut self, ask: pms::update::Ask) {
         pms::net::follow(&self.config);
-        let shared = self.update.clone();
+        let (shared, settings) = (self.update.clone(), self.path.clone());
         *shared.lock().unwrap() = Update::Checking;
         std::thread::spawn(move || {
             let progress = |done, total| *shared.lock().unwrap() = Update::Downloading(done, total);
-            let result = pms::update::check(ask, &progress);
+            let result = pms::update::check(ask, &settings, &progress);
             *shared.lock().unwrap() = match result {
                 Ok(s) => Update::Done(s),
                 Err(e) => Update::Failed(e),
@@ -783,6 +810,7 @@ impl Model {
             Helper::Novideo => b.novideo = on,
             Helper::Studio => b.studio = on,
             Helper::Twaterama => b.twaterama = on,
+            Helper::Ears => b.ears = on,
         }
     }
 
@@ -820,6 +848,14 @@ impl Model {
     /// Number One's settings, on the TV page.
     pub fn iss(&mut self) -> &mut pms::config::Iss {
         self.config.iss.get_or_insert_with(Default::default)
+    }
+
+    /// Sends back `name`, bought on the TV's shopping channel. With nothing left of it, there's nothing in the settings about it.
+    pub fn send_back(&mut self, name: &str) {
+        if let Some(shop) = &mut self.config.shop {
+            shop.bought.retain(|b| b != name);
+        }
+        self.config.shop.take_if(|s| s.bought.is_empty());
     }
 
     /// Smart-o-Matic's knobs, on the TV page.
@@ -979,7 +1015,7 @@ impl Model {
 
     /// Whether anything is switched on to go through the proxy.
     pub fn uses_proxy(&self) -> bool {
-        self.config.network.as_ref().is_some_and(|n| n.live_checks || n.iss || n.weather || n.streams || n.updates || n.downloads)
+        self.config.network.as_ref().is_some_and(pms::config::Network::sends_any)
     }
 
     /// Tries the proxy that's applied, on a thread of its own: one small request to GitHub, which every update check makes too.
@@ -990,16 +1026,19 @@ impl Model {
             return;
         };
         *note.lock().unwrap() = s::MODEL_TRYING.t().into();
-        // Which helpers are sandboxed goes along: following this mustn't take the settings' own pms-fetch out of its sandbox.
-        let sandbox = self.config.sandbox.clone();
+        // Which helpers are sandboxed goes along: following this mustn't take the settings' own pms-fetch out of its sandbox. And
+        // the settings as they are, to follow again after.
+        let (sandbox, real) = (self.config.sandbox.clone(), self.config.clone());
         std::thread::spawn(move || {
-            let config = pms::config::parse(&format!("[network]\nproxy = \"{}\"\n", proxy.replace(['"', '\\'], ""))).ok().map(|c| pms::config::Config { sandbox, ..c });
+            let config = pms::config::parse(&format!("[network]\nproxy = \"{}\"\nupdates = true\n", proxy.replace(['"', '\\'], ""))).ok().map(|c| pms::config::Config { sandbox, ..c });
             let said = match config {
                 Some(config) => {
                     let began = Instant::now();
                     pms::net::follow(&config);
                     // By way of pms-fetch.exe, as the real thing goes: in its sandbox, if it has one.
-                    match pms::fetch::fetch(pms::net::Use::Updates, pms::fetch::Kind::Head, pms::update::STABLE_URL, Duration::from_secs(20), 0, 0) {
+                    let got = pms::fetch::fetch(pms::net::Use::Updates, pms::fetch::Kind::Head, pms::update::STABLE_URL, Duration::from_secs(20), 0, 0);
+                    pms::net::follow(&real);
+                    match got {
                         Ok(got) if (200..300).contains(&got.status) => s::MODEL_PROXY_WORKS.with(&[("ms", &began.elapsed().as_millis())]),
                         Ok(got) => s::MODEL_PROXY_ANSWERED.with(&[("status", &got.status)]),
                         Err(e) => s::MODEL_DIDNT_WORK.with(&[("why", &e)]),
@@ -1013,8 +1052,7 @@ impl Model {
 
     /// Every use through the proxy, or none.
     pub fn all_through_proxy(&mut self, on: bool) {
-        let n = self.network();
-        (n.live_checks, n.iss, n.weather, n.streams, n.updates, n.downloads) = (on, on, on, on, on, on);
+        self.network().send_all(on);
     }
 
     /// Looks for places called what's been typed, on a thread of its own, by way of pms-fetch as the settings now have it (the
@@ -1100,6 +1138,51 @@ impl Model {
         };
     }
 
+    /// Asks the daemon for somebody by `ask`: `coming` goes in `note`, or `cant`. One who's only just been switched on can't be asked for till
+    /// the daemon's read that, so while it runs he's asked for again for a couple of seconds, on a thread of its own.
+    fn ask_for(&mut self, note: Arc<Mutex<(String, bool)>>, ask: fn() -> Result<(), String>, coming: s::Id, cant: s::Id) {
+        self.save_now();
+        let say = move |note: &Mutex<(String, bool)>, comes: bool| {
+            *note.lock().unwrap() = if comes { (coming.t().into(), false) } else { (cant.t().into(), true) };
+        };
+        let comes = ask().is_ok();
+        if comes || !pms::daemon::running() {
+            say(&note, comes);
+            return;
+        }
+        *note.lock().unwrap() = Default::default();
+        std::thread::spawn(move || {
+            let comes = (0..20).any(|_| {
+                std::thread::sleep(Duration::from_millis(100));
+                ask().is_ok()
+            });
+            say(&note, comes);
+        });
+    }
+
+    /// Asks the daemon for the cable guy (the TV page's button): it pretends the internet's out for a while.
+    pub fn try_cable_guy(&mut self) {
+        self.ask_for(self.cable_guy_note.clone(), pms::outage::ask_daemon, s::CABLE_GUY_COMING, s::CABLE_GUY_CANT);
+    }
+
+    /// Asks the daemon for Captain Midnight (the TV page's button), about something made up.
+    pub fn try_captain_midnight(&mut self) {
+        self.ask_for(self.captain_midnight_note.clone(), pms::trouble::ask_daemon, s::CAPTAIN_MIDNIGHT_COMING, s::CABLE_GUY_CANT);
+    }
+
+    /// Asks the daemon to let the crab out.
+    pub fn try_crab(&mut self) {
+        self.ask_for(self.crab_note.clone(), pms::crab::ask_daemon, s::CRAB_GETS_OUT_COMING, s::CRAB_GETS_OUT_CANT);
+    }
+
+    /// Has the microwave put out on the taskbar.
+    pub fn put_microwave_out(&mut self) {
+        self.microwave_note = match pms::microwave::ask_daemon("") {
+            Ok(()) => (s::MICROWAVE_COMING.t().into(), false),
+            Err(_) => (s::MICROWAVE_CANT.t().into(), true),
+        };
+    }
+
     /// What the TV page says of Jetsung Wang's jacket: what it reflects, as NOVIDEO's files say.
     pub fn novideo_status(&self) -> String {
         match pms::novideo::status() {
@@ -1138,21 +1221,34 @@ impl Model {
         matches!(*self.update.lock().unwrap(), Update::Checking | Update::Downloading(..))
     }
 
-    /// Starts the daemon (pmsd.exe beside this exe) with this config.
+    /// Starts the daemon (the installed pmsd.exe, whichever version of it then runs) with this config.
     pub fn start_daemon(&mut self) {
-        let exe = std::env::current_exe().map(|p| p.with_file_name("pmsd.exe"));
-        self.message = match exe.and_then(|exe| std::process::Command::new(exe).arg(&self.path).spawn()) {
+        self.message = match pms::versions::pmsd().and_then(|exe| std::process::Command::new(exe).arg(&self.path).spawn()) {
             Ok(_) => (s::MODEL_STARTING.t().into(), false),
             Err(e) => (s::MODEL_COULDNT_START.with(&[("why", &e)]), true),
         };
     }
 
-    /// Asks the daemon to stop (it puts the stock taskbar back).
+    /// Asks the daemon to stop (it puts the stock taskbar back), and sees to it that it does: one that isn't answering is ended. On a
+    /// thread of its own, as that can take most of a minute.
     pub fn stop_daemon(&mut self) {
-        self.message = match pms::daemon::stop() {
-            Ok(_) => (s::MODEL_STOPPING.t().into(), false),
-            Err(e) => (e, true),
-        };
+        use std::sync::atomic::Ordering;
+        if self.is_stopping.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        self.message = (s::MODEL_STOPPING.t().into(), false);
+        let (said, at_it) = (self.stopping.clone(), self.is_stopping.clone());
+        std::thread::spawn(move || {
+            let say = |text: String, wrong: bool| *said.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((text, wrong));
+            match pms::daemon::stop_for_good(|| say(s::MODEL_NOT_ANSWERING.t().into(), true)) {
+                Ok(pms::daemon::Stopped::Itself) => say(s::MODEL_STOPPED.t().into(), false),
+                Ok(pms::daemon::Stopped::Ended) => say(s::MODEL_ENDED.t().into(), false),
+                // It had gone by itself already.
+                Err(_) if !pms::daemon::running() => say(s::MODEL_STOPPED.t().into(), false),
+                Err(e) => say(s::MODEL_COULDNT_STOP.with(&[("why", &e)]), true),
+            }
+            at_it.store(false, Ordering::Release);
+        });
     }
 
     /// Start at sign-in, on or off.
@@ -1265,6 +1361,7 @@ impl Model {
     /// Installs a downloaded version (the installer runs silently, then PimpMyShell starts again if it was running):
     /// this window closes for it, and the installer opens it again.
     pub fn install(&mut self, path: &std::path::Path, version: &str, sha256: &str) {
+        self.save_now();
         match pms::update::install(path, version, sha256, true) {
             Ok(()) => std::process::exit(0),
             Err(e) => self.message = (e, true),
@@ -1354,7 +1451,7 @@ impl Model {
                     (t.pictures, t.metered_pictures) = (d.pictures, d.metered_pictures);
                 }
             }
-            // Whether to check at all is consent, not a setting: only its owner changes that.
+            // Whether to check at all, and to install what's found, is consent, not a setting: only its owner changes that.
             Section::Updates => (c.update_channel, c.update_warn) = (b.update_channel, b.update_warn),
             Section::Meters => c.meters = b.meters,
             Section::Counters => *counters = self.baseline_rows(),
@@ -1406,7 +1503,10 @@ impl Model {
         let c = &self.config;
         let mut kept = Vec::new();
         match section {
-            Section::Updates if c.update_check.is_some() => kept.push(copy::setting("update_check").0),
+            Section::Updates => {
+                let chosen = [("update_check", c.update_check.is_some()), ("update_itself", c.update_itself)];
+                kept.extend(chosen.into_iter().filter(|(_, chosen)| *chosen).map(|(id, _)| copy::setting(id).0));
+            }
             Section::Twatch if c.twatch.as_ref().is_some_and(|t| !t.favorites.is_empty()) => kept.push(s::MODEL_YOUR_FAVORITES.t()),
             Section::Hotmic if c.hotmic.as_ref().is_some_and(|h| !h.ignore.is_empty()) => kept.push(copy::setting("hotmic.ignore").0),
             Section::Toasts => match &c.toasts {
@@ -1513,7 +1613,7 @@ impl Model {
     /// What's along the taskbar, in its order: the meters together, where the first of them is; each TV and Twatch TV; and the
     /// Hot Mic's label at whichever end it goes, while it's on.
     pub fn widgets(&self) -> Vec<Widget> {
-        let mic = self.config.hotmic.is_some().then(|| self.config.mic_position() == "start");
+        let mic = self.config.hotmic().is_some().then(|| self.config.mic_position() == "start");
         let mut out = Vec::new();
         if mic == Some(true) {
             out.push(Widget::Mic);
@@ -1607,24 +1707,10 @@ impl Model {
     /// Puts shipped meter `label` back, after the shipped meter before it that you still have (with the counters it
     /// reads, should they be gone too). Returns where it went.
     pub fn restore_meter(&mut self, label: &str) -> Option<usize> {
-        let shipped = self.baseline.meters.iter().position(|b| b.label.eq_ignore_ascii_case(label))?;
-        let meter = self.baseline.meters[shipped].clone();
-        let at = self.baseline.meters[..shipped]
-            .iter()
-            .rev()
-            .find_map(|b| self.config.meters.iter().position(|m| m.label.eq_ignore_ascii_case(&b.label)))
-            .map_or(0, |i| i + 1);
-        let max = |m: &Option<Max>| match m {
-            Some(Max::Expr(e)) => e.clone(),
-            _ => String::new(),
-        };
-        let mut reads = meter.expr.as_ref().map(Exprs::list).unwrap_or_default();
-        reads.extend([max(&meter.max), max(&meter.show_above)]);
-        reads.extend(meter.show_when.iter().map(|w| w.expr.clone()));
-        let names: Vec<&str> = reads.iter().flat_map(|e| e.split(|c: char| !c.is_alphanumeric() && c != '_')).collect();
-        for (name, spec) in &self.baseline.counters {
-            if names.contains(&name.as_str()) && !self.counters.iter().any(|r| r.name == *name) {
-                self.counters.push(counter_row(name, spec));
+        let config::Shipped { at, meter, counters } = config::as_it_ships(&self.config, label)?;
+        for (name, spec) in counters {
+            if !self.counters.iter().any(|r| r.name == name) {
+                self.counters.push(counter_row(&name, &spec));
             }
         }
         self.config.meters.insert(at, meter);
@@ -1870,10 +1956,11 @@ mod tests {
     fn a_reset_leaves_your_choices_alone_and_says_so() {
         let mut m = on_file("kept");
         m.config.update_check = Some(false);
+        m.config.update_itself = true;
         m.config.update_channel = "latest".into();
         assert!(m.warning(Section::Updates).contains("won't change"), "{}", m.warning(Section::Updates));
         m.reset(Section::Updates);
-        assert_eq!(m.config.update_check, Some(false), "consent stays");
+        assert_eq!((m.config.update_check, m.config.update_itself), (Some(false), true), "consent stays");
         assert_eq!(m.config.update_channel, m.baseline.update_channel);
         assert!(m.message.0.contains("Not changed"), "{}", m.message.0);
 
@@ -1917,7 +2004,7 @@ mod tests {
         assert!(!config::to_toml(&m.current()).unwrap().contains("sandbox"), "and saved, the file wouldn't say it again");
         // One let out is a change, and the only one; put back, it's as it ships, and the file has nothing to say of it.
         m.set_sandbox(Helper::Poom, false);
-        assert_eq!(Helper::ALL.map(|helper| m.sandbox(helper)), [(true, true), (true, true), (true, true), (false, true), (true, true), (true, true), (true, true), (true, true)]);
+        assert_eq!(Helper::ALL.map(|helper| m.sandbox(helper)), [(true, true), (true, true), (true, true), (false, true), (true, true), (true, true), (true, true), (true, true), (true, true)]);
         assert!(config::to_toml(&m.current()).unwrap().contains("[sandbox]\npoom = false\n"));
         let usual = m.sandbox(Helper::Poom).1;
         m.set_sandbox(Helper::Poom, usual);

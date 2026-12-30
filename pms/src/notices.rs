@@ -64,6 +64,9 @@ pub struct Notice {
     pub brief: bool,
 }
 
+/// What the notices about Windows' own notification service are known by.
+pub const SERVICE: &str = "notification service";
+
 /// What the news of favorites going live is known by.
 pub const FAVORITE_LIVE: &str = "favorite live";
 
@@ -122,11 +125,20 @@ pub fn console_spared() -> Notice {
 /// What the news of ATTRACT stopping is known by. A key that starts `pimpbox ` is the PIMPBOX's (`Notice::pimpbox`).
 pub const ATTRACT_STOPPED: &str = "pimpbox attract";
 
+/// What the news of the station going over your house is known by.
+const ISS_OVER: &str = "iss over";
+
 impl Notice {
     /// It's the PIMPBOX telling you (ATTRACT's stopped), not PimpMyShell: its card has the PIMPBOX's name and mark on it, as
     /// PTV's has PTV's. By its key, `pimpbox ...`.
     pub fn pimpbox(&self) -> bool {
         self.key.starts_with("pimpbox ")
+    }
+
+    /// The logs say nothing of it, not even that it came: when the station goes over a house says about where the house is, and what comes
+    /// from the shop says what was bought there.
+    pub fn unlogged(&self) -> bool {
+        [ISS_OVER, CLAIM, METERS_READ, MILES].contains(&self.key)
     }
 }
 
@@ -150,6 +162,51 @@ pub fn attract_stopped(played: bool, game: &str) -> Notice {
         opens: None,
         reveal: None,
         hint: t::ATTRACT_HINT.t().into(),
+        again: None,
+        brief: true,
+    }
+}
+
+/// What the news of the internet being back is known by.
+pub const CABLE_BACK: &str = "internet back";
+
+/// The internet's back, after `seconds`: how long it was out and, if it was found, what was wrong.
+pub fn cable_back(seconds: i64, why: Option<crate::outage::Why>) -> Notice {
+    use crate::outage::Why;
+    let minutes = (seconds + 30) / 60;
+    let long = match minutes {
+        ..2 => t::CABLE_MINUTE.t().to_string(),
+        2..60 => t::CABLE_MINUTES.with(&[("n", &minutes)]),
+        _ => t::CABLE_HOURS.with(&[("h", &(minutes / 60)), ("m", &(minutes % 60))]),
+    };
+    let was = why.map(|w| {
+        match w {
+            Why::Cable => t::CABLE_WAS_CABLE,
+            Why::Wifi => t::CABLE_WAS_WIFI,
+            Why::Address => t::CABLE_WAS_ADDRESS,
+            Why::Router => t::CABLE_WAS_ROUTER,
+            Why::SignIn => t::CABLE_WAS_SIGN_IN,
+            Why::Dns => t::CABLE_WAS_DNS,
+            Why::Theirs => t::CABLE_WAS_THEIRS,
+        }
+        .t()
+    });
+    let body = t::CABLE_BODY.with(&[("long", &long)]);
+    Notice {
+        key: CABLE_BACK,
+        title: t::CABLE_TITLE.t().into(),
+        body: was.map_or_else(|| body.clone(), |was| format!("{body} {was}")),
+        heading: t::CABLE_HEADING.t().into(),
+        detail: t::CABLE_DETAIL.t().into(),
+        fix: None,
+        keep_native: false,
+        also: None,
+        ptv: false,
+        scene: None,
+        face: None,
+        opens: None,
+        reveal: None,
+        hint: t::CABLE_HINT.t().into(),
         again: None,
         brief: true,
     }
@@ -194,6 +251,133 @@ pub fn rock_software(f: &crate::rock::Fallback) -> Notice {
         hint: t::ROCK_SOFTWARE_HINT.t().into(),
         again: None,
         brief: false,
+    }
+}
+
+/// What the first claim for a meteor's known by.
+pub const CLAIM: &str = "claim";
+
+/// And the meter reader's card, and the station's tank's miles.
+pub const METERS_READ: &str = "meters-read";
+pub const MILES: &str = "tank-miles";
+
+/// The first claim's been paid, for whoever bought cover on the shopping channel (shop/). The rest are told of there.
+pub fn claim() -> Notice {
+    use crate::lang::shop as t;
+    from_the_shop(CLAIM, t::CLAIM_TITLE.t().into(), t::CLAIM_TEXT.t().into())
+}
+
+/// Something that was bought there has news: said once, and there's nothing to do about it.
+pub(crate) fn from_the_shop(key: &'static str, title: String, body: String) -> Notice {
+    Notice {
+        key,
+        title,
+        hint: body.clone(),
+        body,
+        heading: String::new(),
+        detail: String::new(),
+        fix: None,
+        keep_native: false,
+        also: None,
+        ptv: false,
+        scene: None,
+        face: None,
+        opens: None,
+        reveal: None,
+        again: None,
+        brief: true,
+    }
+}
+
+/// What the microwave's DING is known by, and what a click on it does: takes out what's done (the daemon, microwave/mod.rs).
+pub const MICROWAVE: &str = "microwave";
+pub const MICROWAVE_OPEN: &str = "pms:microwave";
+
+/// The microwave's done, as `title` and `body` say, with a picture of what came out: up to three times for each thing that's been in it.
+pub fn microwave(title: &str, body: &str, plate: Option<std::path::PathBuf>) -> Notice {
+    Notice {
+        key: MICROWAVE,
+        title: title.into(),
+        body: body.into(),
+        heading: title.into(),
+        detail: body.into(),
+        fix: None,
+        keep_native: false,
+        also: None,
+        ptv: false,
+        scene: None,
+        face: plate,
+        opens: Some(MICROWAVE_OPEN.into()),
+        reveal: None,
+        hint: t::MICROWAVE_HINT.t().into(),
+        again: None,
+        brief: false,
+    }
+}
+
+/// What the news of PimpMyShell's own updates is known by. Upgrayedd brings it: his card has his name, him and his plate on it.
+pub const UPGRAYEDD: &str = "upgrayedd";
+/// What a click on it does when there's a version to install: asks, as the tray's menu does (tray.rs).
+pub const UPGRAYEDD_OPEN: &str = "pms:install";
+
+/// What he has to say, each about a version.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Upgrayedd<'a> {
+    /// It's downloaded and verified.
+    Ready(&'a str),
+    /// It's in place beside this one, and takes over by itself once nobody would notice; or when it's clicked.
+    Waiting(&'a str),
+    /// It took over, didn't work here, and this one's back.
+    WentBack { version: &'a str, settings: bool },
+    /// It's out, and this copy can't install it.
+    Out(&'a str),
+    /// It didn't install the last time.
+    Stuck(&'a str),
+    /// The newest there is, on the latest channel or on stable, and this one's it: a check that was asked for.
+    UpToDate { newest: &'a str, latest: bool },
+    /// It's this one, since just now.
+    Been(&'a str),
+}
+
+pub fn upgrayedd(news: Upgrayedd) -> Notice {
+    use crate::lang::{daemon as says, update as u};
+    let have = crate::version::CURRENT;
+    // In a Windows notification, where that's all there is, it's said plainly: there's nobody on it to say it.
+    let mut fix = None;
+    let (title, body, hint, opens) = match news {
+        Upgrayedd::Ready(version) => (says::READY_TITLE.with(&[("version", &version)]), u::HIS_READY.t().into(), says::READY_TEXT.t().into(), Some(UPGRAYEDD_OPEN.to_string())),
+        Upgrayedd::Waiting(version) => (u::HIS_WAITING_TITLE.with(&[("version", &version)]), u::HIS_WAITING.t().into(), u::HIS_WAITING_HINT.t().into(), Some(UPGRAYEDD_OPEN.to_string())),
+        Upgrayedd::WentBack { version, settings } => {
+            let hint = if settings { u::HIS_WENT_BACK_SETTINGS } else { u::HIS_WENT_BACK_HINT };
+            // What a click says: that all's as it was, and where what's been changed since is. The page is a button away.
+            fix = Some((u::HIS_WENT_BACK_LOOK.t(), crate::update::release_page(version)));
+            (u::HIS_WENT_BACK_TITLE.with(&[("version", &version)]), u::HIS_WENT_BACK.with(&[("have", &have)]), hint.with(&[("have", &have), ("version", &version)]), None)
+        }
+        Upgrayedd::Out(version) => (says::AVAILABLE_TITLE.with(&[("version", &version)]), u::HIS_OUT.t().into(), says::AVAILABLE_TEXT.t().into(), Some(crate::update::release_page(version))),
+        Upgrayedd::Stuck(version) => (says::NOT_INSTALLED_TITLE.with(&[("version", &version)]), u::HIS_STUCK.t().into(), says::STUCK_TEXT.t().into(), Some(crate::update::release_page(version))),
+        Upgrayedd::UpToDate { newest, latest } => {
+            let plainly = if latest { says::UP_TO_DATE_LATEST } else { says::UP_TO_DATE_STABLE };
+            (says::UP_TO_DATE_TITLE.t().into(), u::HIS_UP_TO_DATE.with(&[("have", &have)]), plainly.with(&[("have", &have), ("version", &newest)]), None)
+        }
+        Upgrayedd::Been(version) => (u::HIS_BEEN_TITLE.with(&[("version", &version)]), u::HIS_BEEN.t().into(), u::HIS_BEEN_HINT.t().into(), Some(crate::update::release_page(version))),
+    };
+    Notice {
+        key: UPGRAYEDD,
+        heading: title.clone(),
+        detail: hint.clone(),
+        title,
+        body,
+        fix,
+        keep_native: false,
+        also: None,
+        ptv: false,
+        scene: None,
+        face: None,
+        opens,
+        reveal: None,
+        hint,
+        again: None,
+        brief: matches!(news, Upgrayedd::UpToDate { .. }),
     }
 }
 
@@ -314,6 +498,35 @@ pub fn iss_flushed(level: f32) -> Notice {
     }
 }
 
+/// The station's about to go over your house, where you can see it (iss/passes.rs): which way to look, and how full the tank going over
+/// is.
+pub fn iss_over(over: &crate::studio::Over) -> Notice {
+    let round = ((over.from.rem_euclid(360.0) / 22.5).round() as usize) % 16;
+    let way = crate::lang::thc::COMPASS.t().split_whitespace().nth(round).unwrap_or_default().to_string();
+    let (minutes, high) = (over.minutes, over.high.round() as i64);
+    let tank = over.tank.map(|t| t.round() as i64);
+    let words: [(&str, &dyn std::fmt::Display); 4] = [("way", &way), ("minutes", &minutes), ("high", &high), ("tank", &tank.unwrap_or_default())];
+    Notice {
+        key: ISS_OVER,
+        title: t::ISS_OVER_TITLE.t().into(),
+        body: if tank.is_some() { t::ISS_OVER_BODY.with(&words) } else { t::ISS_OVER_BODY_UNHEARD.with(&words) },
+        heading: t::ISS_OVER_HEADING.t().into(),
+        detail: t::ISS_OVER_DETAIL.with(&words),
+        fix: None,
+        keep_native: false,
+        also: None,
+        ptv: true,
+        scene: Some("ptv-over"),
+        face: None,
+        opens: None,
+        reveal: None,
+        hint: t::ISS_FLUSHED_HINT.t().into(),
+        again: None,
+        // Up for as long as it takes to get to a window.
+        brief: false,
+    }
+}
+
 /// A sample card, for seeing how a kind of card looks without waiting for one (the settings' Test buttons, `pms card`): the
 /// daemon shows it as it does any other card (`daemon::sample_card` asks it to), for as long as the settings give notifications
 /// (PTV's for as long as they give PTV's news of its kind).
@@ -327,10 +540,12 @@ pub enum Sample {
     Went,
     /// And the tank's flushed: the sea drains.
     Flushed,
+    /// And it's about to go over your house: the station crosses the card.
+    Over,
 }
 
 impl Sample {
-    pub const ALL: [Sample; 4] = [Sample::Standard, Sample::Pimped, Sample::Went, Sample::Flushed];
+    pub const ALL: [Sample; 5] = [Sample::Standard, Sample::Pimped, Sample::Went, Sample::Flushed, Sample::Over];
 
     /// What it's called on the command line, and in the name of the event that asks the daemon for it.
     pub fn name(self) -> &'static str {
@@ -339,6 +554,7 @@ impl Sample {
             Sample::Pimped => "pimped",
             Sample::Went => "ptv-fill",
             Sample::Flushed => "ptv-drain",
+            Sample::Over => "ptv-over",
         }
     }
 
@@ -353,7 +569,7 @@ impl Sample {
 
     /// One of PTV's cards: it has PTV's name and logo on it, not PimpMyShell's.
     pub fn ptv(self) -> bool {
-        matches!(self, Sample::Went | Sample::Flushed)
+        matches!(self, Sample::Went | Sample::Flushed | Sample::Over)
     }
 
     /// Its card's id, the same every time: one asked for again takes the place of the one that's up.
@@ -372,6 +588,10 @@ impl Sample {
             }
             Sample::Flushed => {
                 let n = iss_flushed(4.0);
+                (n.title, n.body)
+            }
+            Sample::Over => {
+                let n = iss_over(&crate::studio::Over { minutes: 5, from: 293.0, high: 71.0, tank: Some(63.0) });
                 (n.title, n.body)
             }
         }
@@ -443,9 +663,9 @@ pub fn leak_ended(found: &crate::leaks::Leak) -> Notice {
 pub fn service_busy(busy: &crate::leaks::Busy) -> Notice {
     let words: [(&str, &dyn std::fmt::Display); 3] = [("megabytes", &(busy.wrote >> 20)), ("holds", &(busy.holds >> 20)), ("arrived", &busy.arrived)];
     Notice {
-        key: "notification service",
+        key: SERVICE,
         title: t::SERVICE_TITLE.t().into(),
-        body: t::SERVICE_BODY.with(&words),
+        body: if busy.wrote > crate::leaks::WROTE_MUCH { t::SERVICE_BODY } else { t::SERVICE_BODY_HOLDS }.with(&words),
         heading: t::SERVICE_HEADING.t().into(),
         detail: t::SERVICE_DETAIL.with(&words),
         fix: Some((t::SAVE_REPORT.t(), REPORT.to_string())),
@@ -457,6 +677,36 @@ pub fn service_busy(busy: &crate::leaks::Busy) -> Notice {
         opens: None,
         reveal: None,
         hint: t::SERVICE_HINT.t().into(),
+        again: None,
+        brief: false,
+    }
+}
+
+/// Windows' own notification service held far too much memory (leaks.rs), and was ended: Windows has started another, or, which it
+/// shouldn't come to, hasn't.
+pub fn service_restarted(restarted: &crate::leaks::Restarted) -> Notice {
+    let held = gigabytes(restarted.held);
+    let words: [(&str, &dyn std::fmt::Display); 2] = [("gigabytes", &held), ("times", &restarted.times)];
+    let (title, body, detail) = if restarted.back {
+        (t::SERVICE_RESTARTED_TITLE, t::SERVICE_RESTARTED_BODY, if restarted.times > 1 { t::SERVICE_RESTARTED_AGAIN } else { t::SERVICE_RESTARTED_DETAIL })
+    } else {
+        (t::SERVICE_LOST_TITLE, t::SERVICE_LOST_BODY, t::SERVICE_LOST_DETAIL)
+    };
+    Notice {
+        key: SERVICE,
+        title: title.t().into(),
+        body: body.with(&words),
+        heading: title.t().into(),
+        detail: detail.with(&words),
+        fix: Some((t::SAVE_REPORT.t(), REPORT.to_string())),
+        keep_native: false,
+        also: None,
+        ptv: false,
+        scene: None,
+        face: None,
+        opens: None,
+        reveal: None,
+        hint: body.with(&words),
         again: None,
         brief: false,
     }
@@ -958,6 +1208,11 @@ impl Notices {
         self.list.retain(|r| r.notice.key != key);
     }
 
+    /// The card of the notice about `key`, on screen or not.
+    pub fn card_of(&self, key: &str) -> Option<u32> {
+        self.list.iter().find(|r| r.notice.key == key).map(|r| r.id)
+    }
+
     /// Whether the notice about `key` is still to come on screen: raised, and not shown yet (Windows is holding notifications
     /// back, or the loop hasn't got to it).
     pub fn is_waiting(&self, key: &str) -> bool {
@@ -1099,6 +1354,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn upgrayedds_news_says_which_version_and_a_click_does_what_it_says() {
+        let page = crate::update::release_page("9.9.9");
+        let ways = [
+            (Upgrayedd::Ready("9.9.9"), Some(UPGRAYEDD_OPEN)),
+            (Upgrayedd::Waiting("9.9.9"), Some(UPGRAYEDD_OPEN)),
+            (Upgrayedd::WentBack { version: "9.9.9", settings: false }, None),
+            (Upgrayedd::WentBack { version: "9.9.9", settings: true }, None),
+            (Upgrayedd::Out("9.9.9"), Some(page.as_str())),
+            (Upgrayedd::Stuck("9.9.9"), Some(page.as_str())),
+            (Upgrayedd::Been("9.9.9"), Some(page.as_str())),
+            (Upgrayedd::UpToDate { newest: "9.9.9", latest: false }, None),
+            (Upgrayedd::UpToDate { newest: "9.9.9", latest: true }, None),
+        ];
+        for (news, opens) in ways {
+            let n = upgrayedd(news);
+            assert_eq!((n.key, n.opens.as_deref()), (UPGRAYEDD, opens), "{news:?}");
+            assert_eq!(n.body.contains("lick"), opens.is_some() || n.fix.is_some(), "{news:?} asks for a click only where one does something: {}", n.body);
+            if let Upgrayedd::WentBack { .. } = news {
+                assert!(n.body.contains(crate::version::CURRENT), "it says what you're back on: {}", n.body);
+                assert_eq!(n.fix.as_ref().map(|(_, to)| to.as_str()), Some(page.as_str()));
+            }
+            let named = if opens.is_some() { &n.title } else { &n.hint };
+            assert!(named.contains("9.9.9"), "{news:?}: {named}");
+            assert!(![&n.title, &n.body, &n.hint].iter().any(|t| t.is_empty() || t.contains('{')), "{news:?}");
+        }
+    }
+
+    #[test]
     fn each_sample_card_has_a_name_an_id_of_ours_and_its_own_look() {
         for kind in Sample::ALL {
             assert_eq!(Sample::from_name(kind.name()), Some(kind));
@@ -1116,6 +1399,14 @@ mod tests {
         assert_eq!((Sample::Standard.style(), Sample::Pimped.style()), ("", "pimped"));
         assert_eq!(iss_went(43.0, 2.0).scene, Some(Sample::Went.style()));
         assert_eq!(iss_flushed(4.0).scene, Some(Sample::Flushed.style()));
+        // The station going over: which way to look, how high, how long and what's going over; and without the tank, if nothing's
+        // been heard of it.
+        let over = crate::studio::Over { minutes: 5, from: 355.0, high: 70.6, tank: Some(63.4) };
+        let n = iss_over(&over);
+        assert_eq!(n.scene, Some(Sample::Over.style()));
+        assert!(n.unlogged() && claim().unlogged() && !iss_flushed(4.0).unlogged());
+        assert!(["N", "71", "5", "63"].iter().all(|w| n.body.split(|c: char| !c.is_alphanumeric()).any(|said| said == *w)), "{}", n.body);
+        assert!(!iss_over(&crate::studio::Over { tank: None, ..over }).body.contains('%'));
         assert!(Sample::Went.ptv() && Sample::Flushed.ptv() && !Sample::Standard.ptv() && !Sample::Pimped.ptv());
     }
 

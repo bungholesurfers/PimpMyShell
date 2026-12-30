@@ -114,6 +114,7 @@ thread_local! {
     /// gradients, every time): so one, once made, is used again.
     static SPARE_SPRITES: RefCell<Vec<windows::UI::Composition::SpriteVisual>> = const { RefCell::new(Vec::new()) };
     static SPARE_CONTAINERS: RefCell<Vec<windows::UI::Composition::ContainerVisual>> = const { RefCell::new(Vec::new()) };
+    static SPARE_SHAPES: RefCell<Vec<windows::UI::Composition::ShapeVisual>> = const { RefCell::new(Vec::new()) };
 }
 
 /// A sprite to hang on an element (SetElementChildVisual): one given back (`unbuild`), if there's one of `c`'s, else a new one.
@@ -142,9 +143,49 @@ pub(crate) fn container(c: &windows::UI::Composition::Compositor) -> R<windows::
     Ok(v)
 }
 
-/// Puts `v` back with the spares, as new, if it's one of ours (`sprite`, `container`).
+/// The same, for one that shows shapes: with none in it.
+pub(crate) fn shapes(c: &windows::UI::Composition::Compositor) -> R<windows::UI::Composition::ShapeVisual> {
+    while let Some(v) = SPARE_SHAPES.with_borrow_mut(Vec::pop) {
+        if v.Compositor().is_ok_and(|vc| vc == *c) {
+            return Ok(v);
+        }
+    }
+    let v = c.CreateShapeVisual().map_err(|e| e.message())?;
+    v.SetComment(&windows_core::HSTRING::from(POOLED)).map_err(|e| e.message())?;
+    Ok(v)
+}
+
+/// Takes `shapes` out of what they're in, whatever moves them stopped first: an animation that goes by the visual they're shown on would keep it, and it
+/// them.
+fn let_go_of(shapes: &windows::UI::Composition::CompositionShapeCollection) {
+    use windows::UI::Composition::{CompositionContainerShape, CompositionSpriteShape};
+    let stop = |o: windows_core::Result<windows::UI::Composition::CompositionObject>, what: &[&str]| {
+        if let Ok(o) = o {
+            what.iter().for_each(|p| _ = o.StopAnimation(&windows_core::HSTRING::from(*p)));
+        }
+    };
+    for i in 0..shapes.Size().unwrap_or(0) {
+        let Ok(shape) = shapes.GetAt(i) else { continue };
+        stop(shape.cast(), &["Offset"]);
+        if let Ok(group) = shape.cast::<CompositionContainerShape>()
+            && let Ok(inside) = group.Shapes()
+        {
+            let_go_of(&inside);
+        }
+        if let Ok(one) = shape.cast::<CompositionSpriteShape>() {
+            if let Ok(g) = one.Geometry() {
+                stop(g.cast(), &["Radius", "Center"]);
+                stop(g.Properties().and_then(|p| p.cast()), &["Out"]);
+            }
+            stop(one.StrokeBrush().and_then(|b| b.cast()), &["Color"]);
+        }
+    }
+    let _ = shapes.Clear();
+}
+
+/// Puts `v` back with the spares, as new, if it's one of ours (`sprite`, `container`, `shapes`).
 fn give_back(v: windows::UI::Composition::Visual) {
-    use windows::UI::Composition::{CompositionBrush, CompositionClip, CompositionShadow, ContainerVisual, SpriteVisual};
+    use windows::UI::Composition::{CompositionBrush, CompositionClip, CompositionShadow, ContainerVisual, ShapeVisual, SpriteVisual};
     use windows_numerics::{Vector2, Vector3};
     if !v.Comment().is_ok_and(|c| c == POOLED) {
         return;
@@ -191,6 +232,15 @@ fn give_back(v: windows::UI::Composition::Visual) {
                 spare.push(s);
             }
         });
+    } else if let Ok(s) = v.cast::<ShapeVisual>() {
+        if let Ok(shapes) = s.Shapes() {
+            let_go_of(&shapes);
+        }
+        SPARE_SHAPES.with_borrow_mut(|spare| {
+            if spare.len() < MOST_SPARE {
+                spare.push(s);
+            }
+        });
     } else if let Ok(c) = v.cast::<ContainerVisual>() {
         SPARE_CONTAINERS.with_borrow_mut(|spare| {
             if spare.len() < MOST_SPARE {
@@ -214,6 +264,7 @@ pub(crate) fn spare(v: &impl Interface) {
 pub(crate) fn drop_spares() {
     SPARE_SPRITES.with_borrow_mut(Vec::clear);
     SPARE_CONTAINERS.with_borrow_mut(Vec::clear);
+    SPARE_SHAPES.with_borrow_mut(Vec::clear);
 }
 
 /// Takes `e` apart, from the inside out, for when it's about to go. XAML's diagnostics, which is how we got in here, hold on to

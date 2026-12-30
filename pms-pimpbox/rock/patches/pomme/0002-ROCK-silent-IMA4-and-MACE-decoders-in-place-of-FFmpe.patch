@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: PimpMyShell <pimpmyshell@invalid>
-Date: Sun, 29 Nov 2026 19:42:39 -0800
+Date: Mon, 30 Nov 2026 03:42:39 +0000
 Subject: [PATCH 2/2] ROCK: silent IMA4 and MACE decoders, in place of
  FFmpeg's, with POMME_SILENT_DECODERS
 

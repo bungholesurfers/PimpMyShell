@@ -20,7 +20,7 @@ const fn rgb(r: u8, g: u8, b: u8) -> Color {
 }
 
 const FACE: Color = rgb(0xC0, 0xC0, 0xC0);
-const LIGHT: Color = rgb(0xFF, 0xFF, 0xFF);
+pub(crate) const LIGHT: Color = rgb(0xFF, 0xFF, 0xFF);
 const SHADE: Color = rgb(0x80, 0x80, 0x80);
 const DARK: Color = rgb(0x00, 0x00, 0x00);
 const TITLE: Color = rgb(0x00, 0x00, 0x80);
@@ -28,8 +28,8 @@ const LIST: Color = rgb(0xFF, 0xFF, 0xFF);
 const TITLE_END: Color = rgb(0x10, 0x84, 0xD0);
 const LED_ON: Color = rgb(0x30, 0xE0, 0x50);
 const LED_OFF: Color = rgb(0x50, 0x30, 0x30);
-const DISPLAY: Color = rgb(0x10, 0x20, 0x10);
-const DISPLAY_TEXT: Color = rgb(0x40, 0xFF, 0x60);
+pub(crate) const DISPLAY: Color = rgb(0x10, 0x20, 0x10);
+pub(crate) const DISPLAY_TEXT: Color = rgb(0x40, 0xFF, 0x60);
 /// How wide the remote is.
 const WIDTH: f64 = 176.0;
 /// How long the pointer has to get from the TV to the remote.
@@ -89,6 +89,11 @@ struct Remote {
     iss_switches: Option<[TextBlock; 3]>,
     /// THC's card, beside the remote while the set's on its channel (motif.rs). The one beside the console's display has none.
     thc: Option<std::rc::Rc<crate::motif::Card>>,
+    /// pH1's, the same (ph1.rs).
+    ph1: Option<crate::ph1::Card>,
+    /// The shopping channel's two keys, and whether they're on it: only while the set shows that channel.
+    till: StackPanel,
+    selling: Cell<bool>,
     /// It's the one beside the console's display: where the console's tooltip goes, the other side of that.
     dock: Option<(f64, f64)>,
     /// Where the remote went, for the console's tooltip to go beside it: left, top, and the room there is across.
@@ -127,6 +132,9 @@ thread_local! {
     /// The TV under the pointer has just been clicked: its remote stays away until the pointer's left it, rather than come up
     /// again over whatever the click opened (the console's display, say).
     static CLICKED: Cell<bool> = const { Cell::new(false) };
+    /// How far left and how far up the cards beside a remote may go: the taskbar's own left end, and anywhere; or the edges of the display
+    /// it's been asked for on, away from the taskbar (`show_at`), and that it has.
+    static EDGES: Cell<(f64, f64, bool)> = const { Cell::new((0.0, f64::NEG_INFINITY, false)) };
     /// How many times the console's display had taken the keys and the mouse when last seen; -1 when it wasn't there. And
     /// whether it has them now.
     static TAKEN_SEEN: Cell<i32> = const { Cell::new(-1) };
@@ -137,19 +145,19 @@ thread_local! {
 const FLASH: Duration = Duration::from_millis(110);
 const FLASH_GREEN: Color = rgb(0x33, 0xFF, 0x66);
 
-fn w(e: windows_core::Error) -> String {
+pub(crate) fn w(e: windows_core::Error) -> String {
     e.to_string()
 }
 
-fn ui<T: Interface>(e: &T) -> R<UIElement> {
+pub(crate) fn ui<T: Interface>(e: &T) -> R<UIElement> {
     e.cast().map_err(w)
 }
 
-fn brush(c: Color) -> R<SolidColorBrush> {
+pub(crate) fn brush(c: Color) -> R<SolidColorBrush> {
     SolidColorBrush::CreateInstanceWithColor(c).map_err(w)
 }
 
-fn thickness(left: f64, top: f64, right: f64, bottom: f64) -> Thickness {
+pub(crate) fn thickness(left: f64, top: f64, right: f64, bottom: f64) -> Thickness {
     Thickness { Left: left, Top: top, Right: right, Bottom: bottom }
 }
 
@@ -157,7 +165,7 @@ fn font() -> R<FontFamily> {
     crate::stage::font("Tahoma, Segoe UI")
 }
 
-fn label(text: &str, size: f64, color: Color) -> R<TextBlock> {
+pub(crate) fn label(text: &str, size: f64, color: Color) -> R<TextBlock> {
     let t = TextBlock::new().map_err(w)?;
     t.SetText(&HSTRING::from(text)).map_err(w)?;
     t.SetFontSize(size).map_err(w)?;
@@ -180,7 +188,7 @@ fn edge(first: Color, second: Color, child: &UIElement) -> R<(Border, Border)> {
 }
 
 /// The two-tone raised edge of the day's windows and buttons: a light pixel inside a dark one.
-fn raised(child: &UIElement) -> R<(Border, [Border; 4])> {
+pub(crate) fn raised(child: &UIElement) -> R<(Border, [Border; 4])> {
     let face = Border::new().map_err(w)?;
     face.SetBackground(&brush(FACE)?).map_err(w)?;
     face.SetChild(child).map_err(w)?;
@@ -190,7 +198,7 @@ fn raised(child: &UIElement) -> R<(Border, [Border; 4])> {
 }
 
 /// The same edge the other way in: a thing set into the panel.
-fn sunken(child: &UIElement) -> R<Border> {
+pub(crate) fn sunken(child: &UIElement) -> R<Border> {
     let (inner, _) = edge(DARK, FACE, child)?;
     let (outer, _) = edge(SHADE, LIGHT, &ui(&inner)?)?;
     Ok(outer)
@@ -233,7 +241,7 @@ fn said_button(said: &mut Said, text: t::Id, press: Button, light: Option<&Borde
 }
 
 /// A button that does `then`, and the words on it.
-fn key(text: &str, light: Option<&Border>, width: f64, then: impl Fn() + Send + 'static) -> R<(Border, TextBlock)> {
+pub(crate) fn key(text: &str, light: Option<&Border>, width: f64, then: impl Fn() + Send + 'static) -> R<(Border, TextBlock)> {
     let row = crate::stage::stack_panel()?;
     row.SetOrientation(Orientation::Horizontal).map_err(w)?;
     row.SetHorizontalAlignment(pms_xaml::HorizontalAlignment::Center).map_err(w)?;
@@ -345,7 +353,7 @@ pub(crate) fn tuned(channel: u32, docked: bool) {
     crate::later::after(Duration::from_millis(120), || crate::meters::on_ui(refresh));
 }
 
-fn row(items: &[&Border]) -> R<StackPanel> {
+pub(crate) fn row(items: &[&Border]) -> R<StackPanel> {
     let r = crate::stage::stack_panel()?;
     r.SetOrientation(Orientation::Horizontal).map_err(w)?;
     for item in items {
@@ -369,6 +377,17 @@ fn title_brush() -> R<LinearGradientBrush> {
     Ok(gradient)
 }
 
+/// A window's title bar, with `title` on it.
+pub(crate) fn title_bar(title: &TextBlock) -> R<Border> {
+    title.SetFontWeight(windows::UI::Text::FontWeight { Weight: 700 }).map_err(w)?;
+    let bar = Border::new().map_err(w)?;
+    bar.SetBackground(&title_brush()?.cast::<pms_xaml::Brush>().map_err(w)?).map_err(w)?;
+    bar.SetPadding(thickness(4.0, 2.0, 4.0, 2.0)).map_err(w)?;
+    bar.SetMargin(thickness(2.0, 2.0, 2.0, 0.0)).map_err(w)?;
+    bar.SetChild(&ui(title)?).map_err(w)?;
+    Ok(bar)
+}
+
 fn build(root: &XamlRoot, docked: bool) -> R<Remote> {
     // Every key made from here to the end of this knows which remote it's on.
     BUILDING_DOCKED.set(docked);
@@ -380,12 +399,7 @@ fn build(root: &XamlRoot, docked: bool) -> R<Remote> {
 fn build_one(root: &XamlRoot, docked: bool) -> R<Remote> {
     let mut said = Said::default();
     let title = label("TV", 10.0, LIGHT)?;
-    title.SetFontWeight(windows::UI::Text::FontWeight { Weight: 700 }).map_err(w)?;
-    let bar = Border::new().map_err(w)?;
-    bar.SetBackground(&title_brush()?.cast::<pms_xaml::Brush>().map_err(w)?).map_err(w)?;
-    bar.SetPadding(thickness(4.0, 2.0, 4.0, 2.0)).map_err(w)?;
-    bar.SetMargin(thickness(2.0, 2.0, 2.0, 0.0)).map_err(w)?;
-    bar.SetChild(&ui(&title)?).map_err(w)?;
+    let bar = title_bar(&title)?;
 
     let display = label("CH 2", 12.0, DISPLAY_TEXT)?;
     display.SetFontFamily(&crate::stage::font("Cascadia Mono, Consolas")?).map_err(w)?;
@@ -400,10 +414,32 @@ fn build_one(root: &XamlRoot, docked: bool) -> R<Remote> {
     let power = said_button(&mut said, t::TV_POWER, Button::TvPower, Some(&tv_led), 64.0)?;
     let up = said_button(&mut said, t::CHANNEL_UP, Button::ChannelUp, None, 46.0)?;
     let down = said_button(&mut said, t::CHANNEL_DOWN, Button::ChannelDown, None, 46.0)?;
+    crate::remote_modern::every_tap_counts(&up, move || pressed_from(Button::ChannelUp, docked))?;
+    crate::remote_modern::every_tap_counts(&down, move || pressed_from(Button::ChannelDown, docked))?;
     // Smart-o-Matic: one key, the width of the two the row had, and how long it stays on each channel is its own business.
     let shuffle = said_button(&mut said, t::SMART, Button::Shuffle, Some(&shuffle_led), 162.0)?;
     let first = row(&[&power, &up, &down])?;
     let second = row(&[&shuffle])?;
+    // For whatever's playing the PC's music, whose videos are channel 1's: the keys of the tape deck every remote of the day could work,
+    // whatever channel it was on.
+    let deck = |sign: &str, key_of: pms_screen::Deck, wide: f64| -> R<Border> {
+        let (b, words) = key(sign, None, wide, move || tuned(key_of.tune(), docked))?;
+        words.SetFontFamily(&crate::stage::font("Segoe Fluent Icons, Segoe MDL2 Assets")?).map_err(w)?;
+        if key_of != pms_screen::Deck::Play {
+            crate::remote_modern::every_tap_counts(&b, move || tuned(key_of.tune(), docked))?;
+        }
+        Ok(b)
+    };
+    let deck = row(&[&deck("\u{E892}", pms_screen::Deck::Back, 50.0)?, &deck("\u{E768} \u{E769}", pms_screen::Deck::Play, 56.0)?, &deck("\u{E893}", pms_screen::Deck::Next, 50.0)?])?;
+
+    // The shopping channel's, as a remote has a key for whoever paid for one: what's on it's bought, or sent back. They're there only while
+    // the set shows it (`sells`).
+    let mut till = |text: t::Id, of: pms_screen::Till| -> R<Border> {
+        let (b, words) = key("", None, 79.5, move || tuned(of.tune(), docked))?;
+        said.keep(&words, text)?;
+        Ok(b)
+    };
+    let till = row(&[&till(t::BUY_NOW, pms_screen::Till::Buy)?, &till(t::RETURN_IT, pms_screen::Till::Return)?])?;
 
     // What its brain's up to, on a little display of its own.
     let brain_label = label("", 10.0, DARK)?;
@@ -486,7 +522,12 @@ fn build_one(root: &XamlRoot, docked: bool) -> R<Remote> {
 
     let body = crate::stage::stack_panel()?;
     body.SetMargin(thickness(5.0, 5.0, 2.0, 2.0)).map_err(w)?;
-    for part in [ui(&screen)?, ui(&first)?, ui(&second)?, ui(&third)?, ui(&listed)?, ui(&machines)?] {
+    till.SetVisibility(pms_xaml::Visibility::Collapsed).map_err(w)?;
+    let mut parts = vec![ui(&screen)?, ui(&first)?, ui(&second)?, ui(&deck)?, ui(&third)?, ui(&listed)?, ui(&machines)?];
+    // Where nothing that's pressed moves as they come and go: over all the other keys on the remote that stands on the taskbar, which
+    // grows upward, and under them on the one that hangs from the top of the console's display.
+    parts.insert(if docked { parts.len() } else { 1 }, ui(&till)?);
+    for part in parts {
         body.Children().map_err(w)?.Append(&part).map_err(w)?;
     }
     let window = crate::stage::stack_panel()?;
@@ -506,6 +547,7 @@ fn build_one(root: &XamlRoot, docked: bool) -> R<Remote> {
     let console = crate::pimpbox::build(root, docked)?;
     let (iss, iss_lines, iss_deboog, iss_switches) = if docked { (None, Vec::new(), None, None) } else { iss_card(root, &mut said).map(|c| (Some(c.popup), c.lines, Some(c.deboog), Some(c.switches)))? };
     let thc = if docked { None } else { Some(crate::motif::build(root)?) };
+    let ph1 = if docked { None } else { Some(crate::ph1::build(root)?) };
     Ok(Remote {
         popup,
         title,
@@ -522,6 +564,9 @@ fn build_one(root: &XamlRoot, docked: bool) -> R<Remote> {
         iss_deboog,
         iss_switches,
         thc,
+        ph1,
+        till,
+        selling: Cell::new(false),
         dock: None,
         placed: Cell::new((0.0, 0.0, 0.0)),
         lights,
@@ -699,7 +744,7 @@ fn show_iss(r: &Remote, s: &Status, info: &str) -> R<()> {
     // Where the console's card would be: beside the remote, its bottom with the remote's, to the right if there's room.
     let (left, bottom, room) = r.placed.get();
     card.SetHorizontalOffset(beside(left, WIDTH, CONSOLE_WIDTH, room).floor()).map_err(w)?;
-    card.SetVerticalOffset((bottom - tall).floor()).map_err(w)?;
+    card.SetVerticalOffset(above(bottom, tall)).map_err(w)?;
     let was_open = card.IsOpen().unwrap_or(false);
     card.SetIsOpen(true).map_err(w)?;
     if !was_open {
@@ -712,7 +757,13 @@ fn show_iss(r: &Remote, s: &Status, info: &str) -> R<()> {
 /// if there's room, else to the left (the console's card, Number One's, THC's).
 pub(crate) fn beside(left: f64, remote: f64, wide: f64, room: f64) -> f64 {
     let right = left + remote + CONSOLE_GAP;
-    if right + wide + 4.0 <= room { right } else { (left - CONSOLE_GAP - wide).max(0.0) }
+    if right + wide + 4.0 <= room { right } else { (left - CONSOLE_GAP - wide).max(EDGES.get().0) }
+}
+
+/// Where down a card `tall` down goes beside a remote whose bottom's at `bottom`: its own bottom there too, or lower, where it'd go off the
+/// top of the display.
+pub(crate) fn above(bottom: f64, tall: f64) -> f64 {
+    (bottom - tall).max(EDGES.get().1).floor()
 }
 
 /// What the console's tooltip says: the game, how the console is, and what to do. None: it isn't shown, as the set isn't showing
@@ -772,7 +823,7 @@ fn show_console(r: &Remote, s: &Status, info: &str) -> R<()> {
     // Beside the remote, its bottom with the remote's: to the right if there's room, else to the left.
     let (left, bottom, room) = r.placed.get();
     r.console.popup.SetHorizontalOffset(beside(left, WIDTH, CONSOLE_WIDTH, room).floor()).map_err(w)?;
-    r.console.popup.SetVerticalOffset((bottom - tall).floor()).map_err(w)?;
+    r.console.popup.SetVerticalOffset(above(bottom, tall)).map_err(w)?;
     let was_open = r.console.popup.IsOpen().unwrap_or(false);
     r.console.popup.SetIsOpen(true).map_err(w)?;
     if !was_open {
@@ -1028,7 +1079,23 @@ fn flash_docked() {
     }
 }
 
+/// Has the shopping channel's keys on the remote while its set shows that channel, and not otherwise. Whether that's changed.
+fn sells(r: &Remote, s: &Status) -> R<bool> {
+    let on = s.tv_on && s.channel == pms_screen::SHOP_CHANNEL;
+    if r.selling.replace(on) == on {
+        return Ok(false);
+    }
+    r.till.SetVisibility(if on { pms_xaml::Visibility::Visible } else { pms_xaml::Visibility::Collapsed }).map_err(w)?;
+    Ok(true)
+}
+
 fn show_status(r: &Remote, s: Status) -> R<()> {
+    // Taller or shorter by those two keys, it still stands where it stood.
+    if sells(r, &s)? && r.dock.is_none() && r.popup.IsOpen().unwrap_or(false) {
+        let child = r.popup.Child().map_err(w)?.cast::<pms_xaml::FrameworkElement>().map_err(w)?;
+        child.Measure(Size { Width: f32::INFINITY, Height: f32::INFINITY }).map_err(w)?;
+        r.popup.SetVerticalOffset(above(r.placed.get().1, f64::from(child.DesiredSize().map_err(w)?.Height))).map_err(w)?;
+    }
     // A nuke key asking whether it's sure goes on asking, in the new words.
     if r.said.follow()? && ARMED.get() {
         r.nuke.SetText(&HSTRING::from(t::TV_SURE.t())).map_err(w)?;
@@ -1039,14 +1106,18 @@ fn show_status(r: &Remote, s: Status) -> R<()> {
     if let Some(card) = &r.thc {
         card.follow(&s, &info, r.dock.is_none() && r.popup.IsOpen().unwrap_or(false), r.placed.get(), WIDTH)?;
     }
-    // The Media Pimper, beside it while the set's on, clear of the console's card, Number One's or THC's if one's up (pimper.rs).
+    if let Some(card) = &r.ph1 {
+        card.follow(&s, &info, r.dock.is_none() && r.popup.IsOpen().unwrap_or(false), r.placed.get(), WIDTH)?;
+    }
+    // The Media Pimper, beside it while the set's on, clear of the console's card, Number One's, THC's or pH1's if one's up (pimper.rs).
     // The one beside the console's display has none, and leaves it be.
     if r.dock.is_none()
         && let Ok(root) = r.popup.XamlRoot()
     {
-        let cards = [Some((&r.console.popup, CONSOLE_WIDTH)), r.iss.as_ref().map(|p| (p, CONSOLE_WIDTH)), r.thc.as_ref().map(|c| (&c.popup, crate::motif::WIDTH))];
+        let cards = [Some((&r.console.popup, CONSOLE_WIDTH)), r.iss.as_ref().map(|p| (p, CONSOLE_WIDTH)), r.thc.as_ref().map(|c| (&c.popup, crate::motif::WIDTH)), r.ph1.as_ref().map(|c| (&c.popup, crate::ph1::WIDTH))];
         let beside = cards.into_iter().flatten().find(|(p, _)| p.IsOpen().unwrap_or(false)).and_then(|(p, wide)| p.HorizontalOffset().ok().map(|x| (x, wide)));
-        crate::pimper::follow(&root, &r.source, &s, &info, r.popup.IsOpen().unwrap_or(false), r.placed.get(), WIDTH, beside);
+        // Over Twaterama, the bigger picture's what it's been asked for on.
+        crate::pimper::follow(&root, &r.source, &s, &info, r.popup.IsOpen().unwrap_or(false) && !EDGES.get().2, r.placed.get(), WIDTH, beside);
     }
     let name = pms_screen::CHANNELS.iter().find(|c| c.0 == s.channel).map_or("", |c| c.1);
     for (number, line, words, pops) in &r.channels {
@@ -1090,12 +1161,12 @@ pub(crate) fn over_tile(root: &XamlRoot, source: &str, left: f64, top: f64, widt
         return;
     }
     // This comes with every move of the pointer, and it's the taskbar's own thread: once it's up, it's up.
-    if REMOTE.with_borrow(|r| r.as_ref().is_some_and(|r| r.source == source && r.popup.IsOpen().unwrap_or(false))) || crate::remote_modern::is_up(source) {
+    if REMOTE.with_borrow(|r| r.as_ref().is_some_and(|r| r.source == source && r.popup.IsOpen().unwrap_or(false))) || crate::remote_modern::is_up(source) || crate::oven::is_up(source) {
         return;
     }
     // With a remote up for another set, the pointer's moving between them: this one opens at once. Otherwise it waits for the
     // pointer to rest, the way the taskbar's own previews do.
-    let one_up = REMOTE.with_borrow(|r| r.as_ref().is_some_and(|r| r.popup.IsOpen().unwrap_or(false))) || crate::remote_modern::any_up();
+    let one_up = REMOTE.with_borrow(|r| r.as_ref().is_some_and(|r| r.popup.IsOpen().unwrap_or(false))) || crate::remote_modern::any_up() || crate::oven::any_up();
     if !one_up {
         let new = WAITING.with_borrow(|w| w.as_ref().is_none_or(|w| w.1 != source));
         if new {
@@ -1120,8 +1191,15 @@ pub(crate) fn over_tile(root: &XamlRoot, source: &str, left: f64, top: f64, widt
 /// Opens the remote of the set showing `source`, whose cell starts at `left` and `top` and is `width` wide.
 fn open(root: &XamlRoot, source: &str, left: f64, top: f64, width: f64) {
     WAITING.set(None);
+    EDGES.set((0.0, f64::NEG_INFINITY, false));
     let r = (|| -> R<()> {
-        // A newer set has a remote of its own, and only one's up at a time.
+        // The microwave has a card of its own, a newer set a remote of its own, and only one's up at a time.
+        if crate::oven::is_oven(source) {
+            close_classic();
+            crate::remote_modern::close();
+            return crate::oven::show(root, source, left, top, width);
+        }
+        crate::oven::close();
         if crate::screen::status(source).is_some_and(|s| s.modern) {
             close_classic();
             return crate::remote_modern::show(root, source, left, top, width);
@@ -1134,6 +1212,7 @@ fn open(root: &XamlRoot, source: &str, left: f64, top: f64, width: f64) {
         REMOTE.with_borrow_mut(|r| -> R<()> {
             let r = r.as_mut().ok_or("no remote")?;
             r.source = source.to_string();
+            sells(r, &crate::screen::status(source).unwrap_or_default())?;
             place(&r.popup, root, left, top, width)?;
             let room = root.Size().map_or(f32::MAX, |s| s.Width) as f64;
             r.placed.set((r.popup.HorizontalOffset().map_err(w)?, top - 6.0, room));
@@ -1159,6 +1238,68 @@ pub(crate) fn show_by_hand(source: &str) -> R<()> {
     ON_TILE.set(true);
     open(&root, source, left, top, width);
     Ok(())
+}
+
+/// The remote of the TV called `source`, and the card that goes with its channel, where the pointer is at `x` and `y` on the screen, away
+/// from the taskbar: for a right click on the TV in Twaterama. The pointer's on it as it opens, and it goes when the pointer leaves it. UI
+/// thread.
+pub(crate) fn show_at(source: &str, x: i32, y: i32) -> R<()> {
+    use windows::Win32::Foundation::{POINT, RECT};
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint};
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetWindowRect};
+    if crate::oven::is_oven(source) || crate::screen::status(source).is_none_or(|s| s.modern) {
+        return Err(format!("no TV called `{source}`"));
+    }
+    let root = crate::meters::root().ok_or("no taskbar to hang it from")?;
+    let (mut bar, mut on) = (RECT::default(), MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() });
+    unsafe {
+        let taskbar = FindWindowW(windows_core::w!("Shell_TrayWnd"), windows_core::PCWSTR::null()).map_err(w)?;
+        GetWindowRect(taskbar, &mut bar).map_err(w)?;
+        GetMonitorInfoW(MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST), &mut on).ok().map_err(w)?;
+    }
+    // In the taskbar's own units, from its own corner, as `dock` has it.
+    let scale = root.RasterizationScale().map_or(1.0, |s| s.max(0.5));
+    let at = |x: i32, y: i32| (f64::from(x - bar.left) / scale, f64::from(y - bar.top) / scale);
+    let (corner, far) = (at(on.rcMonitor.left, on.rcMonitor.top), at(on.rcMonitor.right, on.rcMonitor.bottom));
+    WAITING.set(None);
+    CLICKED.set(false);
+    ON_TILE.set(false);
+    crate::oven::close();
+    crate::remote_modern::close();
+    if REMOTE.with_borrow(Option::is_none) {
+        let built = build(&root, false)?;
+        REMOTE.with_borrow_mut(|r| *r = Some(built));
+    }
+    EDGES.set((corner.0, corner.1, true));
+    REMOTE.with_borrow_mut(|r| -> R<()> {
+        let r = r.as_mut().ok_or("no remote")?;
+        r.source = source.to_string();
+        sells(r, &crate::screen::status(source).unwrap_or_default())?;
+        let child = r.popup.Child().map_err(w)?.cast::<pms_xaml::FrameworkElement>().map_err(w)?;
+        child.Measure(Size { Width: f32::INFINITY, Height: f32::INFINITY }).map_err(w)?;
+        let tall = f64::from(child.DesiredSize().map_err(w)?.Height);
+        let (left, top) = near(at(x, y), tall, corner, far);
+        r.popup.SetHorizontalOffset(left).map_err(w)?;
+        r.popup.SetVerticalOffset(top).map_err(w)?;
+        r.placed.set((left, top + tall, far.0));
+        r.popup.SetIsOpen(true).map_err(w)?;
+        show_status(r, crate::screen::status(source).unwrap_or_default())
+    })?;
+    float_popups();
+    watch_pointer();
+    keep_fresh();
+    Ok(())
+}
+
+/// Where a remote `tall` down goes for the pointer at `at` to be on it, near a corner of it, on a display from `corner` to `far`: down and to
+/// the right of there, or up or to the left where there's no room for it, or for a card on its right.
+fn near(at: (f64, f64), tall: f64, corner: (f64, f64), far: (f64, f64)) -> (f64, f64) {
+    const IN: (f64, f64) = (14.0, 9.0);
+    let right = at.0 - IN.0;
+    let left = if right + WIDTH + CONSOLE_GAP + CONSOLE_WIDTH + 4.0 <= far.0 { right } else { at.0 + IN.0 - WIDTH };
+    let down = at.1 - IN.1;
+    let top = if down + tall <= far.1 { down } else { at.1 + IN.1 - tall };
+    (left.min(far.0 - WIDTH).max(corner.0).floor(), top.min(far.1 - tall).max(corner.1).floor())
 }
 
 /// The pointer's left the TV.
@@ -1210,6 +1351,9 @@ fn close_classic() {
             if let Some(card) = &r.thc {
                 let _ = card.hide();
             }
+            if let Some(card) = &r.ph1 {
+                let _ = card.hide();
+            }
         }
     });
 }
@@ -1229,12 +1373,14 @@ pub(crate) fn close() {
     calm_down();
     close_classic();
     crate::remote_modern::close();
+    crate::oven::close();
 }
 
 /// For reset/detach.
 pub(crate) fn off() {
     close();
     crate::remote_modern::off();
+    crate::oven::off();
     crate::pimper::off();
     for remote in [&REMOTE, &DOCKED] {
         if let Some(r) = remote.with_borrow_mut(Option::take) {
@@ -1250,6 +1396,10 @@ pub(crate) fn off() {
                 card.off();
                 crate::stage::unbuild_popup(&card.popup);
             }
+            if let Some(card) = &r.ph1 {
+                let _ = card.hide();
+                crate::stage::unbuild_popup(&card.popup);
+            }
         }
     }
 }
@@ -1257,6 +1407,29 @@ pub(crate) fn off() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_remote_asked_for_away_from_the_taskbar_has_the_pointer_on_it() {
+        let tall = 340.0;
+        // The display the taskbar's on, from the taskbar's own corner; one to its left; one to its right, and lower.
+        for (corner, far) in [((0.0, -1032.0), (1920.0, 48.0)), ((-1280.0, -1032.0), (0.0, -8.0)), ((1920.0, -400.0), (3840.0, 680.0))] {
+            for i in 0..=20 {
+                for j in 0..=20 {
+                    let at = (corner.0 + (far.0 - corner.0 - 1.0) * f64::from(i) / 20.0, corner.1 + (far.1 - corner.1 - 1.0) * f64::from(j) / 20.0);
+                    let (x, y) = near(at, tall, corner, far);
+                    assert!(x >= corner.0 && x + WIDTH <= far.0 && y >= corner.1 && y + tall <= far.1, "{at:?}: off the display at {x}, {y}");
+                    assert!((x..x + WIDTH).contains(&at.0) && (y..y + tall).contains(&at.1), "{at:?}: the pointer isn't on it at {x}, {y}");
+                    // And its card's on the display too.
+                    EDGES.set((corner.0, corner.1, true));
+                    let card = beside(x, WIDTH, CONSOLE_WIDTH, far.0);
+                    assert!(card >= corner.0 && card + CONSOLE_WIDTH <= far.0, "{at:?}: its card's off the display at {card}");
+                    assert!(card + CONSOLE_WIDTH <= x || card >= x + WIDTH, "{at:?}: its card's over it");
+                    assert!(above(y + tall, 700.0) >= corner.1);
+                    EDGES.set((0.0, f64::NEG_INFINITY, false));
+                }
+            }
+        }
+    }
 
     #[test]
     fn thcs_card_goes_beside_the_remote_and_the_media_pimper_beside_it_clear_of_both() {

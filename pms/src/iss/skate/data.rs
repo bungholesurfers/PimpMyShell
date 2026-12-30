@@ -71,6 +71,7 @@ pub(super) struct Glass {
     pub(super) tilt: f32,
     pub(super) brushed: f32,
     pub(super) sheen: f32,
+    pub(super) glare: f32,
     pub(super) canyon: f32,
     pub(super) cell: f32,
     pub(super) shade_from: f32,
@@ -152,7 +153,7 @@ impl City {
         out += &list("SKATE_CITY_SIDES", "int", d.western.iter().chain(&d.middle).chain(&d.eastern).map(u8::to_string).collect());
         out += &list("SKATE_CITY_SEEN_IN", "float", self.glass.seen_in.iter().map(|v| f(*v)).collect());
         let g = &self.glass;
-        for (name, v) in [("WEST", d.west), ("EAST", d.east), ("TILT", g.tilt), ("BRUSHED", g.brushed), ("SHEEN", g.sheen), ("CANYON", g.canyon), ("CELL", g.cell), ("SHADE_FROM", g.shade_from), ("NEAR", self.layout.near)] {
+        for (name, v) in [("WEST", d.west), ("EAST", d.east), ("TILT", g.tilt), ("BRUSHED", g.brushed), ("SHEEN", g.sheen), ("GLARE", g.glare), ("CANYON", g.canyon), ("CELL", g.cell), ("SHADE_FROM", g.shade_from), ("NEAR", self.layout.near)] {
             out += &format!("static const float SKATE_CITY_{name} = {};\n", f(v));
         }
         out

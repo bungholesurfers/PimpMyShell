@@ -1,0 +1,31 @@
+[package]
+name = "pms-ears"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Listens to what the PC plays, for channel 1's videos, and says only its figures: its bands, its kicks, its beat"
+publish = false
+
+[lib]
+name = "pms_ears"
+path = "src/lib.rs"
+
+[[bin]]
+name = "pms-ears"
+path = "src/main.rs"
+
+[dependencies]
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_Media_Audio",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Memory",
+    "Win32_System_Performance",
+    "Win32_System_Variant",
+] }
+
+# The stand-in player PGO training plays (examples/stand_in_player.rs): what a player tells Windows.
+[dev-dependencies]
+windows = { version = "0.62.2", features = ["Foundation", "Media", "Win32_System_WinRT", "Win32_UI_WindowsAndMessaging"] }

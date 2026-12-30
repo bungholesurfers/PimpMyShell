@@ -3,6 +3,9 @@
 //! frames at all, so it costs nothing, and its set rests until it next has something to draw (`Tv::due`), looking in four times a
 //! second, or at once when the taskbar pokes it.
 //!
+//!   1      pH1 (ph1/), "MUSIC FIRST": what the PC's playing, with a video of our own to it that moves to its beat, its credits, and
+//!          true things about it popping up. With nothing playing it's a music channel that shows no music, as they all became.
+//!          Smart-o-Matic only lands there while something's playing.
 //!   2      the test card
 //!   3      the crab bouncing around, changing color, as a DVD player's logo does when left alone
 //!   4      static
@@ -11,6 +14,8 @@
 //!          astronaut skating in a park on the moon. It goes online for it only once the settings say so, and only while it's
 //!          watched; until then it says it's off, and Smart-o-Matic passes it by. A click goes round the station's other water.
 //!          Now and then PTV, the channel, plays a bump: a few seconds of 3D (iss/bumps.rs).
+//!   99     H$N, the Hood Shopping Network (shop/): it sells PimpMyShell's own settings, and things for PTV's skate park, for $0.00, by the
+//!          remote's BUY NOW and RETURN IT.
 //!   304    the console: the PIMPBOX (pms-pimpbox), which plays Doom's games with POOM, and ROCK (cartridges.rs), plugged in like a
 //!          console of the day. It's a process
 //!          of its own with a screen of its own, and any number of TVs can tune in. Changing the channel doesn't touch it: it
@@ -29,7 +34,7 @@
 //! Smart-o-Matic (`shuffle`, inside) is a set left to itself: it wanders from channel to channel, staying on each for as long as
 //! that channel's worth (`DWELL`), and a random while longer, up to half as long again, made up afresh each time it lands. On the
 //! console's channel it then stays on until the race or demo on the screen is over (`Shows`), so that it never cuts away in the
-//! middle of one, and no more than `WAIT_AT_MOST` longer. All of that is what the settings' `[smart_o_matic]` says, when it says
+//! middle of one, and no more than `WAIT_AT_MOST` longer; and on the shopping channel, till what's being sold has had its time. All of that is what the settings' `[smart_o_matic]` says, when it says
 //! (`Smart`). When the space station's tank goes up, it cuts to Number One from wherever it is, for PTV's news flash, and carries
 //! on from there: each rise once, and no more than a flash every quarter of an hour among all the sets (iss::Flashes).
 //!
@@ -47,8 +52,13 @@ use std::time::{Duration, Instant};
 
 use pms_screen::{BUTTONS, Button, Screen, Status};
 
+use crate::trouble::Trouble;
+
+/// The cable guy, on any of them while the internet's out.
+mod cable_guy;
 /// Every channel's feed, as the set's own channels draw theirs, for the Media Pimper's card (crate::feed).
 pub(crate) mod feed;
+mod sign;
 
 /// Frames a second: on mains, on mains with the machine busy, and on battery while it's awake.
 pub(crate) const FPS: u32 = 60;
@@ -67,12 +77,18 @@ const MIDNIGHT_CHANNEL: u32 = 1295;
 pub const GAME: u32 = pms_screen::GAME_CHANNEL;
 /// The screen the console draws on.
 pub const CONSOLE: &str = "pimpbox";
+/// pH1's channel.
+const MUSIC: u32 = crate::ph1::CHANNEL;
 /// Number One's channel.
 pub const ISS: u32 = crate::iss::CHANNEL;
+/// H$N's.
+const SHOP: u32 = crate::shop::CHANNEL;
 /// P&D's.
 pub const MONEY: u32 = crate::money::CHANNEL;
 /// Every channel, in the order up goes through them. Captain Midnight stays last: Smart-o-Matic counts on it (`wander`).
-pub const CHANNELS: [u32; 8] = [2, 3, 4, 5, ISS, GAME, MONEY, MIDNIGHT_CHANNEL];
+pub const CHANNELS: [u32; 10] = [MUSIC, 2, 3, 4, 5, ISS, SHOP, GAME, MONEY, MIDNIGHT_CHANNEL];
+/// Where in `CHANNELS` a set is when it's on one there isn't: the test card.
+const FIRST: usize = 1;
 
 /// A channel as it's called now: the console was on 6, before Number One came, on 37, and it went to 304.
 pub fn renumbered(channel: u32) -> u32 {
@@ -93,7 +109,13 @@ const NUMBER: i64 = 2500;
 const COLLAPSE: i64 = 350;
 /// Smart-o-Matic: how long a set left to itself stays on each channel before it's seen enough, in seconds, unless the settings say
 /// otherwise (`[smart_o_matic] seconds`). It stays a random while longer too, up to half as long again (`extra_percent`).
-pub const DWELL: [(u32, u32); 8] = [(2, 2), (3, 22), (4, 2), (5, 69), (ISS, 37), (GAME, 67), (MONEY, 41), (MIDNIGHT_CHANNEL, 13)];
+pub const DWELL: [(u32, u32); 10] = [(MUSIC, 48), (2, 2), (3, 22), (4, 2), (5, 84), (ISS, 37), (SHOP, 24), (GAME, 67), (MONEY, 69), (MIDNIGHT_CHANNEL, 13)];
+/// How often it goes to Captain Midnight next: one time in this many, which is a little less often than to any one of the others, with
+/// all of them to be had.
+const MIDNIGHT_ODDS: u32 = 12;
+/// And to the shopping channel. It stays there for all of something and till that's over (`shop::seen_out`), which is about 42 seconds, but
+/// it's worth no more than 15 for each time it goes to any other.
+const SHOP_ODDS: u32 = 3;
 /// The longest Smart-o-Matic waits on the console's channel, past its time there, for the race or demo on the screen to end: a few
 /// times a race or a demo of the game's own, so that a game that's stuck, or one that never says, can't hold it for ever.
 const WAIT_AT_MOST: u64 = 5 * 60 * 1000;
@@ -149,7 +171,7 @@ pub(crate) const STAYS_OFF: i64 = 7000;
 /// The channels a set starting up runs through, and for how long, going up from `from` until it comes to `to`, which isn't in it:
 /// that's where it stays. A channel there isn't is the usual one.
 fn intro(from: u32, to: u32) -> Vec<(u32, i64)> {
-    let at = |c: u32, usual: u32| CHANNELS.iter().position(|x| *x == c).or_else(|| CHANNELS.iter().position(|x| *x == usual)).unwrap_or(0);
+    let at = |c: u32, usual: u32| CHANNELS.iter().position(|x| *x == c).or_else(|| CHANNELS.iter().position(|x| *x == usual)).unwrap_or(FIRST);
     let (start, end) = (at(from, INTRO_FROM), at(to, INTRO_TO));
     let mut out = Vec::new();
     let mut i = start;
@@ -163,6 +185,22 @@ fn intro(from: u32, to: u32) -> Vec<(u32, i64)> {
 
 /// What went out, wrapped to what fits across the screen.
 const MIDNIGHT: [&str; 7] = ["GOODEVENING HBO", "FROM CAPTAIN", "MIDNIGHT", "$12.95/MONTH ?", "NO WAY !", "[SHOWTIME/MOVIE", "CHANNEL BEWARE!]"];
+
+/// What's on Captain Midnight's card: nothing but the bars, while the channel's number is up or as he breaks in; what he had to say to
+/// HBO, on his channel; or what he's broken into this one about (trouble.rs).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Says {
+    Nothing,
+    Hbo,
+    About(Trouble),
+}
+
+/// What a set shows of him breaking in: the picture coming apart, as he takes over and as he goes, or his card.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Break {
+    Tearing,
+    Card(Says),
+}
 
 const WHITE: [u8; 3] = [255, 255, 255];
 const BLACK: [u8; 3] = [0, 0, 0];
@@ -185,6 +223,10 @@ const DARK: [([u8; 3], f32); 7] = [
 
 /// The colors a bouncing logo goes through.
 const LOGO_COLORS: [[u8; 3]; 7] = [[255, 64, 129], [64, 160, 255], [255, 214, 0], [0, 230, 118], [255, 112, 0], [170, 90, 255], [255, 255, 255]];
+
+/// His channel; and the color he is out on the taskbar (pms-art's crab.rs).
+const CRAB_CHANNEL: u32 = 3;
+const CRAB_RED: [u8; 3] = [255, 0, 0];
 
 const LOGO: &[u8] = include_bytes!("../../assets/icon/crab-512.png");
 /// How many times finer than the screen the crab is kept: it's drawn from that, so its edges are smooth and it can stand between
@@ -294,6 +336,13 @@ impl Shape {
             }
         }
     }
+}
+
+/// The crab `height` dots tall or a little under: how many across and down he is, and how much of each he covers. For pH1's (ph1/video.rs),
+/// who dance.
+pub(crate) fn crab_mask(height: usize) -> Option<(usize, usize, Vec<u8>)> {
+    let s = logo_shape((height / FINE).max(1))?;
+    Some((s.width * FINE, s.height * FINE, s.cover))
 }
 
 fn logo_shape(height: usize) -> Option<Shape> {
@@ -578,7 +627,6 @@ pub fn add_tv(config: &mut crate::config::Config) {
     config.meters.insert(at, set);
 }
 
-/// Whether the console is running: taking the last set away would end it.
 /// Switches the console off, if it's on: a press of its power key on the remote of one of the sets called `sets`, which is
 /// how anyone switches it off. True if it was on.
 pub fn switch_console_off(sets: &[String]) -> bool {
@@ -593,6 +641,7 @@ pub fn switch_console_off(sets: &[String]) -> bool {
     false
 }
 
+/// Whether the console is running: taking the last set away would end it.
 pub fn console_running() -> bool {
     Screen::open(CONSOLE).is_ok()
 }
@@ -690,7 +739,7 @@ pub struct Tv {
     shape: Option<Shape>,
     drawn: Option<(u32, usize, usize)>,
     card: Vec<u8>,
-    card_for: Option<(usize, usize, bool)>,
+    card_for: Option<(usize, usize, Says)>,
     /// The console's newest frame shown; and whether the last frame was its, the console being there to show.
     shown: u64,
     console: bool,
@@ -707,6 +756,10 @@ pub struct Tv {
     cast: crate::pimpcast::PimpCast,
     /// P&D, on this set.
     money: crate::money::Money,
+    /// pH1, on this set; and whether Smart-o-Matic may land there: something's playing.
+    ph1: crate::ph1::Ph1,
+    shop: crate::shop::Shop,
+    music: bool,
     /// Number One, on this set; and whether Smart-o-Matic may land there: it's switched on.
     iss: crate::iss::NumberOne,
     iss_ready: bool,
@@ -728,6 +781,25 @@ pub struct Tv {
     waiting: Option<u32>,
     /// Whether anybody's at the PC to see it.
     here: bool,
+    /// The internet's out, if it is; the cable guy's visit, while he's on this set about it (cable_guy.rs); and the outage he's been
+    /// sent away from, by when it began: he doesn't come back about that one.
+    outage: Option<crate::outage::Out>,
+    guy: Option<cable_guy::Visit>,
+    sent_away: Option<i64>,
+    /// Captain Midnight's visit, if he's breaking in about something (trouble.rs's `now`); what this set's showing of it; and the last
+    /// one he was cut off in.
+    trouble: Option<(u64, Trouble, i64)>,
+    broken: Option<Break>,
+    cut_off: u64,
+    /// The crab's walk, if he's out of his channel or about to be (crab.rs), and whether it's this set he climbs out of; the last one
+    /// this set knew of, and the channel it was on before it went to his for it.
+    outing: Option<crate::crab::Outing>,
+    his_way_out: bool,
+    outings: u64,
+    came_for_him: Option<u32>,
+    /// What color he's drawn in; and where it's his sign that's up, how far down it's come, in percent.
+    crab_in: [u8; 3],
+    signed: Option<u8>,
     /// Why the console has been sent away, if it has.
     pub evicted: Option<&'static str>,
 }
@@ -735,7 +807,7 @@ pub struct Tv {
 impl Tv {
     pub fn new(seed: u32, kept: Kept, has_game: bool) -> Tv {
         let mut tv = Tv {
-            channel: CHANNELS.iter().position(|c| *c == kept.channel).unwrap_or(0),
+            channel: CHANNELS.iter().position(|c| *c == kept.channel).unwrap_or(FIRST),
             on: kept.on,
             shuffle: kept.shuffle,
             intro: Vec::new(),
@@ -768,8 +840,23 @@ impl Tv {
             tape_from: 0,
             crab_room: (1.0, 1.0),
             drawn_size: (0, 0),
+            outage: None,
+            guy: None,
+            sent_away: None,
+            trouble: None,
+            broken: None,
+            cut_off: 0,
+            outing: None,
+            his_way_out: false,
+            outings: 0,
+            came_for_him: None,
+            crab_in: WHITE,
+            signed: None,
             cast: Default::default(),
             money: Default::default(),
+            ph1: Default::default(),
+            shop: Default::default(),
+            music: false,
             iss: Default::default(),
             iss_ready: false,
             news: None,
@@ -850,6 +937,11 @@ impl Tv {
         self.iss_ready = ready;
     }
 
+    /// Whether something's playing, for pH1 to have a video to: Smart-o-Matic goes there only then.
+    pub fn set_music(&mut self, playing: bool) {
+        self.music = playing;
+    }
+
     /// Smart-o-Matic as the settings have it now: for the next channel it lands on.
     pub fn set_smart(&mut self, smart: Smart) {
         self.smart = smart;
@@ -873,12 +965,144 @@ impl Tv {
     /// What THC's card beside the remote says, while it's on THC: lines of its `info` (pimpcast.rs's `card_words`). Nothing on
     /// any other channel, or off.
     pub fn thc_words(&self) -> String {
-        if self.on && CHANNELS[self.channel] == 5 { self.cast.card_words() } else { String::new() }
+        if self.on && CHANNELS[self.channel] == 5 && !self.visited() { self.cast.card_words() } else { String::new() }
     }
 
-    /// Whether it's showing Number One, past the run through the channels.
+    /// What pH1's card beside the remote says, while it's on that.
+    pub fn ph1_words(&self) -> String {
+        if self.on && !self.in_intro && CHANNELS[self.channel] == MUSIC && !self.visited() { self.ph1.card_words() } else { String::new() }
+    }
+
+    /// Whether it's showing Number One, past the run through the channels, and nobody's there instead.
     pub fn on_iss(&self) -> bool {
-        self.on && !self.in_intro && CHANNELS[self.channel] == ISS
+        self.on && !self.in_intro && CHANNELS[self.channel] == ISS && !self.visited()
+    }
+
+    /// Whether somebody's on it who isn't on its channel: the cable guy, or Captain Midnight.
+    fn visited(&self) -> bool {
+        self.guy.is_some() || self.broken.is_some()
+    }
+
+    /// Whether either may be: not while it's off or running through its channels, nor over what the console's putting out (`game`).
+    fn open_to_visits(&self, game: bool) -> bool {
+        self.on && !self.in_intro && !(game && CHANNELS[self.channel] == GAME)
+    }
+
+    /// How it is with the internet, for the cable guy.
+    pub fn set_outage(&mut self, outage: Option<crate::outage::Out>) {
+        self.outage = outage;
+    }
+
+    /// Captain Midnight's visit, if he's breaking in.
+    pub fn set_trouble(&mut self, trouble: Option<(u64, Trouble, i64)>) {
+        self.trouble = trouble;
+    }
+
+    /// The crab's walk, if he's on one, and whether it's this set he climbs out of: one that's on another channel goes to his for it. A
+    /// set that was told to stay where it was goes back there once he's in; Smart-o-Matic counts it as where it landed.
+    pub fn set_outing(&mut self, outing: Option<crate::crab::Outing>, mine: bool) {
+        let which = outing.as_ref().map_or(self.outings, |o| o.which);
+        if mine && self.on && which != self.outings {
+            (self.outings, self.came_for_him) = (which, None);
+            self.intro.clear();
+            self.in_intro = false;
+            let was = CHANNELS[self.channel];
+            // The shopping channel's his as well: he can leave by that.
+            if was != CRAB_CHANNEL && was != crate::shop::CHANNEL {
+                self.came_for_him = (!self.shuffle).then_some(was);
+                self.tune(CRAB_CHANNEL);
+            }
+        }
+        if outing.is_none()
+            && let Some(was) = self.came_for_him.take()
+            && CHANNELS[self.channel] == CRAB_CHANNEL
+        {
+            self.tune(was);
+        }
+        (self.his_way_out, self.outing) = (mine && outing.is_some(), outing);
+    }
+
+    /// The outage the cable guy's to be on this set about, if there's one, and he hasn't been sent away.
+    fn has_the_guy(&self, game: bool) -> Option<crate::outage::Out> {
+        self.outage.filter(|out| self.open_to_visits(game) && self.sent_away != Some(out.since))
+    }
+
+    /// Cuts Captain Midnight off, or sends the cable guy away for the rest of this outage: whether either was there.
+    fn send_away(&mut self) -> bool {
+        // Somebody's choosing channels: it stays on what they choose.
+        self.came_for_him = None;
+        if self.broken.take().is_some() {
+            self.cut_off = self.trouble.map_or(self.cut_off, |(which, ..)| which);
+            self.drawn = None;
+            return true;
+        }
+        if self.guy.take().is_none() {
+            return false;
+        }
+        self.sent_away = self.outage.map(|out| out.since);
+        self.drawn = None;
+        true
+    }
+
+    /// A frame of Captain Midnight breaking in about `trouble`, `on` ms into it: the picture there was comes apart, his bars, his message,
+    /// and that comes apart too.
+    fn break_in(&mut self, c: &mut Canvas, trouble: Trouble, on: i64) {
+        use crate::trouble::{BARS, ON_FOR, TEARS};
+        (self.between, self.number, self.number_was_up, self.console, self.drawn, self.drawn_size) = (false, 0, false, false, None, (c.w, c.h));
+        let tearing = !(TEARS..ON_FOR - TEARS).contains(&on);
+        let says = if on < BARS { Says::Nothing } else { Says::About(trouble) };
+        if on >= TEARS {
+            self.midnight(c, says);
+        }
+        if tearing {
+            self.tear(c);
+        }
+        self.broken = Some(if tearing { Break::Tearing } else { Break::Card(says) });
+    }
+
+    /// The picture as a set that's losing it has it: every row further along than the one above, and some of them static.
+    fn tear(&mut self, c: &mut Canvas) {
+        let (w, h) = (c.w, c.h);
+        let lean = self.random(w as u32) as usize;
+        self.snow_from = self.seed;
+        for y in 0..h {
+            c.px[y * w * 4..(y + 1) * w * 4].rotate_left(lean * y / h % w * 4);
+            if self.random(3) == 0 {
+                for x in 0..w {
+                    let v = self.random(256) as u8;
+                    c.set(x, y, [v, v, v]);
+                }
+            }
+        }
+    }
+
+    /// Captain Midnight's card as it's on the set, for its feed.
+    fn midnight_moment(&self, says: Says) -> feed::Moment {
+        let (w, h) = self.drawn_size;
+        feed::Moment::Midnight { tape: self.tape, from: self.tape_from, rows: h.min(usize::from(u16::MAX)) as u16, wide: w.min(usize::from(u16::MAX)) as u16, says }
+    }
+
+    /// A frame of the cable guy's visit: whether it's a new one.
+    fn visit(&mut self, dt: i64, c: &mut Canvas, out: crate::outage::Out) -> bool {
+        let size = (c.w, c.h);
+        let (mut visit, resized) = (self.guy.unwrap_or_default(), self.drawn_size != size);
+        let came = self.guy.is_none();
+        visit.go_on(if came { 0 } else { dt }, out);
+        let held = Some((HELD, c.w, c.h));
+        (self.between, self.number_was_up, self.console, self.drawn_size) = (false, false, false, size);
+        self.number = 0;
+        // With nobody there he holds still too, but only once he's pulled in: held any sooner, there's only snow on the set for them to
+        // come back to.
+        if !came && !resized && (self.drawn == held && !self.here || visit.on < visit.next) {
+            self.guy = Some(visit);
+            return false;
+        }
+        self.drawn = if self.here || !visit.parked() { None } else { held };
+        visit.step();
+        cable_guy::snow(c, &mut self.seed);
+        cable_guy::draw(c, &visit, out, (self.now / 1000) as i64);
+        self.guy = Some(visit);
+        true
     }
 
     /// Plays one of Number One's bumps or shows, on its channel, now: as it's asked for. A set that's off is switched on for it.
@@ -908,6 +1132,11 @@ impl Tv {
         self.on && CHANNELS[self.channel] == GAME
     }
 
+    /// Whether it's on H$N.
+    fn on_shop(&self) -> bool {
+        self.on && CHANNELS[self.channel] == SHOP
+    }
+
     /// Whether it's on: every channel has a feed, which its remote's card, the Media Pimper, plays (crate::feed; pimpcast.rs's and
     /// money/'s `feed`, feed.rs's for the set's own channels, the console's own picture on its component cable).
     pub fn on_feed(&self) -> bool {
@@ -927,6 +1156,14 @@ impl Tv {
         use crate::feed::thread::{ConsoleMoment, Moment};
         use feed::Moment as Own;
         let channel = CHANNELS[self.channel];
+        match self.broken {
+            Some(Break::Card(says)) => return Some(Moment::Set(self.midnight_moment(says))),
+            Some(Break::Tearing) => return Some(Moment::Set(Own::Snow(self.snow_from))),
+            None => {}
+        }
+        if let (Some(visit), Some(out)) = (&self.guy, self.outage) {
+            return Some(Moment::Set(Own::CableGuy(cable_guy::Order { why: out.why, done: visit.done(), minutes: (now / 1000 - out.since) / 60 })));
+        }
         if self.between {
             return Some(Moment::Tuning { from: self.snow_from, component: channel == GAME });
         }
@@ -936,24 +1173,37 @@ impl Tv {
         }
         match channel {
             2 => Some(Moment::Set(Own::Bars)),
-            3 => Some(Moment::Set(Own::Crab { x: self.logo.0 / self.crab_room.0.max(1.0), y: self.logo.1 / self.crab_room.1.max(1.0), color: self.color as u8 })),
+            CRAB_CHANNEL => Some(Moment::Set(match self.signed {
+                Some(down) => Own::CrabsOut(down),
+                None => Own::Crab { x: self.logo.0 / self.crab_room.0.max(1.0), y: self.logo.1 / self.crab_room.1.max(1.0), color: self.crab_in },
+            })),
             4 => Some(Moment::Set(Own::Snow(self.snow_from))),
             5 => Some(Moment::Thc(self.cast.moment(now))),
             MONEY => self.money.moment().map(Moment::Money),
+            MUSIC => Some(Moment::Ph1(self.ph1.moment(now))),
+            SHOP => Some(Moment::Shop(self.shop.moment(now))),
             GAME => Some(Moment::Console(match console {
                 Some(c) => ConsoleMoment { pid: c.writer(), pictures: c.own_frames(), on: c.own_on(), game: game.to_string(), screen: Some(c.clone()) },
                 None => ConsoleMoment { game: game.to_string(), ..ConsoleMoment::default() },
             })),
             ISS => self.iss.feed_moment().map(Moment::Iss),
-            _ => Some(Moment::Set(Own::Midnight { tape: self.tape, from: self.tape_from, rows: h.min(usize::from(u16::MAX)) as u16, wide: w.min(usize::from(u16::MAX)) as u16, message: !self.number_was_up })),
+            _ => Some(Moment::Set(self.midnight_moment(if self.number_was_up { Says::Nothing } else { Says::Hbo }))),
         }
     }
 
     /// How long until its channel's feed moves next, in ms: when it's to look again, to give the feed the moment it's at.
     pub fn feed_due(&self, now: i64) -> Option<i64> {
+        if self.broken.is_some() {
+            return None;
+        }
+        if self.guy.is_some() {
+            return Some(REST_MS as i64);
+        }
         match CHANNELS[self.channel] {
             5 => Some(self.cast.feed_due()),
             MONEY => self.money.due(now.max(0) as u64),
+            MUSIC => Some(self.ph1.feed_due(now)),
+            SHOP => Some(self.shop.feed_due(now)),
             ISS => Some(self.iss.feed_due()),
             _ => None,
         }
@@ -979,12 +1229,14 @@ impl Tv {
     /// when there's news, but not in the middle of the news, nor in the middle of a race or a demo on the console's channel. One
     /// that's off, held, or running through its channels starting up, forgets what it had in mind.
     fn think(&mut self) {
-        if !self.on || self.in_intro || !self.shuffle {
+        if !self.on || self.in_intro || !self.shuffle || self.visited() {
             self.moves_at = None;
             self.waiting = None;
         } else if self.breaking_news() || self.breaking_flush() {
             // On Number One for the news, which counts as where it landed: it stays as long as it would have.
-        } else if self.seen_enough() && !(CHANNELS[self.channel] == ISS && self.iss.flashing()) && !self.waits_for_the_end() {
+        } else if self.his_way_out && CHANNELS[self.channel] == CRAB_CHANNEL {
+            // Not till the crab's back in.
+        } else if self.seen_enough() && !(CHANNELS[self.channel] == ISS && self.iss.flashing()) && !(CHANNELS[self.channel] == SHOP && crate::shop::dealing(self.now as i64)) && !self.waits_for_the_end() {
             self.wander();
         }
     }
@@ -1035,14 +1287,16 @@ impl Tv {
     }
 
     /// Whether Smart-o-Matic has seen enough of this channel. The first time it's asked on a channel, it makes up its mind: the
-    /// channel's stay, and a random while more, up to the settings' share of that (half, as usual).
+    /// channel's stay, and a random while more, up to the settings' share of that (half, as usual); and on the shopping channel, till
+    /// what's on by then is over.
     fn seen_enough(&mut self) -> bool {
         match self.moves_at {
             Some(at) => self.now >= at,
             None => {
                 let worth = self.smart.stay(CHANNELS[self.channel]);
                 let extra = (worth * u64::from(self.smart.extra_percent) / 100).min(u64::from(u32::MAX - 1));
-                self.moves_at = Some(self.now + worth + u64::from(self.random(extra as u32 + 1)));
+                let at = self.now + worth + u64::from(self.random(extra as u32 + 1));
+                self.moves_at = Some(if CHANNELS[self.channel] == SHOP { crate::shop::seen_out(at as i64) as u64 } else { at });
                 false
             }
         }
@@ -1059,6 +1313,8 @@ impl Tv {
         self.waiting = None;
         self.cast.restart();
         self.money.restart();
+        self.ph1.restart();
+        self.shop.restart();
         self.iss.restart();
         if self.on && CHANNELS[self.channel] == ISS {
             crate::iss::get_ready();
@@ -1066,13 +1322,14 @@ impl Tv {
     }
 
     fn tune(&mut self, channel: u32) {
-        self.channel = CHANNELS.iter().position(|c| *c == channel).unwrap_or(0);
+        self.channel = CHANNELS.iter().position(|c| *c == channel).unwrap_or(FIRST);
         self.tuned();
     }
 
     /// A channel picked from the list: it stays there.
     pub fn pick(&mut self, channel: u32) {
         if self.on && CHANNELS.contains(&channel) {
+            self.send_away();
             self.intro.clear();
             self.in_intro = false;
             self.shuffle = false;
@@ -1101,9 +1358,12 @@ impl Tv {
                 }
             }
             _ if !self.on => {}
+            // Somebody's there: up or down gives the set its own channel back.
+            Button::ChannelUp | Button::ChannelDown if self.send_away() => self.tuned(),
             Button::ChannelUp => self.step(1),
             Button::ChannelDown => self.step(-1),
             Button::Shuffle => {
+                self.send_away();
                 self.shuffle = !self.shuffle;
                 self.word = Some(if self.shuffle { SMART_ON } else { SMART_OFF });
                 self.number = NUMBER;
@@ -1132,6 +1392,8 @@ impl Tv {
             | Button::MoreSets
             | Button::FewerSets
             | Button::Attract
+            // The Media Pimper's pin: its window's another's to open (pimper.rs).
+            | Button::PimperWindow
             // A Twatch TV's keys (and a double click, which is TWATERAMA): this set has neither.
             | Button::Twaterama
             | Button::TwitchPage => {}
@@ -1142,6 +1404,7 @@ impl Tv {
                 }
             }
             Button::GameChannel => {
+                self.send_away();
                 self.shuffle = false;
                 self.tune(GAME);
             }
@@ -1162,6 +1425,10 @@ impl Tv {
             self.intro.clear();
             self.in_intro = false;
             self.tune(self.intro_to);
+            return Clicked::Done;
+        }
+        if self.send_away() {
+            self.tuned();
             return Clicked::Done;
         }
         // Number One's: round the station's water, or, switched off, to where it's switched on.
@@ -1185,12 +1452,24 @@ impl Tv {
         Clicked::Done
     }
 
+    /// Whether it's on the shopping channel, with nothing else over it.
+    pub(crate) fn shopping(&self) -> bool {
+        self.on && CHANNELS[self.channel] == SHOP && self.broken.is_none() && self.guy.is_none()
+    }
+
     /// Somewhere else. Captain Midnight is an event: it's rarer than the others.
     fn wander(&mut self) {
         let last = CHANNELS.len() - 1;
         loop {
-            let pick = if self.random(6) == 0 { last } else { self.random(last as u32) as usize };
-            if pick != self.channel && (CHANNELS[pick] != GAME || self.console_ready) && (CHANNELS[pick] != ISS || self.iss_ready) {
+            let pick = if self.random(MIDNIGHT_ODDS) == 0 { last } else { self.random(last as u32) as usize };
+            let shows = match CHANNELS[pick] {
+                GAME => self.console_ready,
+                ISS => self.iss_ready,
+                MUSIC => self.music,
+                SHOP => self.random(SHOP_ODDS) == 0,
+                _ => true,
+            };
+            if pick != self.channel && shows {
                 self.channel = pick;
                 break;
             }
@@ -1208,7 +1487,8 @@ impl Tv {
         }
     }
 
-    /// The crab, where the wall clock has it (`crab_at`): the same on every set of a size, and gone on while nobody was watching.
+    /// The crab, where the wall clock has it (`crab_at`): the same on every set of a size, and gone on while nobody was watching. Or on
+    /// his way to the corner he climbs out by, going red as he is out there, and from it once he's back; and while he's out, his sign.
     fn bounce(&mut self, c: &mut Canvas) {
         c.fill(BLACK);
         let tall = (c.h * 2 / 5).max(4);
@@ -1218,27 +1498,53 @@ impl Tv {
         let Some(shape) = &self.shape else { return };
         let (room_x, room_y) = ((c.w.saturating_sub(shape.width)) as f32, (c.h.saturating_sub(shape.height)) as f32);
         self.crab_room = (room_x, room_y);
-        let (x, y, color) = crab_at(self.now, c.h, (room_x, room_y));
-        self.logo = (x, y);
-        self.color = color;
-        shape.draw(c, x, y, LOGO_COLORS[self.color]);
+        let room = (room_x, room_y);
+        let (x, y, color) = crab_at(self.now, c.h, room);
+        (self.logo, self.color, self.crab_in, self.signed) = ((x, y), color, LOGO_COLORS[color], None);
+        if let Some(out) = &self.outing {
+            use crate::crab::There;
+            let corner = (if out.right { room_x } else { 0.0 }, room_y);
+            // `far` of the way from the corner to a place of his on the channel.
+            let from_the_corner = |(x, y, color): (f32, f32, usize), far: f32| {
+                let on = |a: f32, b: f32| a + (b - a) * far;
+                let mut to = LOGO_COLORS[color];
+                for (v, red) in to.iter_mut().zip(CRAB_RED) {
+                    *v = on(f32::from(red), f32::from(*v)).round() as u8;
+                }
+                ((on(corner.0, x), on(corner.1, y)), to)
+            };
+            match out.there(self.now) {
+                There::Bounces => {}
+                There::Goes(far, since) => (self.logo, self.crab_in) = from_the_corner(crab_at(since, c.h, room), 1.0 - far),
+                There::Back(far) => (self.logo, self.crab_in) = from_the_corner((x, y, color), far),
+                There::Out(down) => {
+                    self.signed = Some((down * 100.0) as u8);
+                    return sign::on_a_set(c, down);
+                }
+            }
+        }
+        shape.draw(c, self.logo.0, self.logo.1, self.crab_in);
     }
 
     /// The card with the message on it, kept: only the tape's faults change from frame to frame.
-    fn midnight_card(&mut self, w: usize, h: usize, message: bool) {
-        if self.card_for == Some((w, h, message)) {
+    fn midnight_card(&mut self, w: usize, h: usize, says: Says) {
+        if self.card_for == Some((w, h, says)) {
             return;
         }
-        self.card_for = Some((w, h, message));
+        self.card_for = Some((w, h, says));
         self.card.resize(w * h * 4, 0);
         let mut c = Canvas { w, h, px: &mut self.card };
         bars(&mut c);
-        if !message {
-            return;
-        }
-        let scale = (h / 48).max(1);
-        let pitch = h / MIDNIGHT.len();
-        for (i, line) in MIDNIGHT.iter().enumerate() {
+        let lines = match says {
+            Says::Nothing => return,
+            Says::Hbo => MIDNIGHT.map(str::to_string).to_vec(),
+            Says::About(trouble) => trouble.message(true),
+        };
+        // The fewer lines, the bigger: each as big as it goes across and in its share of the rows.
+        let pitch = h / lines.len().max(1);
+        for (i, line) in lines.iter().enumerate() {
+            let least = (h / 48).max(1);
+            let scale = (least..=(pitch.saturating_sub(2) / 5).max(least)).rev().find(|s| text_width(line, *s) <= w).unwrap_or(least);
             let top = i * pitch + (pitch.saturating_sub(5 * scale)) / 2;
             // White on a dimmed band: at this size an outline would fill the gaps between the letters.
             for y in top.saturating_sub(1)..(top + 5 * scale + 1).min(h) {
@@ -1255,9 +1561,9 @@ impl Tv {
 
     /// On a tape: a row slips sideways now and then, and a band of noise rolls up the picture. The message comes up once
     /// the channel's number has gone.
-    fn midnight(&mut self, c: &mut Canvas, message: bool) {
+    fn midnight(&mut self, c: &mut Canvas, says: Says) {
         let (w, h) = (c.w, c.h);
-        self.midnight_card(w, h, message);
+        self.midnight_card(w, h, says);
         // The tape's counter is the wall clock's: its band rolls on while nobody's watching, where it would have been.
         self.tape = self.now as u32;
         let band = h - 1 - (self.tape as usize / 130) % h;
@@ -1324,6 +1630,22 @@ impl Tv {
             }
             return true;
         }
+        let visit = self.trouble.filter(|(which, ..)| self.open_to_visits(game.is_some()) && self.cut_off != *which);
+        if let Some((_, trouble, on)) = visit {
+            self.break_in(&mut c, trouble, on);
+            return true;
+        }
+        // He's off again: what was on, through a moment of snow.
+        if self.broken.take().is_some() {
+            self.tuned();
+        }
+        if let Some(out) = self.has_the_guy(game.is_some()) {
+            return self.visit(dt, &mut c, out);
+        }
+        // It's back, or he's been sent away some other way: its own channel again, through a moment of snow.
+        if self.guy.take().is_some() {
+            self.tuned();
+        }
         self.left -= dt;
         if self.in_intro && self.left <= 0 {
             self.next_of_intro();
@@ -1347,7 +1669,8 @@ impl Tv {
             // that themselves, the console's is its own to rest, and the test card holds still anyway.)
             if !matches!(channel, 2 | ISS | MONEY | GAME) {
                 let held = Some((HELD, w, h));
-                if self.here || number_up {
+                // (The crab's walk is seen through all the same: he's only out by himself where there's somebody.)
+                if self.here || number_up || (channel == CRAB_CHANNEL && self.outing.is_some()) {
                     self.drawn = None;
                 } else if self.drawn == held {
                     return false;
@@ -1382,6 +1705,16 @@ impl Tv {
                         return false;
                     }
                 }
+                MUSIC => {
+                    if !self.ph1.frame(self.now as i64, &mut c, number_up) {
+                        return false;
+                    }
+                }
+                SHOP => {
+                    if !self.shop.frame(self.now as i64, &mut c, number_up) {
+                        return false;
+                    }
+                }
                 GAME => match game {
                     Some(screen) => {
                         screen.watch();
@@ -1412,7 +1745,7 @@ impl Tv {
                         }
                     }
                 },
-                _ => self.midnight(&mut c, !number_up),
+                _ => self.midnight(&mut c, if number_up { Says::Nothing } else { Says::Hbo }),
             }
         }
         if number_up {
@@ -1441,6 +1774,12 @@ impl Tv {
             // Put away at the end of its stay, and still from then on.
             return (!self.small).then_some(self.stays.max(0));
         }
+        if self.broken.is_some() {
+            return Some(0);
+        }
+        if let Some(visit) = &self.guy {
+            return self.drawn.is_none().then_some((visit.next - visit.on).max(0));
+        }
         if self.snow > 0 {
             return Some(0);
         }
@@ -1450,10 +1789,12 @@ impl Tv {
         let channel = match CHANNELS[self.channel] {
             2 => None,
             // Held, with nobody there.
-            3..=5 | MIDNIGHT_CHANNEL if self.drawn.is_some_and(|(what, ..)| what == HELD) => None,
+            MUSIC | SHOP | 3..=5 | MIDNIGHT_CHANNEL if self.drawn.is_some_and(|(what, ..)| what == HELD) => None,
             5 => Some(self.cast.due()),
             ISS => Some(self.iss.due()),
             MONEY => self.money.due(self.now),
+            MUSIC => Some(self.ph1.due(self.now as i64)),
+            SHOP => Some(self.shop.due(self.now as i64)),
             // The console's frames come when they come: looked for every frame.
             GAME => self.console.then_some(0),
             // The crab, static and Midnight move all the time.
@@ -1529,6 +1870,8 @@ struct Shared {
     add_tv: AtomicBool,
     /// The sets remotes have asked to see the back of.
     nuked: Mutex<Vec<String>>,
+    /// The sets whose Media Pimper's been pinned, to be in a window of its own (pimper.rs).
+    pinned: Mutex<Vec<String>>,
     /// How many sets there are: the console only runs while there's one.
     sets: AtomicUsize,
     /// What the game that's in the console is called, and the program that plays it (POOM, or ROCK).
@@ -1631,6 +1974,25 @@ pub fn set_names(config: &crate::config::Config) -> Vec<String> {
     config.meters.iter().filter(|m| is_tv(m)).map(|m| m.label.clone()).collect()
 }
 
+/// What the settings call channel `channel`; one they don't list, by its number.
+pub(crate) fn channel_name(channel: u32) -> String {
+    use crate::lang::settings as s;
+    let id = match channel {
+        1 => s::TV_CHANNELS_1,
+        2 => s::TV_CHANNELS_2,
+        3 => s::TV_CHANNELS_3,
+        4 => s::TV_CHANNELS_4,
+        5 => s::TV_CHANNELS_5,
+        37 => s::TV_CHANNELS_37,
+        99 => s::TV_CHANNELS_99,
+        304 => s::TV_CHANNELS_304,
+        401 => s::TV_CHANNELS_401,
+        1295 => s::TV_CHANNELS_1295,
+        _ => return channel.to_string(),
+    };
+    id.t().to_string()
+}
+
 /// Whether `m` is one of the TV's sets.
 fn is_tv(m: &crate::config::MeterSpec) -> bool {
     m.style == crate::config::Style::Screen && m.set.as_deref() != Some("twatch")
@@ -1658,6 +2020,11 @@ fn state_text(sets: &HashMap<String, Kept>, game_on: bool) -> String {
     lines.sort();
     lines.insert(0, format!("console\t{}", u8::from(game_on)));
     lines.join("\n") + "\n"
+}
+
+/// What each TV was showing, by its name, as `text` (tv.txt's) has it.
+pub(crate) fn kept_sets(text: &str) -> HashMap<String, Kept> {
+    parse_state(text).0
 }
 
 fn parse_state(text: &str) -> (HashMap<String, Kept>, bool) {
@@ -1862,6 +2229,7 @@ fn run(name: &str, stop: &AtomicBool, shared: &Shared) {
         screen.offer_surface(0, 0);
     }
     let mut out = Out::default();
+    let mut gray = crate::shop::gray::Gray::default();
     let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.subsec_nanos());
     let kept = shared.state.lock().ok().and_then(|s| s.get(name).copied()).unwrap_or_default();
     let mut tv = Tv::new(seed, kept, shared.has_game.load(Ordering::Relaxed));
@@ -1880,6 +2248,7 @@ fn run(name: &str, stop: &AtomicBool, shared: &Shared) {
     let mut rested: Option<(u32, u32)> = None;
     // What Number One's card says, when that was, and on which tank of its tour.
     let mut iss_said: Option<(Instant, Option<crate::iss::Tank>, String)> = None;
+    let mut ph1_said: Option<(Instant, String)> = None;
     // What the PIMPBOX card's warning says of ROCK in software, when that was, and of which: its times are "today" or a date.
     let mut rock_said: Option<(Instant, crate::rock::Fallback, String)> = None;
     // An offer of a bigger picture made before (by a daemon before this one) is no more.
@@ -1902,7 +2271,13 @@ fn run(name: &str, stop: &AtomicBool, shared: &Shared) {
         let autostart = shared.autostart.load(Ordering::Relaxed);
         tv.set_game(has_game, has_game && (game_on || autostart));
         tv.set_iss(crate::iss::switched_on());
+        tv.set_music(crate::ph1::is_on());
         tv.set_news(crate::iss::breaking());
+        tv.set_outage(crate::outage::now());
+        tv.set_trouble(crate::trouble::now());
+        let outing = crate::crab::now();
+        let mine = outing.as_ref().is_some_and(|o| *o.set == *name);
+        tv.set_outing(outing, mine);
         tv.set_flush(crate::iss::breaking_flush());
         tv.set_smart(*shared.smart.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
         tv.set_shows(shared.shows());
@@ -1943,6 +2318,11 @@ fn run(name: &str, stop: &AtomicBool, shared: &Shared) {
                             nuked.push(name.to_string());
                         }
                     }
+                    Button::PimperWindow => {
+                        if let Ok(mut pinned) = shared.pinned.lock() {
+                            pinned.push(name.to_string());
+                        }
+                    }
                     _ => {}
                 }
                 tv.press(*button);
@@ -1961,6 +2341,12 @@ fn run(name: &str, stop: &AtomicBool, shared: &Shared) {
             // Its sky and light: global illumination, and the DEBOOG keys' fake Sun.
             } else if let Some(key) = pms_screen::SkyKey::from_tune(channel) {
                 crate::iss::sky_key(key);
+            // One of channel 1's keys, for whatever's playing the music.
+            } else if let Some(key) = pms_screen::Deck::from_tune(channel) {
+                crate::ph1::press(key);
+            // The shopping channel's, for what's on it; from anywhere else they go there.
+            } else if let Some(key) = pms_screen::Till::from_tune(channel) {
+                if tv.shopping() { crate::shop::press(key) } else { tv.pick(crate::shop::CHANNEL) }
             // One of Number One's bumps, asked for: on its channel, now.
             } else if channel >= pms_screen::BUMP {
                 tv.bump(crate::iss::asked_for(channel - pms_screen::BUMP));
@@ -2070,6 +2456,16 @@ fn run(name: &str, stop: &AtomicBool, shared: &Shared) {
             }
             info.push_str(&thc);
         }
+        // On pH1's, whose look is on and what's heard of the song: twice a second, which is as often as a remote looks.
+        if ph1_said.as_ref().is_none_or(|(at, _)| at.elapsed() >= Duration::from_millis(500)) {
+            ph1_said = Some((Instant::now(), tv.ph1_words()));
+        }
+        if let Some((_, words)) = ph1_said.as_ref().filter(|(_, words)| !words.is_empty()) {
+            if !info.ends_with('\n') {
+                info.push('\n');
+            }
+            info.push_str(words);
+        }
         // What the card round its channel's feed says: its words, the input it comes in on, and while the feed plays, what's on.
         if tv.on_feed() {
             if !info.ends_with('\n') {
@@ -2087,8 +2483,10 @@ fn run(name: &str, stop: &AtomicBool, shared: &Shared) {
         let wide = tv.on_console() && on && tv.has_game && shared.video.load(Ordering::Relaxed) != 0;
         screen.set_status(Status { wide, ..tv.status(on) });
         screen.set_also(shared.game_pid.load(Ordering::Relaxed));
-        // A game's in front: one picture saying so, on a set that's on, and nothing more until it's over. Its remote still works.
+        // A game's in front: one picture saying so, on a set that's on, and nothing more until it's over: nor its channel's feed, for a
+        // card or a window that's still up, which would go on being drawn as it was. Its remote still works.
         if shared.gaming.load(Ordering::Relaxed) && tv.on && !shared.resting.load(Ordering::Relaxed) {
+            crate::feed::thread::withdraw(name);
             if let Some((w, h)) = screen.wanted().filter(|size| rested != Some(*size)) {
                 px.resize((w * h * 4) as usize, 0);
                 let mut c = Canvas { w: w as usize, h: h as usize, px: &mut px };
@@ -2108,7 +2506,7 @@ fn run(name: &str, stop: &AtomicBool, shared: &Shared) {
             tv.drawn = None;
         }
         // Nothing to draw for until something's showing it; and on battery, a set left alone sleeps on its last picture.
-        let asleep = shared.resting.load(Ordering::Relaxed) || shared.hidden.load(Ordering::Relaxed) || (battery && touched.elapsed() > AWAKE && !card);
+        let asleep = shared.resting.load(Ordering::Relaxed) || (shared.hidden.load(Ordering::Relaxed) && !card) || (battery && touched.elapsed() > AWAKE && !card);
         let Some((w, h)) = screen.wanted().filter(|_| !asleep) else {
             crate::feed::thread::withdraw(name);
             out.idle(&screen, &px);
@@ -2125,10 +2523,13 @@ fn run(name: &str, stop: &AtomicBool, shared: &Shared) {
         last = Instant::now();
         px.resize((w * h * 4) as usize, 0);
         let drew = tv.frame(dt, w as usize, h as usize, &mut px, console.as_deref());
-        if drew {
-            out.show(name, &screen, w, h, &px);
+        // In black and white, where that's been bought: all but the console's own channel, which is somebody else's game.
+        let going = gray.step();
+        let shown = if tv.on_console() { std::borrow::Cow::Borrowed(&px[..]) } else { gray.over(&px, w as usize, tv.on_shop()) };
+        if drew || going {
+            out.show(name, &screen, w, h, &shown);
         } else {
-            out.idle(&screen, &px);
+            out.idle(&screen, &shown);
         }
         let rate = if battery {
             BATTERY_FPS
@@ -2142,7 +2543,7 @@ fn run(name: &str, stop: &AtomicBool, shared: &Shared) {
         // the taskbar (a click, a press, a channel, a new size) wakes it at once.
         // The channel's feed, while its card's open on this set and says so: the moment it's at, for the feeds' thread to draw
         // (crate::feed's `thread`), which this never waits for; and it looks again when the feed next moves, to give it the next.
-        let mut wait = rest_after(drew, &tv);
+        let mut wait = if gray.going() { 0 } else { rest_after(drew, &tv) };
         let now = pms_screen::now_ms() as i64;
         let carded = tv.on_feed() && screen.preview_wanted().is_some() && screen.watched_within(FEED_WATCHED);
         match tv.feed_moment(now, console.as_ref(), &title).filter(|_| carded) {
@@ -2366,6 +2767,12 @@ impl Screens {
         !self.sets.is_empty()
     }
 
+    /// Whether somebody's pressed a key at the console's game since it started: they'd lose it if the TVs went. The console's on by itself with
+    /// any TV, playing demos to nobody, and that's not somebody playing.
+    pub fn played(&self) -> bool {
+        self.game.is_some() && self.shared.played.load(Ordering::Relaxed)
+    }
+
     fn stop_game(&mut self) {
         if let Ok(mut console) = self.shared.console.lock() {
             *console = None;
@@ -2573,6 +2980,11 @@ impl Screens {
         Asked { add_tv: self.shared.add_tv.swap(false, Ordering::Relaxed), nuked, video }
     }
 
+    /// The sets whose Media Pimper's been pinned since this was last asked.
+    pub fn take_pinned(&self) -> Vec<String> {
+        self.shared.pinned.lock().map(|mut p| std::mem::take(&mut *p)).unwrap_or_default()
+    }
+
     /// Whether the console has just been spared, since this was last asked.
     pub fn take_spared(&mut self) -> bool {
         std::mem::take(&mut self.spared_news)
@@ -2675,7 +3087,9 @@ impl Screens {
         }
         self.shared.battery.store(battery, Ordering::Relaxed);
         crate::iss::follow(config, names.len(), battery);
-        let was = self.shared.busy.swap(self.load.busy(Instant::now()), Ordering::Relaxed);
+        // Fewer frames while the PC's busy, and while what somebody's at wants all of it.
+        let busy = self.load.busy(Instant::now()) | (pressure.way == crate::others::Way::Small);
+        let was = self.shared.busy.swap(busy, Ordering::Relaxed);
         if self.shared.busy.load(Ordering::Relaxed) != was {
             crate::log(format!("TV: {} fps, as the PC is {}", if was { FPS } else { BUSY_FPS }, if was { "quiet again" } else { "busy" }));
         }
@@ -3269,6 +3683,166 @@ mod tests {
         assert!(sent.is_empty(), "{} pictures", sent.len());
     }
 
+    /// A set with the internet out since `since`, its clock and its frames going on `ms`; whether the cable guy's on it.
+    fn out_for(tv: &mut Tv, since: Option<i64>, ms: i64, px: &mut [u8], game: Option<&Screen>) -> bool {
+        tv.set_outage(since.map(|since| crate::outage::Out { since, why: Some(crate::outage::Why::Theirs) }));
+        for _ in 0..ms / DT {
+            tv.set_clock(tv.now + DT as u64);
+            tv.frame(DT, W, H, px, game);
+        }
+        tv.guy.is_some()
+    }
+
+    #[test]
+    fn the_cable_guy_comes_when_the_internets_out_and_goes_when_its_back() {
+        let mut px = vec![0; W * H * 4];
+        let mut tv = Tv::new(7, Kept { channel: 5, shuffle: true, on: true }, false);
+        tv.set_here(true);
+        assert!(!out_for(&mut tv, None, 2000, &mut px, None));
+        assert!(out_for(&mut tv, Some(1000), 1000, &mut px, None));
+        // Smart-o-Matic doesn't wander off under him, and what's on is his clipboard, not THC's.
+        assert!(out_for(&mut tv, Some(1000), 600_000, &mut px, None) && tv.channel() == 5 && tv.moves_at.is_none());
+        assert!(tv.thc_words().is_empty());
+        assert!(matches!(tv.feed_moment(tv.now as i64, None, ""), Some(crate::feed::thread::Moment::Set(feed::Moment::CableGuy(o))) if o.done == 6));
+        // It's back: its own channel, through a moment of snow.
+        assert!(!out_for(&mut tv, None, DT, &mut px, None) && tv.channel() == 5 && tv.snow > 0);
+        // Out again, he comes again.
+        assert!(out_for(&mut tv, Some(9000), 100, &mut px, None));
+    }
+
+    #[test]
+    fn a_click_or_a_key_sends_the_cable_guy_away_for_the_rest_of_that_outage() {
+        let mut px = vec![0; W * H * 4];
+        type Does = fn(&mut Tv);
+        let ways: [(Does, u32); 5] = [
+            (|tv| assert_eq!(tv.click(false), Clicked::Done), 5),
+            (|tv| tv.press(Button::ChannelUp), 5),
+            (|tv| tv.press(Button::ChannelDown), 5),
+            (|tv| tv.pick(3), 3),
+            (|tv| tv.press(Button::GameChannel), GAME),
+        ];
+        for (does, channel) in ways {
+            let mut tv = Tv::new(7, Kept { channel: 5, shuffle: false, on: true }, false);
+            tv.set_here(true);
+            assert!(out_for(&mut tv, Some(1000), 5000, &mut px, None));
+            does(&mut tv);
+            assert!(!out_for(&mut tv, Some(1000), 5000, &mut px, None) && tv.channel() == channel, "{}", tv.channel());
+            assert!(out_for(&mut tv, Some(9000), 5000, &mut px, None), "the next one's another matter");
+        }
+        // Switched off, he's not on it, and on again he is.
+        let mut tv = Tv::new(7, Kept { channel: 5, shuffle: false, on: true }, false);
+        assert!(out_for(&mut tv, Some(1000), 5000, &mut px, None));
+        tv.press(Button::TvPower);
+        out_for(&mut tv, Some(1000), 5000, &mut px, None);
+        assert!(!tv.on);
+        tv.press(Button::TvPower);
+        assert!(out_for(&mut tv, Some(1000), 1000, &mut px, None));
+    }
+
+    #[test]
+    fn the_cable_guy_draws_no_more_than_he_has_to() {
+        let mut px = vec![0; W * H * 4];
+        let mut tv = Tv::new(7, Kept { channel: 3, shuffle: false, on: true }, false);
+        tv.set_here(true);
+        out_for(&mut tv, Some(1000), 10_000, &mut px, None);
+        let mut drew = |tv: &mut Tv, frames: usize| (0..frames).filter(|_| tv.frame(DT, W, H, &mut px, None)).count();
+        let parked = drew(&mut tv, 100);
+        assert!((100 * DT as usize / 150..=100 * DT as usize / 95).contains(&parked), "ten a second, parked: {parked} of 100 frames of {DT} ms");
+        // With nobody there he holds still, and the set rests; and a new size is drawn all the same.
+        tv.set_here(false);
+        drew(&mut tv, 5);
+        assert_eq!((drew(&mut tv, 100), tv.due()), (0, None));
+        assert!(tv.frame(DT, W / 2, H, &mut vec![0; W / 2 * H * 4], None));
+        tv.set_here(true);
+        assert!(drew(&mut tv, 100) > 10);
+        // Out while nobody's there: he pulls in all the same, and is there, parked, when they're back.
+        let mut tv = Tv::new(7, Kept { channel: 3, shuffle: false, on: true }, false);
+        tv.set_here(false);
+        out_for(&mut tv, Some(1000), 20_000, &mut px, None);
+        assert!(tv.guy.is_some_and(|v| v.parked()) && tv.due().is_none());
+        assert!(px.chunks(4).filter(|p| **p == [170, 70, 24, 255]).count() > 40, "his van's what it holds");
+    }
+
+    /// A set with Captain Midnight breaking in from `on` ms into his visit for `ms`, `which` counting them; whether he's on it at the end.
+    fn broken_into(tv: &mut Tv, which: u64, on: i64, ms: i64, px: &mut [u8], game: Option<&Screen>) -> bool {
+        for i in 1..=ms / DT {
+            let on = on + i * DT;
+            tv.set_trouble((on < crate::trouble::ON_FOR).then_some((which, Trouble::samples()[0], on)));
+            tv.set_clock(tv.now + DT as u64);
+            tv.frame(DT, W, H, px, game);
+        }
+        tv.broken.is_some()
+    }
+
+    #[test]
+    fn captain_midnight_breaks_into_whatevers_on_and_gives_it_back() {
+        use crate::trouble::{BARS, ON_FOR, TEARS};
+        let (mut px, mut bars_only) = (vec![0; W * H * 4], vec![0; W * H * 4]);
+        bars(&mut Canvas { w: W, h: H, px: &mut bars_only });
+        let own = |tv: &Tv| match tv.feed_moment(tv.now as i64, None, "") {
+            Some(crate::feed::thread::Moment::Set(m)) => Some(m),
+            _ => None,
+        };
+        for channel in [2, 3, 5, MIDNIGHT_CHANNEL] {
+            let mut tv = Tv::new(7, Kept { channel, shuffle: true, on: true }, false);
+            tv.set_here(true);
+            assert!(!broken_into(&mut tv, 0, ON_FOR, 1000, &mut px, None) && tv.channel() == channel);
+            assert!(broken_into(&mut tv, 1, 0, TEARS / 2, &mut px, None) && tv.due() == Some(0));
+            assert!(matches!(own(&tv), Some(feed::Moment::Snow(_))));
+            assert!(broken_into(&mut tv, 1, TEARS, BARS - TEARS - 2 * DT, &mut px, None));
+            assert!(matches!(own(&tv), Some(feed::Moment::Midnight { says: Says::Nothing, .. })));
+            assert!(broken_into(&mut tv, 1, BARS, 5000, &mut px, None) && tv.moves_at.is_none() && tv.thc_words().is_empty());
+            assert!(matches!(own(&tv), Some(feed::Moment::Midnight { says: Says::About(_), .. })));
+            assert!(px.chunks(4).zip(bars_only.chunks(4)).filter(|(a, b)| a != b).count() > 200, "his message is over the bars");
+            // He's off, and it's on the channel it was on, through a moment of snow.
+            assert!(!broken_into(&mut tv, 1, ON_FOR - DT, 2 * DT, &mut px, None));
+            assert_eq!((tv.channel(), tv.snow > 0), (channel, true));
+        }
+    }
+
+    /// Him breaking in on a set, for looking at, as raw RGB in `PMS_MIDNIGHT_PREVIEW` (a folder): `set-<n>.rgb`, 64 by 48, the first two as
+    /// the picture tears and the bars come up, then a message each.
+    #[test]
+    #[ignore = "writes pictures, for looking at"]
+    fn captain_midnight_on_a_set() {
+        let Some(dir) = std::env::var_os("PMS_MIDNIGHT_PREVIEW").map(PathBuf::from) else { return };
+        let mut px = vec![0; W * H * 4];
+        let mut tv = Tv::new(7, Kept { channel: 5, shuffle: false, on: true }, false);
+        broken_into(&mut tv, 0, crate::trouble::ON_FOR, 6000, &mut px, None);
+        let moments = [(Trouble::samples()[0], 100), (Trouble::samples()[0], 900)].into_iter().chain(Trouble::samples().map(|t| (t, 5000)));
+        for (n, (trouble, on)) in moments.enumerate() {
+            tv.set_trouble(Some((1, trouble, on)));
+            tv.frame(DT, W, H, &mut px, None);
+            std::fs::write(dir.join(format!("set-{n}.rgb")), px.chunks(4).flat_map(|p| [p[2], p[1], p[0]]).collect::<Vec<u8>>()).unwrap();
+        }
+    }
+
+    #[test]
+    fn captain_midnight_can_be_cut_off_and_stays_off_the_console_and_a_set_thats_off() {
+        let mut px = vec![0; W * H * 4];
+        let ways: [fn(&mut Tv); 3] = [|tv| assert_eq!(tv.click(false), Clicked::Done), |tv| tv.press(Button::ChannelUp), |tv| tv.press(Button::ChannelDown)];
+        for does in ways {
+            let mut tv = Tv::new(7, Kept { channel: 5, shuffle: false, on: true }, false);
+            tv.set_here(true);
+            assert!(broken_into(&mut tv, 1, 0, 3000, &mut px, None));
+            does(&mut tv);
+            assert!(!broken_into(&mut tv, 1, 3000, 3000, &mut px, None) && tv.channel() == 5);
+            assert!(broken_into(&mut tv, 2, 0, 3000, &mut px, None), "the next one's another matter");
+        }
+        // Over the cable guy, who's there again afterwards.
+        let mut tv = Tv::new(7, Kept { channel: 5, shuffle: false, on: true }, false);
+        assert!(out_for(&mut tv, Some(1000), 5000, &mut px, None));
+        assert!(broken_into(&mut tv, 1, 0, 3000, &mut px, None));
+        tv.click(false);
+        assert!(!broken_into(&mut tv, 1, 3000, 1000, &mut px, None) && tv.guy.is_some());
+        let mut tv = Tv::new(7, Kept { channel: 5, shuffle: false, on: false }, false);
+        assert!(!broken_into(&mut tv, 1, 0, 3000, &mut px, None));
+        let screen = Screen::create("captain midnight's test").unwrap();
+        let mut tv = Tv::new(7, Kept { channel: GAME, shuffle: false, on: true }, true);
+        assert!(!broken_into(&mut tv, 1, 0, 3000, &mut px, Some(&screen)));
+        assert!(broken_into(&mut tv, 1, 3000, 3000, &mut px, None), "with nothing on it, it's a set like any other");
+    }
+
     #[test]
     fn static_is_different_every_frame() {
         let (mut tv, mut a, mut b) = (on(4, false), vec![0; W * H * 4], vec![0; W * H * 4]);
@@ -3293,6 +3867,120 @@ mod tests {
         }
         assert!(lit > 50, "{lit}");
         assert!(changed);
+    }
+
+    /// The crab's walk: he goes to the corner of every set on his channel, red by the time he's there, and is gone; his sign's up till he's
+    /// back in that corner; and he's where he'd have been anyway a second later.
+    #[test]
+    fn the_crab_goes_out_by_the_corner_and_comes_back_by_it() {
+        use crate::crab::Outing;
+        const FROM: u64 = 1_795_000_000_000;
+        for right in [false, true] {
+            let (mut tv, mut other, mut never) = (on(CRAB_CHANNEL, false), on(CRAB_CHANNEL, false), on(CRAB_CHANNEL, false));
+            let mut px = [vec![0; W * H * 4], vec![0; W * H * 4], vec![0; W * H * 4]];
+            let (mut out_for, mut last) = (0, None::<(f32, f32)>);
+            let red = |px: &[u8]| px.chunks(4).any(|p| p[0] < 4 && p[1] < 4 && p[2] > 250);
+            for t in (0..70_000).step_by(DT as usize) {
+                let now = FROM + t;
+                let outing = Outing { which: 1, set: "TV".into(), right, began: FROM, back: (t > 58_000).then_some(FROM + 60_000) };
+                let outing = (t < 61_000).then_some(outing);
+                // Though everybody's gone from two of them while he's out: a walk's seen through.
+                (tv.here, other.here) = (outing.is_none(), outing.is_none());
+                for ((tv, px), (outing, mine)) in [&mut tv, &mut other, &mut never].into_iter().zip(&mut px).zip([(outing.clone(), true), (outing, false), (None, false)]) {
+                    tv.set_clock(now);
+                    tv.set_outing(outing, mine);
+                    tv.frame(DT, W, H, px, None);
+                }
+                assert!(px[0] == px[1], "the same on the set he climbs out of as on any other");
+                let corner = (if right { tv.crab_room.0 } else { 0.0 }, tv.crab_room.1);
+                if tv.signed.is_some() {
+                    out_for += DT;
+                    assert!(matches!(tv.feed_moment(0, None, ""), Some(crate::feed::thread::Moment::Set(feed::Moment::CrabsOut(_)))));
+                } else {
+                    if let Some((x, y)) = last.filter(|_| t < 60_000) {
+                        let far = (tv.logo.0 - x).hypot(tv.logo.1 - y);
+                        assert!(far < 4.0, "he jumped {far} at {t}");
+                    }
+                    if (3_700 - DT as u64..3_700).contains(&t) || (60_000..60_000 + DT as u64).contains(&t) {
+                        assert!((tv.logo.0 - corner.0).hypot(tv.logo.1 - corner.1) < 1.5 && red(&px[0]), "in the corner, and red, at {t}");
+                    }
+                }
+                last = tv.signed.is_none().then_some(tv.logo);
+                if !(2_600..61_000).contains(&t) {
+                    assert!(px[0] == px[2], "as if nothing were up, at {t}");
+                }
+            }
+            assert!((56_000..56_600).contains(&out_for), "{out_for}");
+        }
+    }
+
+    #[test]
+    fn a_set_goes_to_the_crabs_channel_for_him_and_back() {
+        use crate::crab::Outing;
+        let outing = |which| Some(Outing { which, set: "TV".into(), right: false, began: 1_795_000_000_000, back: None });
+        // One that was told to stay where it was goes back there; one that's wandering stays where it landed, and holds still for him.
+        for (shuffle, after) in [(false, 5), (true, 3)] {
+            let mut tv = on(5, false);
+            tv.shuffle = shuffle;
+            let mut px = vec![0; W * H * 4];
+            tv.set_outing(outing(1), true);
+            assert_eq!(tv.channel(), 3);
+            for t in 0..400_000 / DT {
+                tv.set_clock(1_795_000_000_000 + (t * DT) as u64);
+                tv.set_outing(outing(1), true);
+                if t % 200 == 0 {
+                    tv.frame(DT, W, H, &mut px, None);
+                }
+                assert_eq!(tv.channel(), 3, "till he's back");
+            }
+            tv.set_outing(None, false);
+            assert_eq!(tv.channel(), after);
+        }
+        // Another set's crab is nothing to it, and somebody who's picked a channel meanwhile keeps it.
+        let mut tv = on(5, false);
+        tv.set_outing(outing(1), false);
+        assert_eq!(tv.channel(), 5);
+        tv.set_outing(outing(2), true);
+        tv.pick(4);
+        tv.set_outing(outing(2), true);
+        assert_eq!(tv.channel(), 4);
+        tv.pick(3);
+        tv.set_outing(None, false);
+        assert_eq!(tv.channel(), 3);
+    }
+
+    /// His sign has room for what it says, in every language, and it can be written in the set's letters.
+    #[test]
+    fn the_crabs_sign_fits() {
+        for language in 0..crate::lang::LANGUAGES.len() {
+            let sign = crate::lang::crab::SIGN.of(language);
+            assert_eq!(sign.split('\n').count(), 2, "{sign}");
+            for line in sign.split('\n') {
+                assert!(line.chars().count() <= 11 && line.chars().all(|c| c == ' ' || glyph(c) != [0; 5]), "{line}");
+            }
+        }
+        let mut px = vec![0; W * H * 4];
+        sign::on_a_set(&mut Canvas { w: W, h: H, px: &mut px }, 1.0);
+        assert!(px.chunks(4).filter(|p| p[..3] != [0, 0, 0]).count() > 400);
+        // And it can be any way down.
+        for down in 0..=20 {
+            sign::on_a_set(&mut Canvas { w: W, h: H, px: &mut px }, down as f32 / 20.0);
+            sign::on_a_feed(&mut crate::feed::pic::Pic::new(crate::feed::SCREEN_W, crate::feed::SCREEN_H), down as f32 / 20.0);
+        }
+    }
+
+    /// Pictures of his sign, on a set and in the pop-out, to look at.
+    #[test]
+    #[ignore = "writes pictures to PMS_OUT"]
+    fn the_crabs_sign_pictured() {
+        let to = std::path::PathBuf::from(std::env::var("PMS_OUT").expect("PMS_OUT"));
+        let mut px = vec![0; W * H * 4];
+        px.chunks_mut(4).for_each(|p| p[3] = 255);
+        sign::on_a_set(&mut Canvas { w: W, h: H, px: &mut px }, 1.0);
+        std::fs::write(to.join(format!("sign-{W}x{H}.bgra")), &px).unwrap();
+        let mut p = crate::feed::pic::Pic::new(crate::feed::SCREEN_W, crate::feed::SCREEN_H);
+        sign::on_a_feed(&mut p, 1.0);
+        std::fs::write(to.join("sign-640x480.bgra"), &p.px).unwrap();
     }
 
     /// Two sets on `channel`: one stays, the other goes to the test card at the wall clock's `from` plus a second and comes back
@@ -3361,6 +4049,16 @@ mod tests {
             }
         }
         assert!(MIDNIGHT.concat().contains("$12.95/MONTH"));
+        // And what he breaks in about, in every language, with the longest there is to fill in.
+        let longest = [Trouble::Disk { letter: 'W', free: 2 }, Trouble::Memory { full: 100 }, Trouble::Battery { left: 5 }, Trouble::heard("frozen WWWWWWWWWWWWWWWWWWW").unwrap(), Trouble::heard("frozen ").unwrap()];
+        let blank = glyph('\u{1}');
+        for (language, trouble) in (0..crate::lang::LANGUAGES.len()).flat_map(|l| longest.map(|t| (l, t))) {
+            let lines = trouble.message_as(true, |id| id.of(language));
+            assert!(lines.len() <= MIDNIGHT.len(), "{lines:?}");
+            for line in lines {
+                assert!(text_width(&line, 1) <= W && line.chars().all(|c| c == ' ' || glyph(c) != blank), "{line}");
+            }
+        }
     }
 
     #[test]
@@ -3381,13 +4079,16 @@ mod tests {
     fn up_and_down_go_round_every_channel_with_or_without_a_game() {
         let mut tv = on(2, false);
         let mut seen = vec![];
-        for _ in 0..7 {
+        for _ in 0..8 {
             tv.press(Button::ChannelUp);
             seen.push(channel(&tv));
         }
-        assert_eq!(seen, [3, 4, 5, 37, 304, 401, 1295]);
+        assert_eq!(seen, [3, 4, 5, 37, 99, 304, 401, 1295]);
+        tv.press(Button::ChannelUp);
+        assert_eq!(channel(&tv), MUSIC, "music or not, it's there to go to");
         tv.press(Button::ChannelUp);
         assert_eq!(channel(&tv), 2);
+        tv.press(Button::ChannelDown);
         tv.press(Button::ChannelDown);
         assert_eq!(channel(&tv), 1295);
         tv.press(Button::ChannelDown);
@@ -3395,8 +4096,10 @@ mod tests {
         tv.press(Button::ChannelDown);
         assert_eq!(channel(&tv), GAME);
         tv.press(Button::ChannelDown);
+        assert_eq!(channel(&tv), SHOP);
+        tv.press(Button::ChannelDown);
         assert_eq!(channel(&tv), ISS, "switched off or not, Number One's there to go to");
-        let mut tv = on(ISS, true);
+        let mut tv = on(SHOP, true);
         tv.press(Button::ChannelUp);
         assert_eq!(channel(&tv), GAME);
     }
@@ -3411,8 +4114,13 @@ mod tests {
             assert_ne!(tv.channel, before);
             seen.insert(channel(&tv));
         }
-        assert_eq!(seen.len(), CHANNELS.len() - 2, "all but the console, and Number One, switched off");
-        assert!(!seen.contains(&ISS));
+        assert_eq!(seen.len(), CHANNELS.len() - 3, "all but the console, Number One, switched off, and pH1, with nothing playing");
+        assert!(!seen.contains(&ISS) && !seen.contains(&MUSIC));
+        tv.set_music(true);
+        assert!((0..200).any(|_| {
+            tv.wander();
+            channel(&tv) == MUSIC
+        }), "with something playing, it's in the shuffle");
         tv.set_iss(true);
         assert!((0..200).any(|_| {
             tv.wander();
@@ -3422,6 +4130,23 @@ mod tests {
         tv.left = 10;
         tv.frame(DT, W, H, &mut px, None);
         assert_eq!(channel(&tv), 3);
+    }
+
+    /// He's an event: with every channel to be had, it goes to each of the others more often than to him, but for the shopping channel, which
+    /// is worth less still; and still to him.
+    #[test]
+    fn captain_midnight_is_rarer_than_the_others() {
+        let mut tv = shuffling(11);
+        tv.set_iss(true);
+        tv.set_music(true);
+        tv.set_game(true, true);
+        let mut landed: HashMap<u32, u32> = HashMap::new();
+        for _ in 0..40_000 {
+            tv.wander();
+            *landed.entry(channel(&tv)).or_default() += 1;
+        }
+        let him = landed[&MIDNIGHT_CHANNEL];
+        assert!(him > 2_500 && CHANNELS.iter().filter(|c| ![MIDNIGHT_CHANNEL, SHOP].contains(c)).all(|c| landed[c] > him), "{landed:?}");
     }
 
     #[test]
@@ -3437,8 +4162,8 @@ mod tests {
                 seen.push(channel(&tv));
             }
         }
-        assert_eq!(seen, [1295, 2, 3, 4, 5, 37, 304]);
-        assert!((15_500..17_000).contains(&ms), "Captain Midnight for six seconds, then two for each channel: {ms}");
+        assert_eq!(seen, [1295, MUSIC, 2, 3, 4, 5, 37, 99, 304]);
+        assert!((19_500..21_000).contains(&ms), "Captain Midnight for six seconds, then two for each channel: {ms}");
     }
 
     #[test]
@@ -3485,7 +4210,7 @@ mod tests {
 
     #[test]
     fn the_console_channel_is_always_there_but_shuffling_keeps_off_it_unless_something_is_on() {
-        let mut tv = on(ISS, false);
+        let mut tv = on(SHOP, false);
         tv.press(Button::ChannelUp);
         assert_eq!(channel(&tv), GAME);
         assert!(tv.on_console());
@@ -3558,7 +4283,7 @@ mod tests {
 
     #[test]
     fn every_channel_is_worth_what_we_say() {
-        assert_eq!(CHANNELS.map(dwell), [2, 22, 2, 69, 37, 67, 41, 13].map(|s| s * SECOND));
+        assert_eq!(CHANNELS.map(dwell), [48, 2, 22, 2, 84, 37, 24, 67, 69, 13].map(|s| s * SECOND));
         assert!(CHANNELS.iter().all(|c| DWELL.iter().any(|(d, _)| d == c)), "none is left to the fallback");
     }
 
@@ -3571,6 +4296,7 @@ mod tests {
         for seed in 1..40 {
             let mut tv = shuffling(seed);
             tv.set_iss(true);
+            tv.set_music(true);
             tv.set_game(true, true);
             let mut since = start;
             for (at, from, _) in moves(&mut tv, start, 10 * 60 * SECOND) {
@@ -3579,6 +4305,10 @@ mod tests {
             }
         }
         for c in CHANNELS {
+            // The shopping channel's has its own (`the_shopping_channel_...`).
+            if c == SHOP {
+                continue;
+            }
             let (worth, seen) = (dwell(c), &stays[&c]);
             assert!(seen.iter().all(|s| (worth..=worth + worth / 2 + 2 * STEP).contains(s)), "{c}: {seen:?}");
             assert!(seen.iter().any(|s| *s < worth + worth / 4) && seen.iter().any(|s| *s > worth + worth / 4), "{c} uses the room: {seen:?}");
@@ -3586,10 +4316,39 @@ mod tests {
         assert!(stays[&2].iter().all(|s| *s <= 3 * SECOND + 2 * STEP), "the test card gets a glance");
     }
 
+    /// It sees all of at least one thing that's being sold, and goes as one's over; and in all that's about 15 seconds for each time it goes
+    /// to another.
+    #[test]
+    fn the_shopping_channel_gets_whole_pitches_and_little_of_the_time() {
+        let (start, slot) = (1_000_000, 24_000);
+        // With few channels to be had, and with more.
+        for more in [false, true] {
+            let (mut there, mut elsewhere) = (0, 0);
+            for seed in 1..80 {
+                let mut tv = shuffling(seed);
+                tv.set_iss(more);
+                tv.set_music(more);
+                let mut since = start;
+                for (at, from, _) in moves(&mut tv, start, 30 * 60 * SECOND) {
+                    if from == SHOP {
+                        assert!((at + 550) % slot <= 2 * STEP, "{at}: it goes just before the wheel rolls");
+                        assert!((at + 550) / slot * slot - slot >= since, "{since} to {at}: all of something");
+                        assert!(at - since <= 60 * SECOND + 2 * STEP, "{since} to {at}");
+                        there += at - since;
+                    }
+                    elsewhere += u64::from(from == 3);
+                    since = at;
+                }
+            }
+            let each = there / elsewhere;
+            assert!((12_500..17_500).contains(&each), "{each} ms for each time it goes to another ({more})");
+        }
+    }
+
     #[test]
     fn smart_o_matic_keeps_off_number_one_and_the_console_until_they_are_switched_on() {
         for seed in 1..20 {
-            let landed: Vec<u32> = moves(&mut shuffling(seed), 1_000_000, 5 * 60 * SECOND).into_iter().map(|(.., to)| to).collect();
+            let landed: Vec<u32> = moves(&mut shuffling(seed), 1_000_000, 10 * 60 * SECOND).into_iter().map(|(.., to)| to).collect();
             assert!(landed.len() > 5 && !landed.contains(&ISS) && !landed.contains(&GAME), "{landed:?}");
         }
     }
@@ -3604,7 +4363,7 @@ mod tests {
         settings.seconds.remove("5");
         settings.extra_percent = 0;
         let smart = Smart::of(&settings);
-        assert_eq!((smart.stay(3), smart.stay(5), smart.stay(GAME)), (10 * SECOND, 69 * SECOND, 67 * SECOND));
+        assert_eq!((smart.stay(3), smart.stay(5), smart.stay(GAME)), (10 * SECOND, 84 * SECOND, 67 * SECOND));
         // No while more: its time exactly, each time.
         for seed in 1..10 {
             let mut tv = Tv::new(seed, Kept { channel: 3, shuffle: true, on: true }, false);
@@ -3670,7 +4429,7 @@ mod tests {
 
     #[test]
     fn a_held_set_stays_and_one_back_on_or_back_in_smart_o_matic_starts_its_stay_afresh() {
-        // On the PimpCast, 69 seconds at least.
+        // On the PimpCast, 84 seconds at least.
         let mut tv = Tv::new(5, Kept { channel: 5, shuffle: true, on: true }, false);
         assert_eq!(moves(&mut tv, 1_000_000, 60 * SECOND), []);
         tv.press(Button::TvPower);
@@ -3681,8 +4440,8 @@ mod tests {
         assert!(!tv.shuffle);
         assert_eq!(moves(&mut tv, 1_720_000, 10 * 60 * SECOND), [], "held, it stays");
         tv.press(Button::Shuffle);
-        let next = moves(&mut tv, 2_320_000, 2 * 60 * SECOND);
-        assert!(next.first().is_some_and(|(at, from, _)| *from == 5 && (2_320_000 + 69 * SECOND..=2_320_000 + 104 * SECOND).contains(at)), "{next:?}");
+        let next = moves(&mut tv, 2_320_000, 3 * 60 * SECOND);
+        assert!(next.first().is_some_and(|(at, from, _)| *from == 5 && (2_320_000 + 84 * SECOND..=2_320_000 + 127 * SECOND).contains(at)), "{next:?}");
         // Changing the channel itself, it gives the new one its due.
         let mut tv = Tv::new(5, Kept { channel: 5, shuffle: true, on: true }, false);
         assert_eq!(moves(&mut tv, 1_000_000, 60 * SECOND), []);
@@ -3837,9 +4596,9 @@ mod tests {
         tv.start_intro(INTRO_FROM, INTRO_TO);
         assert!(!tv.intro.is_empty() && tv.shuffle, "no game needed");
         assert_eq!(intro(3, 5), [(3, INTRO_MS), (4, INTRO_MS)]);
-        assert_eq!(intro(4, 2), [(4, INTRO_MS), (5, INTRO_MS), (ISS, INTRO_MS), (GAME, INTRO_MS), (MONEY, INTRO_MS), (MIDNIGHT_CHANNEL, INTRO_MIDNIGHT_MS)], "round past the top");
+        assert_eq!(intro(4, 2), [(4, INTRO_MS), (5, INTRO_MS), (ISS, INTRO_MS), (SHOP, INTRO_MS), (GAME, INTRO_MS), (MONEY, INTRO_MS), (MIDNIGHT_CHANNEL, INTRO_MIDNIGHT_MS), (MUSIC, INTRO_MS)], "round past the top");
         assert!(intro(5, 5).is_empty(), "starting where it ends: it just goes there");
-        assert_eq!(intro(77, 99), intro(INTRO_FROM, INTRO_TO), "channels there aren't are the usual ones");
+        assert_eq!(intro(77, 98), intro(INTRO_FROM, INTRO_TO), "channels there aren't are the usual ones");
         let mut tv = Tv::new(3, Kept::default(), false);
         tv.start_intro(5, 5);
         assert_eq!(channel(&tv), 5);

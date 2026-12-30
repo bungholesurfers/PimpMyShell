@@ -43,6 +43,9 @@ const HELP: &str = r#"commands:
                                     card's colors; `state` how they are
   pimper show <tv> | hide           the Media Pimper's card over the TV called <tv>, playing its channel's feed (THC's or
                                     P&D's), without the pointer, until hidden; `play|pause|stop` its keys (`thc` is the same)
+  pimper window <tv>                the same in a window of its own, as its pin has it: until it's closed
+  remote at <x> <y> <tv>            the TV's remote at that point of the screen, for as long as the pointer's on it
+  remote show [<tv>] | hide         the remote over the TV called <tv> (TV), with the card that goes with its channel, without the pointer
   motif show [<tv>] | hide          the remote over the TV called <tv> (TV), on channel 5 (asked for, if it isn't), and THC's
                                     card beside it, without the pointer; `press` its crash key (pressed and let go of on it),
                                     `arm|disarm` it pressed or not, `state` what it says
@@ -91,6 +94,11 @@ const HELP: &str = r#"commands:
   looking                           what the pointer's rested on for that: `looking <n> <meter> <bar|-> <device|->`
   meters clear|off | status         (normally driven by the daemon, from pms.toml)
 
+  crab out <tv> left|right <ms>     channel 3's crab climbs out of the TV called <tv>, in that long, and calls on the busiest
+                                    meter; `state` whether he's `in`, `out` or `home <ms>` (on his way), `home` sends him home
+                                    at a run, `off` he's gone (normally driven by the daemon)
+  bug out <tv>                      a moth comes out of the TV called <tv> and settles on the busiest meter, or moves on to
+                                    it; `state` whether it's `in` or `out`, `home` sends it back, `off` it's gone (the same)
   places                            where each screen's picture is, in the screen's pixels: a line each,
                                     `<left> <top> <width> <height> <source>` (Twaterama flies them from there)
   layout                            button bounds + free intervals (DIPs, taskbar-relative);
@@ -112,12 +120,15 @@ pub fn execute(line: &str) -> String {
     let began = std::time::Instant::now();
     let result = std::panic::catch_unwind(|| dispatch(&args)).unwrap_or_else(|_| Err("command panicked".into()));
     // What only looks, or takes it all down, doesn't dress the taskbar; anything else may have (`DRESSED`).
-    const LOOKS: [&str; 12] = ["help", "?", "ping", "status", "tree", "find", "props", "layout", "detach", "reset", "looking", "places"];
+    const LOOKS: [&str; 14] = ["crab", "bug", "help", "?", "ping", "status", "tree", "find", "props", "layout", "detach", "reset", "looking", "places"];
     if args.first().is_some_and(|c| !LOOKS.contains(&c.as_str())) {
         crate::DRESSED.store(true, std::sync::atomic::Ordering::Release);
     }
     if began.elapsed() >= SLOW {
-        crate::log(format!("slow command: `{}` took {} ms", line.chars().take(48).collect::<String>(), began.elapsed().as_millis()));
+        // What's out on the taskbar may have been bought, and that isn't said in the logs.
+        let out = args.first().is_some_and(|c| ["crab", "bug", "pixel"].contains(&c.as_str()));
+        let what = if out { "for something out on the taskbar".into() } else { format!("`{}`", line.chars().take(48).collect::<String>()) };
+        crate::log(format!("slow command: {what} took {} ms", began.elapsed().as_millis()));
     }
     match result {
         Ok(s) => s,
@@ -140,6 +151,20 @@ fn dispatch(args: &[String]) -> R<String> {
         "status" => status(),
         // looking: what the pointer's resting on, for who's using it (tooltip.rs); answered here, with no hop to the UI thread.
         "looking" => Ok(crate::tooltip::looking()),
+        // remote at <x> <y> <tv>: a TV's remote where the pointer is, away from the taskbar, as Twaterama asks for it; remote show [<tv>], over
+        // the TV, without the pointer; remote hide.
+        "remote" => match (rest.first().map(String::as_str), rest.get(1).and_then(|x| x.parse().ok()), rest.get(2).and_then(|y| y.parse().ok()), rest.get(3)) {
+            (Some("at"), Some(x), Some(y), Some(tv)) => {
+                let tv = tv.clone();
+                crate::run_on_ui(move |_| crate::remote::show_at(&tv, x, y))?.map(|()| String::new())
+            }
+            (Some("show"), ..) => {
+                let tv = rest.get(1).cloned().unwrap_or_else(|| "TV".into());
+                crate::run_on_ui(move |_| crate::remote::show_by_hand(&tv))?.map(|()| String::new())
+            }
+            (Some("hide"), ..) => crate::run_on_ui(|_| crate::remote::close()).map(|()| String::new()),
+            _ => Err("remote at <x> <y> <tv> | show [<tv>] | hide".into()),
+        },
         // pimper ...: the Media Pimper's card, THC's and P&D's feed, without the pointer (pimper.rs); `thc`, as it was first.
         "pimper" | "thc" => crate::pimper::command(rest),
         // pimpbox ...: the PIMPBOX card and its drop-downs, without the pointer (pimpbox.rs).
@@ -176,6 +201,21 @@ fn dispatch(args: &[String]) -> R<String> {
 "))
         }
         "reset" => run_on_ui(crate::reset).map(|s| format!("reset; {s}")),
+        // crab out ..| state | home | off: channel 3's crab, out for a walk (crab.rs).
+        "crab" => {
+            let rest = rest.to_vec();
+            ui(move |ctx| crate::crab::command(ctx, &rest))
+        }
+        // pixel on | off: the one that's stuck (pixel.rs).
+        "pixel" => {
+            let rest = rest.to_vec();
+            ui(move |ctx| crate::pixel::command(ctx, &rest))
+        }
+        // bug out <tv> | state | home | off: the moth that H$N sells (moth.rs).
+        "bug" => {
+            let rest = rest.to_vec();
+            ui(move |ctx| crate::moth::command(ctx, &rest))
+        }
         // places: where each screen's picture is on the screen (screen.rs).
         "places" => run_on_ui(|_| crate::screen::places()).and_then(|r| r),
         "alert" => {

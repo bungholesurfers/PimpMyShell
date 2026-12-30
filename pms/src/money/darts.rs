@@ -246,7 +246,7 @@ pub(super) fn draw(c: &mut Ctx, img: &mut Img, ms: i64, rows: i32) {
             let (darts, experts) = scores(ep);
             let won = darts > experts;
             let (c1, c2) = if won { ([40, 200, 80], [10, 90, 30]) } else { ([120, 124, 140], [50, 52, 64]) };
-            sunburst(img, lay.w as f32 / 2.0, rows as f32 / 2.0, 14.0, (at / 66) as f32 * 0.03, c1, c2, 0, rows);
+            sunburst(img, lay.w as f32 / 2.0, rows as f32 / 2.0, 14.0, super::show::steps(at) * 0.03, c1, c2, 0, rows);
             if let Some(slam_at) = cue::hits(&CUES, ms, Hit::Slam).first() {
                 let said = if won { t::DARTS_WIN.t() } else { t::DARTS_LOSE.t() };
                 cue::stamps(img, &lay, cue::clear(&lay), rows, said, rows / 2, 2, at - slam_at, 300);

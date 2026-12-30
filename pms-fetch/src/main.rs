@@ -57,6 +57,10 @@ struct Got {
 }
 
 fn main() {
+    // Tried by a version about to be switched to (pms's rehearsal.rs): it's here, and that's all.
+    if std::env::args_os().nth(1).is_some_and(|a| a == "--rehearse") {
+        std::process::exit(61);
+    }
     if std::env::args().nth(1).as_deref() == Some("relay") {
         // What went wrong, for whoever started it to say.
         if let Err(e) = relay::serve() {
@@ -121,7 +125,7 @@ fn main() {
                     said.extend_from_slice(&got.body);
                     said
                 }
-                Err(why) => format!("{id} failed {}\n", why.replace(['\r', '\n'], " ")).into_bytes(),
+                Err(why) => format!("{id} failed {}\n", without_addresses(&why.replace(['\r', '\n'], " "))).into_bytes(),
             };
             if let Ok(mut out) = out.lock() {
                 let _ = out.write_all(&said);
@@ -129,6 +133,23 @@ fn main() {
             }
         });
     }
+}
+
+/// `text`, why a fetch failed, with each address in it cut to its host, and one that isn't the web's, or may have a login in it, left out
+/// whole: it may go in the log, which has nothing in it of who's watched (Twitch's addresses do) or of the proxy. pms-twatch's net.rs
+/// has the same.
+fn without_addresses(text: &str) -> String {
+    let cut = |word: &str| {
+        let Some((before, rest)) = word.split_once("://") else { return word.to_string() };
+        let scheme = before.rsplit(|c: char| !c.is_ascii_alphanumeric()).next().unwrap_or_default();
+        let before = &before[..before.len() - scheme.len()];
+        let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        if !matches!(scheme, "http" | "https") || rest.contains('@') {
+            return format!("{before}(an address)");
+        }
+        format!("{before}{scheme}://{host}{}", if rest.len() > host.len() { "/…" } else { "" })
+    };
+    text.split(' ').map(cut).collect::<Vec<_>>().join(" ")
 }
 
 /// The fetches going, each by its id, with whether whoever asked for it has given up on it (`cancel <id>`).
@@ -560,6 +581,14 @@ mod tests {
         got.borrow_mut().clear();
         assert!(pieces(&data[..], 599_999, &take).is_err());
         assert!(got.borrow().iter().sum::<usize>() <= 599_999, "{:?}", got.borrow());
+    }
+
+    #[test]
+    fn why_a_fetch_failed_is_said_without_the_address_but_for_its_host() {
+        assert_eq!(without_addresses("configured for https only: http://a.example/api/channel/hls/crab.m3u8?token=1"), "configured for https only: http://a.example/…");
+        assert_eq!(without_addresses("the proxy: socks5h://crab:secret@127.0.0.1:9050 isn't one"), "the proxy: (an address) isn't one");
+        assert_eq!(without_addresses("(https://crab:secret@a.example/x) and https://b.example"), "((an address) and https://b.example");
+        assert_eq!(without_addresses("unusable: a zip with 2 demos in it, not one"), "unusable: a zip with 2 demos in it, not one");
     }
 
     /// A fetch given up on (`cancel <id>`) stops at its next piece; another isn't, and one that's over is no longer going.

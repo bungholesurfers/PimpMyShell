@@ -318,7 +318,7 @@ float3 skate_city_seen(float3 v, float3 n, float3 o, float base, float tall, int
         c = float3(92.0, 92.0, 102.0) * skate_city_light(float3(0.0, 1.0, 0.0)) * (1.0 / 255.0 * min(-r.y / 0.02, 1.0));
     float we = 0.0166 * 0.0166 + blur * blur, ws = 0.0047 * 0.0047 + blur * blur;
     float earth = exp(-2.0 * (1.0 - dot(r, RigKey[1].xyz)) / we) * 0.0166 * 0.0166 / we * RigKey[1].w / 0.42;
-    float sun = exp(-2.0 * (1.0 - dot(r, RigKey[0].xyz)) / ws) * 0.0047 * 0.0047 / ws * RigKey[0].w * 255.0 / (0.0047 * 0.0047);
+    float sun = exp(-2.0 * (1.0 - dot(r, RigKey[0].xyz)) / ws) * 0.0047 * 0.0047 / ws * RigKey[0].w * 255.0 * SKATE_CITY_GLARE;
     return c + float3(120.0, 150.0, 205.0) * earth + sun;
 }
 

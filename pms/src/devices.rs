@@ -13,7 +13,7 @@ use windows::Win32::Foundation::{CloseHandle, GENERIC_ACCESS_RIGHTS};
 use windows::Win32::NetworkManagement::IpHelper::{
     ConvertInterfaceLuidToNameW, FreeMibTable, GAA_FLAG_INCLUDE_GATEWAYS, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_MULTICAST, GetAdaptersAddresses, GetBestInterfaceEx, GetIfEntry2, GetIfTable2, GetNumberOfInterfaces, IP_ADAPTER_ADDRESSES_LH, MIB_IF_ROW2,
 };
-use windows::Win32::Networking::WinSock::{AF_INET, AF_INET6, AF_UNSPEC, IN_ADDR, IN_ADDR_0, SOCKADDR, SOCKADDR_IN, SOCKADDR_IN6};
+use windows::Win32::Networking::WinSock::{AF_INET, AF_INET6, AF_UNSPEC, IN_ADDR, IN_ADDR_0, SOCKADDR, SOCKADDR_IN, SOCKADDR_IN6, SOCKADDR_INET};
 use windows::Win32::Storage::FileSystem::{CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, GetDiskFreeSpaceExW, OPEN_EXISTING, FILE_FLAGS_AND_ATTRIBUTES};
 use windows::Win32::System::IO::DeviceIoControl;
 use windows::Win32::System::Ioctl::{
@@ -405,22 +405,95 @@ struct Adapter {
     addresses: Vec<String>,
 }
 
-fn adapters() -> Vec<Adapter> {
-    let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_INCLUDE_GATEWAYS;
-    let mut size = 32 * 1024u32;
-    let mut buf: Vec<u64>;
-    loop {
-        buf = vec![0u64; size as usize / 8 + 1];
-        let r = unsafe { GetAdaptersAddresses(AF_UNSPEC.0 as u32, flags, None, Some(buf.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH), &mut size) };
-        match r {
-            0 => break,
-            111 => continue, // ERROR_BUFFER_OVERFLOW: size now says how much
-            _ => return Vec::new(),
-        }
-    }
+/// A network card the internet may come by, a cable's or Wi-Fi's (not a VPN's, nor another virtual one of another kind), for what's
+/// wrong with it to be told (outage.rs).
+pub(crate) struct Line {
+    pub luid: u64,
+    pub wifi: bool,
+    /// The cable's in, or the Wi-Fi's connected.
+    pub up: bool,
+    /// It has an address, and not one it made up itself for want of anybody to give it one.
+    pub addressed: bool,
+    pub routers: Vec<SOCKADDR_INET>,
+    /// The DNS servers it asks that are on its own network, and aren't its router.
+    pub dns: Vec<SOCKADDR_INET>,
+    pub metric: u32,
+}
+
+/// Every network card of the kind there is, the switched off ones too, as they are now.
+pub(crate) fn lines() -> Vec<Line> {
+    // IF_TYPE_ETHERNET_CSMACD and IF_TYPE_IEEE80211.
+    const KINDS: [(u32, bool); 2] = [(6, false), (71, true)];
     let mut out = Vec::new();
-    let mut p = buf.as_ptr() as *const IP_ADAPTER_ADDRESSES_LH;
-    while let Some(a) = unsafe { p.as_ref() } {
+    each_adapter(|a| {
+        let Some((_, wifi)) = KINDS.into_iter().find(|(kind, _)| *kind == a.IfType) else { return };
+        let (mut nets, mut routers, mut dns) = (Vec::new(), Vec::new(), Vec::new());
+        let mut u = a.FirstUnicastAddress;
+        while let Some(addr) = unsafe { u.as_ref() } {
+            if let Some(ip) = unsafe { inet(addr.Address.lpSockaddr) }.and_then(|s| ip(&s)).filter(|ip| !made_up(ip)) {
+                nets.push((ip, addr.OnLinkPrefixLength));
+            }
+            u = addr.Next;
+        }
+        let mut g = a.FirstGatewayAddress;
+        while let Some(addr) = unsafe { g.as_ref() } {
+            routers.extend(unsafe { inet(addr.Address.lpSockaddr) });
+            g = addr.Next;
+        }
+        let mut d = a.FirstDnsServerAddress;
+        while let Some(addr) = unsafe { d.as_ref() } {
+            if let Some(s) = unsafe { inet(addr.Address.lpSockaddr) }
+                && let Some(at) = ip(&s)
+                && nets.iter().any(|(net, bits)| same_network(net, &at, *bits))
+                && !routers.iter().any(|r| ip(r) == Some(at))
+            {
+                dns.push(s);
+            }
+            d = addr.Next;
+        }
+        out.push(Line { luid: unsafe { a.Luid.Value }, wifi, up: a.OperStatus.0 == 1, addressed: !nets.is_empty(), routers, dns, metric: a.Ipv4Metric });
+    });
+    out
+}
+
+/// A socket address, of either kind, as something that holds either.
+unsafe fn inet(sa: *const SOCKADDR) -> Option<SOCKADDR_INET> {
+    match unsafe { sa.as_ref()? }.sa_family {
+        AF_INET => Some(SOCKADDR_INET { Ipv4: unsafe { *(sa as *const SOCKADDR_IN) } }),
+        AF_INET6 => Some(SOCKADDR_INET { Ipv6: unsafe { *(sa as *const SOCKADDR_IN6) } }),
+        _ => None,
+    }
+}
+
+fn ip(sa: &SOCKADDR_INET) -> Option<std::net::IpAddr> {
+    match unsafe { sa.si_family } {
+        AF_INET => Some(std::net::Ipv4Addr::from(u32::from_be(unsafe { sa.Ipv4.sin_addr.S_un.S_addr })).into()),
+        AF_INET6 => Some(std::net::Ipv6Addr::from(unsafe { sa.Ipv6.sin6_addr.u.Byte }).into()),
+        _ => None,
+    }
+}
+
+/// An address a PC gives itself when nobody else does: 169.254.x.x, or fe80::.
+fn made_up(ip: &std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => v4.is_link_local(),
+        std::net::IpAddr::V6(v6) => v6.segments()[0] & 0xffc0 == 0xfe80,
+    }
+}
+
+/// Whether two addresses are on one network, `bits` of them being the network's.
+fn same_network(a: &std::net::IpAddr, b: &std::net::IpAddr, bits: u8) -> bool {
+    use std::net::IpAddr::{V4, V6};
+    match (a, b) {
+        (V4(a), V4(b)) => (a.to_bits() ^ b.to_bits()).leading_zeros() >= u32::from(bits.min(32)),
+        (V6(a), V6(b)) => (a.to_bits() ^ b.to_bits()).leading_zeros() >= u32::from(bits.min(128)),
+        _ => false,
+    }
+}
+
+fn adapters() -> Vec<Adapter> {
+    let mut out = Vec::new();
+    each_adapter(|a| {
         let mut addresses = Vec::new();
         let mut u = a.FirstUnicastAddress;
         while let Some(addr) = unsafe { u.as_ref() } {
@@ -442,9 +515,29 @@ fn adapters() -> Vec<Adapter> {
             speed: a.ReceiveLinkSpeed,
             addresses,
         });
+    });
+    out
+}
+
+/// Windows' list of its network adapters, one at a time: none, if it won't say.
+fn each_adapter(mut look: impl FnMut(&IP_ADAPTER_ADDRESSES_LH)) {
+    let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_INCLUDE_GATEWAYS;
+    let mut size = 32 * 1024u32;
+    let mut buf: Vec<u64>;
+    loop {
+        buf = vec![0u64; size as usize / 8 + 1];
+        let r = unsafe { GetAdaptersAddresses(AF_UNSPEC.0 as u32, flags, None, Some(buf.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH), &mut size) };
+        match r {
+            0 => break,
+            111 => continue, // ERROR_BUFFER_OVERFLOW: size now says how much
+            _ => return,
+        }
+    }
+    let mut p = buf.as_ptr() as *const IP_ADAPTER_ADDRESSES_LH;
+    while let Some(a) = unsafe { p.as_ref() } {
+        look(a);
         p = a.Next;
     }
-    out
 }
 
 /// An address as text, IPv4 as usual; IPv6 unless it's link-local (fe80::/10), compressed loosely.
@@ -525,6 +618,17 @@ mod tests {
 
     fn r(list: &[(&str, f64)]) -> Vec<(String, f64)> {
         list.iter().map(|(k, v)| (k.to_string(), *v)).collect()
+    }
+
+    #[test]
+    fn a_line_has_an_address_only_if_it_was_given_one_and_a_dns_server_is_in_the_house_only_on_its_network() {
+        let at = |s: &str| s.parse::<std::net::IpAddr>().unwrap();
+        assert!(made_up(&at("169.254.7.7")) && made_up(&at("fe80::1")));
+        assert!(!made_up(&at("192.168.1.20")) && !made_up(&at("fd00::2")) && !made_up(&at("2001:db8::2")));
+        assert!(same_network(&at("192.168.1.20"), &at("192.168.1.2"), 24) && !same_network(&at("192.168.1.20"), &at("192.168.2.2"), 24));
+        assert!(!same_network(&at("192.168.1.20"), &at("1.1.1.1"), 24) && same_network(&at("10.1.2.3"), &at("10.1.2.3"), 32));
+        assert!(same_network(&at("fd00::2"), &at("fd00::53"), 64) && !same_network(&at("fd00::2"), &at("2606:4700:4700::1111"), 64));
+        assert!(!same_network(&at("192.168.1.20"), &at("fd00::53"), 0));
     }
 
     #[test]

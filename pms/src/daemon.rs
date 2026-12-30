@@ -31,14 +31,14 @@ use crate::hotmic::{self, MicWatch};
 use crate::meters::Sampler;
 use crate::notices::{self, Notice, Notices, Sample};
 use crate::system;
-use crate::toasts::{self, Banners, Incoming, Listener};
+use crate::toasts::{self, Banners, Heard, Incoming, Listening};
 use crate::tray::{self, Tray};
 use crate::watchdog::{Kind, Watchdog};
 use crate::lang::daemon as says;
 use crate::{inject, log, send, taskbar_pid, update};
 
-const STOP_EVENT: PCWSTR = w!(r"Local\PimpMyShellDaemonStop");
-const INSTANCE_MUTEX: PCWSTR = w!(r"Local\PimpMyShellDaemon");
+pub(crate) const STOP_EVENT: PCWSTR = w!(r"Local\PimpMyShellDaemonStop");
+pub(crate) const INSTANCE_MUTEX: PCWSTR = w!(r"Local\PimpMyShellDaemon");
 /// Consecutive failed exchanges with a TAP whose pipe exists before we replace it.
 const MAX_FAILURES: u32 = 3;
 const INJECT_BACKOFF: Duration = Duration::from_secs(5);
@@ -120,8 +120,9 @@ extern "system" fn on_ctrl(_: u32) -> BOOL {
 
 /// Whether a daemon is running (it holds the single-instance mutex).
 /// The daemon is ending to be started again (the supervisor does it, for the code pmsd ends with then): it was holding far
-/// more memory than it should (leaks.rs).
-pub static START_AGAIN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// more memory than it should (leaks.rs), or a new version's ready and nobody would notice (switching.rs). Or it's on trial, and isn't
+/// working here. What pmsd ends with says which (supervisor.rs's codes); 0, it's only ending.
+pub static ENDS_WITH: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 pub fn running() -> bool {
     match unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, INSTANCE_MUTEX) } {
@@ -139,6 +140,74 @@ pub fn stop() -> Result<String, String> {
     let r = unsafe { SetEvent(ev) }.map_err(|e| e.to_string());
     unsafe { CloseHandle(ev) }.ok();
     r.map(|()| "asked the daemon to stop".into())
+}
+
+/// How a daemon that was asked to stop did.
+#[derive(Debug, PartialEq)]
+pub enum Stopped {
+    Itself,
+    /// It wasn't answering, so it was ended, and what it would have put back was put back from here.
+    Ended,
+}
+
+/// How long a daemon that's well takes to stop, about: after that, `slow` is told.
+const STOPS_IN: Duration = Duration::from_secs(8);
+/// And how much longer one that isn't answering has before it's ended.
+pub const ENDED_IN: Duration = crate::stuck::GONE_IN.saturating_sub(STOPS_IN);
+
+/// Asks a running daemon to stop, and sees to it that it does. One that's stuck ends itself (stuck.rs); one that can't even do that, or
+/// is of a version that didn't, is ended from here. For a thread that may wait: `stuck::GONE_IN`, and a little, at the longest.
+/// `slow`: called once, if it takes longer than it should.
+pub fn stop_for_good(slow: impl FnOnce()) -> Result<Stopped, String> {
+    // Which process it is, before it's asked: once it's gone, its number may be another's.
+    let worker = worker();
+    stop()?;
+    let gone = |within: Duration| match &worker {
+        Some((_, process)) => (unsafe { WaitForSingleObject(**process, within.as_millis() as u32) }) == WAIT_OBJECT_0,
+        None => {
+            let began = Instant::now();
+            while running() && began.elapsed() < within {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            !running()
+        }
+    };
+    if gone(STOPS_IN) {
+        return Ok(Stopped::Itself);
+    }
+    slow();
+    if gone(ENDED_IN) {
+        return Ok(Stopped::Itself);
+    }
+    let Some((pid, process)) = &worker else { return Err("it isn't stopping, and which process it is isn't known".into()) };
+    // As Task Manager would: the supervisor takes that for what it is, and ends too.
+    unsafe { TerminateProcess(**process, 1) }.map_err(|e| format!("it isn't stopping, and it can't be ended: {e}"))?;
+    if !gone(Duration::from_secs(5)) {
+        return Err("it's been ended, and it's still there: something in Windows is holding on to it".into());
+    }
+    crate::lastrun::ended_for_you(*pid);
+    crate::stuck::put_back();
+    Ok(Stopped::Ended)
+}
+
+/// The daemon that's running, and its process, to be waited for and ended: the one its marker names, if that's one of ours by its
+/// program's name, and was there when the run began.
+fn worker() -> Option<(u32, windows_core::Owned<HANDLE>)> {
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE};
+    if !running() {
+        return None;
+    }
+    let (pid, began) = crate::lastrun::who()?;
+    let process = unsafe { windows_core::Owned::new(OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, false, pid).ok()?) };
+    // Looked at with its handle held: its number can't be given to another meanwhile.
+    crate::procs::ours().into_iter().find(|p| p.pid == pid && is_the_worker(&p.name, p.started, began))?;
+    Some((pid, process))
+}
+
+/// Whether a process called `name`, started at `started` (100 ns since 1601), can be the daemon whose run began at `began` (unix seconds).
+fn is_the_worker(name: &str, started: u64, began: u64) -> bool {
+    let started = (started / 10_000_000).saturating_sub(11_644_473_600);
+    (name.starts_with("pmsd.exe") || name.starts_with("pms.exe")) && started <= began + 2
 }
 
 /// The event that asks a running daemon for the sample card `kind`: an event says nothing but that it's set, so there's one for
@@ -161,9 +230,24 @@ pub fn sample_card(kind: Sample) -> Result<String, String> {
     r.map(|()| format!("asked the daemon for a sample card: {}", kind.name()))
 }
 
+/// A minute of peace and quiet, from the shopping channel (shop/).
+#[derive(Clone, Copy)]
+enum Peace {
+    /// Bought then: it's said to be first.
+    Bought(Instant),
+    /// Here since then.
+    Here(Instant),
+}
+
+/// How long it's said to be sold before there is any, and how long it lasts.
+const SOLD_FOR: Duration = Duration::from_secs(2);
+const PEACE_FOR: Duration = Duration::from_secs(60);
+
 struct Daemon {
     /// What's on the `screen` meter: a TV, or a game. Drawn in the studio (pms-studio.exe), or here as `PMS_STUDIO=0` says.
     tvs: crate::studio::Tvs,
+    /// The Media Pimpers in windows of their own.
+    pimpers: crate::pimper::Windows,
     /// Twatch's sets, which stay here, with what they fetch; and how busy the PC is, which their players go by.
     twatch: crate::twatch::Group,
     load: crate::load::Load,
@@ -214,6 +298,30 @@ struct Daemon {
     /// Last problem logged, so a persistent one is logged once rather than every tick.
     last_note: String,
     watchdog: Watchdog,
+    /// Whether the internet's there, for the cable guy; and when that was last looked at.
+    outage: crate::outage::Watch,
+    outage_looked: Option<Instant>,
+    /// Whether something on the PC needs seeing to, for Captain Midnight.
+    trouble: crate::trouble::Watch,
+    /// Letting channel 3's crab out, and asking after him.
+    crab: crate::crab::Watch,
+    deals: crate::money::deals::Watch,
+    /// The microwave, while it's out.
+    microwave: crate::microwave::Watch,
+    /// The moth that's sold on H$N, while it's bought.
+    bug: crate::shop::bug::Watch,
+    /// The meter reader, likewise; how far up the station's tank's members its owner is; and whether the taskbar's one stuck pixel is there.
+    reader: crate::shop::reader::Watch,
+    tier: Option<usize>,
+    stuck: bool,
+    /// The slow cooker, while it's bought.
+    cooker: crate::cooker::Watch,
+    /// The minute of peace and quiet that's been bought (shop/), if there's one.
+    peace: Option<Peace>,
+    /// Whether a claim for a meteor's been paid, and its owner told, while there's cover.
+    claims: Option<usize>,
+    /// What the PC's playing, for channel 1's videos, and the listener they go by.
+    playing: crate::playing::Playing,
     /// Paused from the tray: the stock taskbar until resumed.
     paused: bool,
     tray: Option<Tray>,
@@ -240,6 +348,8 @@ struct Daemon {
     /// Since when the shell has been up without the XAML taskbar we hook, and whether we've said why.
     no_taskbar_since: Option<Instant>,
     told_replaced: bool,
+    /// Updates that install themselves: this version's trial, and the moment for the next one.
+    switching: crate::switching::Switching,
     next_shell_check: Instant,
     /// The taskbar's failures in a row (`failed`).
     meter_failures: u32,
@@ -288,6 +398,17 @@ const BETWEEN_AFTER: Duration = Duration::from_secs(20);
 /// Windows: toasts the taskbar can't show must not vanish. Short, but past a re-apply's blink.
 const TOAST_GRACE: Duration = Duration::from_secs(3);
 
+/// Whether the settings are open: they hold this for as long as they run (pms-gui's model.rs).
+fn settings_open() -> bool {
+    match unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, w!(r"Local\PimpMyShell.Settings")) } {
+        Ok(h) => {
+            unsafe { CloseHandle(h) }.ok();
+            true
+        }
+        Err(_) => false,
+    }
+}
+
 /// Software update (update.rs), the daemon's part: checks by itself (with `update_check` on) or from the tray, on a
 /// thread of their own; tells of a new version once, with a notification and the tray menu; installs it only once
 /// the user said yes to the menu's question.
@@ -297,6 +418,8 @@ struct Updates {
     busy: bool,
     /// The check under way was asked for from the tray: its answer is told whatever it is.
     manual: bool,
+    /// The check under way has this version, on trial, check its own release too: what it's proven by (`Switching`).
+    own: bool,
     /// When the next check by itself is due (unix seconds).
     next: u64,
     /// What the last check found.
@@ -337,9 +460,9 @@ const UPDATE_TIDY_AFTER: Duration = Duration::from_secs(60);
 /// In-taskbar toasts: where they come from, which native banners we turned off, and what is
 /// on screen.
 struct ToastFeed {
-    /// None until Windows lets us read notifications (`listen`); native banners stay meanwhile, and only our own
+    /// Up once Windows lets us read notifications (`listening`); native banners stay meanwhile, and only our own
     /// cards (notices.rs) come to the deck.
-    listener: Option<Listener>,
+    listener: Option<Listening>,
     next_listen: Instant,
     banners: Banners,
     /// Toasts waiting for the taskbar (it's being set up, or their app's had a card lately): one for each app at most, the newest,
@@ -382,33 +505,54 @@ impl ToastFeed {
         may_come(n, &self.last_card, self.last_any, now)
     }
 
-    /// Start listening for notifications, if Windows lets us: then native banners go (to the taskbar from now on),
-    /// and so do the notices that said it couldn't. Otherwise a notice says why, and it tries again in a while.
+    /// Whether notifications are being read.
+    fn is_listening(&self) -> bool {
+        self.listener.as_ref().is_some_and(Listening::is_up)
+    }
+
+    /// Start listening for notifications: `listening`, or `not_listening`, once Windows has answered.
     fn listen(&mut self, cfg: &crate::config::Toasts, notices: &mut Notices, now: Instant) {
-        match Listener::new(cfg.source == "database") {
-            Ok(l) => {
-                self.listener = Some(l);
-                self.banners.suppress_known(|aumid| cfg.ignores("", aumid));
-                self.scan = Some(scan_notifiers());
-                self.next_scan = now + NOTIFIER_SCAN;
-                if notices.is_raised("notification access") || notices.is_raised("toasts") {
-                    log("notification access granted: toasts come to the taskbar");
-                }
-                notices.clear("notification access");
-                // A taskbar that was refusing toasts has yet to show one: `shown` says when it's over.
-                if self.refusals == 0 {
-                    notices.clear("toasts");
-                }
-            }
-            Err(e) => {
-                self.next_listen = now + LISTEN_RETRY;
-                let notice = if toasts::access_allowed() { notices::toasts_failed(&e) } else { notices::notification_access() };
-                if !notices.is_raised(notice.key) {
-                    log(format!("notifications stay with Windows: {e} (trying again every {}s)", LISTEN_RETRY.as_secs()));
-                }
-                notices.raise(notice);
-            }
+        match Listening::start(cfg.source == "database") {
+            Ok(l) => self.listener = Some(l),
+            Err(e) => self.not_listening(&e, true, notices, now),
         }
+    }
+
+    /// Windows lets us: native banners go (to the taskbar from now on), and so do the notices that said it couldn't.
+    fn listening(&mut self, cfg: &crate::config::Toasts, notices: &mut Notices, now: Instant) {
+        self.banners.suppress_known(|aumid| cfg.ignores("", aumid));
+        self.scan = Some(scan_notifiers());
+        self.next_scan = now + NOTIFIER_SCAN;
+        if notices.is_raised("notification access") || notices.is_raised("toasts") {
+            log("notifications can be read: toasts come to the taskbar");
+        }
+        notices.clear("notification access");
+        // A taskbar that was refusing toasts has yet to show one: `shown` says when it's over.
+        if self.refusals == 0 {
+            notices.clear("toasts");
+        }
+    }
+
+    /// It couldn't, or can't any more (its thread's ended): a notice says why, the banners are Windows' meanwhile, and it tries again in a
+    /// while.
+    fn not_listening(&mut self, e: &str, allowed: bool, notices: &mut Notices, now: Instant) {
+        self.listener = None;
+        self.scan = None;
+        self.banners.restore();
+        self.next_listen = now + LISTEN_RETRY;
+        let notice = if allowed { notices::toasts_failed(e) } else { notices::notification_access() };
+        if !notices.is_raised(notice.key) {
+            log(format!("notifications stay with Windows: {e} (trying again every {}s)", LISTEN_RETRY.as_secs()));
+        }
+        notices.raise(notice);
+    }
+
+    /// Windows' notification service doesn't answer: the banners go back to it until it has, or what comes would be shown by nobody.
+    fn unanswered(&mut self, notices: &mut Notices) {
+        log("Windows' notification service isn't answering: banners are back with Windows until it does");
+        self.scan = None;
+        self.banners.restore();
+        notices.raise(notices::toasts_failed("the notification service isn't answering"));
     }
 
     /// Windows stopped letting us read notifications: their banners go back to it, until `listen` works again.
@@ -466,6 +610,24 @@ impl ToastFeed {
         }
         let i = self.gone.iter().position(|(n, _)| n.id == id)?;
         self.gone.remove(i).map(|(n, _)| n)
+    }
+
+    /// Takes card `id` off the deck before its time, if it's there: what it says is over. The one behind it comes forward. The name
+    /// it had on it.
+    fn withdraw(&mut self, id: u32, cfg: &crate::config::Toasts, now: Instant) -> Option<String> {
+        let at = self.deck.iter().position(|n| n.id == id)?;
+        let was_front = at + 1 == self.deck.len();
+        let n = self.deck.remove(at);
+        let next = self.deck.last().filter(|_| was_front).map(|m| front_ms(cfg, m, self.deck.len()));
+        if let Err(e) = send(&format!("toast drop id={id}{}", next.map(|ms| format!(" ms={ms}")).unwrap_or_default())) {
+            log(format!("toast drop: {e}"));
+        }
+        if was_front {
+            self.showing_until = next.and_then(|ms| time_up(now, ms));
+        }
+        let app = n.app.clone();
+        self.gone.push_back((n, now));
+        Some(app)
     }
 }
 
@@ -528,6 +690,10 @@ fn notice_card(id: u32, n: &Notice, logo: Option<PathBuf>) -> Incoming {
     let mut card = Incoming::own(id, &n.title, &n.body, logo);
     (card.ptv, card.scene, card.app) = (n.ptv, n.scene, if n.ptv { "PTV".into() } else if n.pimpbox() { "PIMPBOX".into() } else { card.app });
     card.long = !n.brief;
+    if n.key == notices::UPGRAYEDD {
+        let [him, plate] = tray::upgrayedd_art();
+        (card.app, card.icon, card.logo, card.circle, card.image) = ("UPGRAYEDD".into(), card.logo.take(), Some(him), true, Some(plate));
+    }
     if let Some(face) = &n.face {
         (card.icon, card.logo, card.circle) = (card.logo.take(), Some(face.clone()), true);
     }
@@ -639,6 +805,7 @@ impl Daemon {
             Ok((config, sampler)) => {
                 log(format!("reloaded {}", self.path.display()));
                 note_ignored(&self.path, &config);
+                crate::shop::shelf::hand_in_whats_gone(&config);
                 self.notices.clear("config");
                 config::remember_good(&self.path);
                 self.check_watchlist();
@@ -731,6 +898,8 @@ impl Daemon {
                     if strip != self.strip {
                         cmds.extend(strip.iter().cloned());
                         self.strip = strip;
+                        // It goes with the old strip.
+                        self.stuck = false;
                     }
                 }
                 if cmds.is_empty() {
@@ -770,15 +939,27 @@ impl Daemon {
     /// The write lock keeps the settings window from saving between this reading and writing. Not while the file doesn't load:
     /// then it's somebody's edit, half done or gone wrong, and is left as it is. Nor over a newer PimpMyShell's file (config.rs,
     /// `newer`). What was asked is let go, and said. Everything goes on from the save as if the settings window had made it.
-    fn save_what_was_asked(&self, who: &str, change: impl FnOnce(&mut Config)) {
+    /// Whether it was saved.
+    fn save_what_was_asked(&self, who: &str, change: impl FnOnce(&mut Config)) -> bool {
         let _writing = config::WriteLock::take();
         let mut config = match config::load(&self.path) {
             Ok(c) => c,
-            Err(e) => return log(format!("{who}: not saved, as the settings file doesn't load just now and is left as it is ({e})")),
+            Err(e) => {
+                log(format!("{who}: not saved, as the settings file doesn't load just now and is left as it is ({e})"));
+                return false;
+            }
         };
         change(&mut config);
-        if let Err(e) = config::save(&self.path, &config) {
-            log(format!("{who}: couldn't save that: {e}"));
+        config::save(&self.path, &config).inspect_err(|e| log(format!("{who}: couldn't save that: {e}"))).is_ok()
+    }
+
+    /// The Media Pimpers in windows of their own (pimper.rs): one pinned opens at once, and once a second the rest are seen to.
+    fn mind_the_pimpers(&mut self, tick: bool) {
+        let pinned = self.tvs.take_pinned();
+        if tick || !pinned.is_empty() {
+            let active = self.active();
+            let sets = if active { crate::tv::set_names(&self.config) } else { Vec::new() };
+            self.pimpers.follow(&sets, active, pinned);
         }
     }
 
@@ -795,6 +976,29 @@ impl Daemon {
                 iss.gi = !iss.gi;
                 config.iss = Some(iss);
             });
+        }
+        // Bought on the shopping channel, or sent back.
+        for (item, bought) in self.tvs.take_shopped() {
+            if item == crate::shop::Item::Peace {
+                if bought && self.active() {
+                    self.peace = Some(Peace::Bought(Instant::now()));
+                }
+                continue;
+            }
+            if crate::shop::shelf::by_itself(item, bought) || !self.save_what_was_asked("H$N", |config| crate::shop::shelf::serve(item, bought, config)) {
+                continue;
+            }
+            if !bought {
+                crate::shop::shelf::hand_in(item);
+            }
+            match item {
+                // How they'll come now, for whoever's just paid nothing for it.
+                crate::shop::Item::Toaster => self.samples.push(if bought { notices::Sample::Pimped } else { notices::Sample::Standard }),
+                crate::shop::Item::Pot if !bought => self.crab.let_out(),
+                _ => {}
+            }
+            // It's as it says at once.
+            self.looked = None;
         }
         let asked = self.tvs.take_asked();
         if asked == crate::tv::Asked::default() {
@@ -950,6 +1154,164 @@ impl Daemon {
         }
         if let Some((level, by)) = self.tvs.take_went() {
             self.notices.raise(notices::iss_went(level, by));
+        }
+        if let Some(over) = self.tvs.take_pass() {
+            self.notices.raise(notices::iss_over(&over));
+        }
+        self.watch_the_internet();
+    }
+
+    /// Whether the internet's there, each second, for the cable guy: only while there's a TV for him to come on, and the settings have
+    /// him.
+    fn watch_the_internet(&mut self) {
+        if !self.config.cable_guy || crate::tv::sets(&self.config) == 0 {
+            return self.outage.rest();
+        }
+        if !self.active() {
+            return self.outage.pause();
+        }
+        if self.outage_looked.is_some_and(|at| at.elapsed() < Duration::from_secs(1)) {
+            return;
+        }
+        self.outage_looked = Some(Instant::now());
+        match self.outage.look() {
+            None => {}
+            Some(crate::outage::News::Out) => {
+                log("the internet's out: the cable guy's on his way");
+                // Out again before it was told it was back: that isn't news any more.
+                self.notices.clear(notices::CABLE_BACK);
+            }
+            Some(crate::outage::News::Found(why)) => log(format!("the internet's out: {}", why.name())),
+            Some(crate::outage::News::Back(seconds, why)) => {
+                log(format!("the internet's back, after {seconds} s ({})", why.map_or("nobody found out why", crate::outage::Why::name)));
+                if seconds >= crate::outage::WORTH_TELLING {
+                    self.notices.raise(notices::cable_back(seconds, why));
+                }
+            }
+            Some(crate::outage::News::Pretended(why)) => {
+                log(format!("the cable guy's been, as asked, with nothing wrong (he said {})", why.name()));
+                self.notices.raise(notices::cable_back(crate::outage::WORTH_TELLING, Some(why)));
+            }
+        }
+    }
+
+    /// Whether something on the PC needs seeing to, for Captain Midnight to break into the TVs about it: only while there's one for him, the
+    /// settings have him, and somebody's there to see it (`in_sight`: no game's in front, and nothing covers the taskbar).
+    fn watch_for_trouble(&mut self, in_sight: bool) {
+        if !self.config.captain_midnight || !self.active() || crate::tv::sets(&self.config) == 0 {
+            return self.trouble.rest();
+        }
+        if let Some((trouble, made_up)) = self.trouble.look(in_sight && crate::money::here()) {
+            log(format!("Captain Midnight breaks into the TVs about {}{}", trouble.kind(), if made_up { ", as asked: it's made up" } else { "" }));
+            crate::trouble::begin(trouble);
+        }
+    }
+
+    /// Lets channel 3's crab out for a walk now and then, and hears when he's back: only while there's a TV for him to climb out of,
+    /// the settings let him, and the taskbar's there to walk on; and by himself, only where somebody's there to see it (`in_sight`, as
+    /// for Captain Midnight), and neither he nor the cable guy's on the TVs.
+    fn mind_the_crab(&mut self, in_sight: bool) {
+        if !self.config.crab_gets_out || !self.active() || self.applied.is_none() || crate::tv::sets(&self.config) == 0 {
+            return self.crab.rest(send);
+        }
+        let quiet = crate::outage::now().is_none() && crate::trouble::now().is_none();
+        self.crab.look(&self.config, in_sight && quiet && !self.reader.about() && crate::money::here(), send);
+    }
+
+    /// H$N's meter reader, while he's bought: in once a day, where there's somebody to let him in, and nobody else is out on the taskbar.
+    fn mind_the_reader(&mut self, in_sight: bool) {
+        use crate::shop::reader::Day;
+        let bought = crate::shop::bought(&self.config, crate::shop::Item::Reader);
+        let ready = bought && self.active() && self.applied.is_some();
+        let name = if ready { crate::tv::set_names(&self.config).into_iter().next() } else { None };
+        let set = name.as_deref().map(|n| (n, crate::crab::by_the_right(&self.config, n)));
+        let day = Day { bought, set, home: crate::money::here(), clear: in_sight && ready && crate::crab::now().is_none() };
+        if let Some(card) = self.reader.look(&day, pms_screen::now_ms() as i64, send) {
+            self.notices.raise(card);
+        }
+    }
+
+    /// The pixel that's stuck, while it's bought: there with the meters, and gone with them.
+    fn mind_the_pixel(&mut self) {
+        let wanted = crate::shop::bought(&self.config, crate::shop::Item::Pixel) && self.active() && self.applied.is_some();
+        if wanted != self.stuck && send(if wanted { "pixel on" } else { "pixel off" }).is_ok_and(|s| !s.starts_with("error")) {
+            self.stuck = wanted;
+        }
+    }
+
+    /// H$N's moth, while there is one: out where somebody's there to see it (`in_sight`), but for a PC on its battery, and while the crab's about.
+    fn mind_the_bug(&mut self, in_sight: bool) {
+        let bought = crate::shop::bought(&self.config, crate::shop::Item::Bug) && self.active() && self.applied.is_some();
+        let names = if bought { crate::tv::set_names(&self.config) } else { Vec::new() };
+        self.bug.look(bought, names.first().map(String::as_str), in_sight && crate::crab::now().is_none() && !self.reader.about() && crate::money::here(), send);
+    }
+
+    /// The notice about `key` is over, or there's another to say instead: its card goes, if it's still there.
+    fn take_back(&mut self, key: &str) {
+        let Some(id) = self.notices.card_of(key) else { return };
+        if let (Some(f), Some(cfg)) = (self.toasts.as_mut(), self.config.toasts()) {
+            f.queue.retain(|n| n.id != id);
+            f.withdraw(id, cfg, Instant::now());
+        }
+        self.notices.clear(key);
+    }
+
+    /// The minute of peace and quiet, once it's bought: the stock taskbar, as the tray's Pause has it, and everything as it was after. Nobody
+    /// has to wait for the end of it (the tray's Resume), and an app that listens ends it. And whether there'd be any to be had now.
+    fn keep_the_peace(&mut self) {
+        crate::shop::shelf::busy(!self.hot.is_empty() || self.twatch.heard() || crate::microwave::cooking() || self.tvs.played());
+        match self.peace {
+            // Paused by somebody meanwhile, or given up on: that's their peace, for as long as they like.
+            Some(Peace::Bought(_)) if !self.active() => self.peace = None,
+            Some(Peace::Bought(at)) if at.elapsed() >= SOLD_FOR => {
+                log("paused for a minute");
+                (self.paused, self.peace) = (true, Some(Peace::Here(Instant::now())));
+                self.quiet();
+            }
+            Some(Peace::Here(since)) if !self.paused || !self.hot.is_empty() || since.elapsed() >= PEACE_FOR => {
+                log("the minute's pause is over");
+                self.peace = None;
+                if std::mem::take(&mut self.paused) {
+                    self.resume();
+                }
+                crate::shop::shelf::peace_is_over();
+            }
+            _ => {}
+        }
+    }
+
+    /// The first claim that's paid is told of, with a card (the pile of chairs has the rest to say), and each tier of the tank's miles as
+    /// it's come to: or once PimpMyShell's next running, if it wasn't.
+    fn mind_the_claims(&mut self) {
+        use crate::shop::{Item, When, shelf};
+        let when = shelf::stock(&self.config).when;
+        let ago = |what: When| Some(when[what as usize]).filter(|at| *at > 0).map(|at| pms_screen::now_ms() as i64 - at);
+        let paid = ago(When::Cover).map(|ms| usize::from(crate::iss::skate::hits(ms) > 0));
+        if shelf::come_to(&mut self.claims, paid, Item::For(crate::shop::Thing::LawnChair)).is_some() {
+            self.notices.raise(notices::claim());
+        }
+        let tier = ago(When::Miles).map(|ms| crate::shop::tier(crate::shop::miles(ms)).0);
+        if let Some(tier) = shelf::come_to(&mut self.tier, tier, Item::Miles) {
+            self.notices.raise(crate::shop::tier_card(tier));
+        }
+    }
+
+    /// The microwave: what's asked of it, and its DING.
+    fn mind_the_microwave(&mut self) {
+        if let Some(news) = self.microwave.look() {
+            self.take_back(notices::MICROWAVE);
+            if let crate::microwave::News::Ding(ding) = news {
+                self.notices.raise(*ding);
+            }
+        }
+        // With no widgets at all there's no strip for it to come out on: there is now.
+        if crate::microwave::out()
+            && self.sampler.is_empty()
+            && let Ok(sampler) = Sampler::new(&self.config)
+        {
+            self.sampler = sampler;
+            self.applied = None;
+            self.retry_apply = Instant::now();
         }
     }
 
@@ -1113,6 +1475,14 @@ impl Daemon {
     /// The watchdog gave up on explorer: leave it be, and tell the user why, and until when. Trouble that's tried again by itself
     /// is told of once a run; after that, the tray says it.
     fn bench(&mut self, why: String) {
+        // A version on trial that Explorer crashes with isn't one to leave there, benched: the one before it takes over, unbenched, as
+        // it did nothing wrong.
+        if self.switching.on_trial() && self.watchdog.bench_kind().is_some_and(|(kind, ..)| kind == Kind::Crash) {
+            log(format!("this version is on trial, and {why}: going back to the one before it"));
+            let _ = send("detach");
+            ENDS_WITH.store(crate::supervisor::NOT_HERE, Ordering::Relaxed);
+            return;
+        }
         self.quiet();
         // A TAP that keeps failing goes inert for good (until a retry injects a fresh one).
         let _ = send("detach");
@@ -1137,6 +1507,7 @@ impl Daemon {
         if let Some(t) = &self.tray {
             let update = match &self.updates.found {
                 Some(update::Status::Ready { version, .. }) => Some(tray::Offer { version: version.clone(), ready: true }),
+                Some(update::Status::InPlace { version }) => Some(tray::Offer { version: version.clone(), ready: true }),
                 Some(update::Status::Available { version }) => Some(tray::Offer { version: version.clone(), ready: false }),
                 _ => None,
             };
@@ -1151,12 +1522,15 @@ impl Daemon {
         }
         self.updates.busy = true;
         self.updates.manual = manual;
-        let ask = update::Ask { install: update::installed(), automatic: !manual, force: false, latest: self.config.latest_channel() };
+        let itself = self.config.installs_updates() && update::installed() && update::can_itself() && crate::switching::SUPERVISED.load(Ordering::Relaxed);
+        self.updates.own = !manual && self.switching.on_trial();
+        let ask = update::Ask { install: update::installed() && !self.updates.own, automatic: !manual, force: false, latest: self.config.latest_channel(), itself, own: self.updates.own };
+        let settings = self.path.clone();
         log(format!("update: checking the {} channel{}", if ask.latest { "latest" } else { "stable" }, if manual { ", as asked" } else { "" }));
         let result = self.updates.result.clone();
         let spawned = std::thread::Builder::new().name("update".into()).spawn(move || {
             // A check that panics is one that failed (the hook has said why), not one that's busy for good.
-            let found = std::panic::catch_unwind(|| update::check(ask, &|_, _| {})).unwrap_or_else(|_| Err("the check stopped on an error of PimpMyShell's (the log has it)".into()));
+            let found = std::panic::catch_unwind(|| update::check(ask, &settings, &|_, _| {})).unwrap_or_else(|_| Err("the check stopped on an error of PimpMyShell's (the log has it)".into()));
             *result.lock().unwrap_or_else(|e| e.into_inner()) = Some(found);
         });
         if let Err(e) = spawned {
@@ -1169,9 +1543,31 @@ impl Daemon {
     /// what a finished check found.
     fn pump_updates(&mut self) {
         let now = update::unix_now();
+        // On trial: well once it's been up a while, and then, once somebody's used it, it has to show it could be updated in its turn.
+        let somebody = self.switching.on_trial() && crate::iss::idle() < Duration::from_secs(60) && !DISPLAY_OFF.load(Ordering::Relaxed) && !crate::money::locked();
+        if self.switching.look(self.active() && self.applied.is_some() || self.paused || self.taken_by_another(), somebody) {
+            self.updates.next = now;
+        }
+        // (Unless it isn't to look for any.)
+        if self.switching.only_to_answer() && self.config.update_check != Some(true) {
+            self.proven();
+        }
+        if matches!(self.updates.found, Some(update::Status::InPlace { .. })) && !self.config.installs_updates() {
+            self.updates.found = None;
+            self.switching.never_mind();
+        }
+        if let Some(update::Status::InPlace { version }) = &self.updates.found
+            && self.switching.time_to_look()
+            && crate::switching::unnoticed(self.around())
+        {
+            log(format!("update: nobody's about, so {version} takes over now"));
+            ENDS_WITH.store(crate::supervisor::AGAIN, Ordering::Relaxed);
+        }
         if !self.updates.tidied && self.updates.since.elapsed() >= UPDATE_TIDY_AFTER && !self.updates.busy {
             self.updates.tidied = true;
-            update::tidy();
+            if update::tidy() {
+                self.notices.raise(notices::upgrayedd(notices::Upgrayedd::Been(crate::version::CURRENT)));
+            }
         }
         // (Not while the config is a stand-in: the real one may well have the answer.)
         // NOVIDEO's window, for everybody it hasn't asked, as soon as there's a TV on the taskbar (P&D's where the jacket is): not
@@ -1192,35 +1588,61 @@ impl Daemon {
             && let Some(t) = &self.tray
         {
             self.updates.asked = true;
-            t.ask_update_consent(self.config.latest_channel());
+            t.ask_update_consent(self.config.latest_channel(), update::itself_here(&self.config));
         }
-        let waiting = matches!(self.updates.found, Some(update::Status::Ready { .. }));
+        // (One that's in place is looked for again: it may have been taken back since, or a newer one be out. And one that's waiting to be
+        // clicked, where they may install themselves: it may have been approved since.)
+        let waiting = matches!(self.updates.found, Some(update::Status::Ready { .. })) && !(self.config.installs_updates() && update::can_itself());
         if self.config.update_check == Some(true) && !self.updates.busy && !waiting && now >= self.updates.next {
             self.check_update(false);
         }
         let Some(result) = self.updates.result.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
         self.updates.busy = false;
         let manual = std::mem::take(&mut self.updates.manual);
+        let own = std::mem::take(&mut self.updates.own);
+        /// What there is to tell of a check: Upgrayedd's news, and which version it's of, if any; or what's wrong, plainly.
+        enum Told {
+            His(Option<String>, Box<Notice>),
+            Wrong(String, String),
+        }
+        let his = |version: &String, news| Some(Told::His(Some(version.clone()), Box::new(notices::upgrayedd(news))));
+        use notices::Upgrayedd;
         let told = match result {
             Ok(status) => {
                 update::checked();
                 self.updates.failed = 0;
                 self.updates.next = now + update::random_secs(update::EVERY);
+                if own {
+                    self.proven();
+                    // It only looked, not taking anything while it was on trial itself: what there is, it gets in a while.
+                    if !matches!(status, update::Status::UpToDate { .. }) {
+                        if !self.switching.on_trial() {
+                            self.updates.next = now + 10 * 60;
+                        }
+                        return;
+                    }
+                }
+                // One that was ready, and isn't the one to have any more: it was taken back, or can't install itself after all.
+                if !matches!(status, update::Status::InPlace { .. }) {
+                    self.switching.never_mind();
+                }
                 log(match &status {
                     update::Status::UpToDate { stable } => format!("update: up to date (stable is {stable})"),
                     update::Status::Available { version } => format!("update: {version} is available (this copy can't install it)"),
                     update::Status::Ready { version, path, .. } => format!("update: {version} is downloaded and verified: {}", path.display()),
+                    update::Status::InPlace { version } => format!("update: {version} is unpacked, tried and ready: it takes over once nobody's about, or at the next sign-in"),
                     update::Status::Stuck { version } => format!("update: {version} didn't install last time; not trying it again"),
+                    update::Status::NotHere { version, .. } => format!("update: staying on {}, as {version} doesn't work here", crate::version::CURRENT),
                 });
                 let told = match &status {
-                    update::Status::Ready { version, .. } => Some((version.clone(), says::READY_TITLE.with(&[("version", version)]), says::READY_TEXT.t().to_string())),
-                    update::Status::Available { version } => Some((version.clone(), says::AVAILABLE_TITLE.with(&[("version", version)]), says::AVAILABLE_TEXT.t().to_string())),
+                    update::Status::Ready { version, .. } => his(version, Upgrayedd::Ready(version)),
+                    update::Status::InPlace { version } => his(version, Upgrayedd::Waiting(version)),
+                    update::Status::Available { version } => his(version, Upgrayedd::Out(version)),
                     // Only a check by itself finds this (one asked for downloads it again).
-                    update::Status::Stuck { version } => Some((version.clone(), says::NOT_INSTALLED_TITLE.with(&[("version", version)]), says::STUCK_TEXT.t().to_string())),
-                    update::Status::UpToDate { stable } if manual => {
-                        let latest = if self.config.latest_channel() { says::UP_TO_DATE_LATEST } else { says::UP_TO_DATE_STABLE };
-                        Some((String::new(), says::UP_TO_DATE_TITLE.t().to_string(), latest.with(&[("have", &crate::version::CURRENT), ("version", stable)])))
-                    }
+                    update::Status::Stuck { version } => his(version, Upgrayedd::Stuck(version)),
+                    // Told of once: that it's out, and that this copy can't take it.
+                    update::Status::NotHere { version, news: true } => his(version, Upgrayedd::Out(version)),
+                    update::Status::UpToDate { stable } if manual => Some(Told::His(None, Box::new(notices::upgrayedd(Upgrayedd::UpToDate { newest: stable, latest: self.config.latest_channel() })))),
                     _ => None,
                 };
                 self.updates.found = Some(status);
@@ -1229,8 +1651,14 @@ impl Daemon {
             Err(e) => {
                 self.updates.next = now + update::random_secs(update::RETRY);
                 log(format!("update: the check failed: {e}"));
+                // A version that could never be updated again isn't one to stay on. (Not that the PC was offline: that says nothing of it.)
+                if own && crate::outage::online() && self.switching.unanswered() {
+                    log("this version is on trial, and can't look for updates: going back to the one before it");
+                    ENDS_WITH.store(crate::supervisor::NOT_HERE, Ordering::Relaxed);
+                    return;
+                }
                 if manual {
-                    Some((String::new(), says::CHECK_FAILED_TITLE.t().to_string(), e))
+                    Some(Told::Wrong(says::CHECK_FAILED_TITLE.t().to_string(), e))
                 } else {
                     // A sandbox that's switched off isn't why, whatever was said of it before.
                     use crate::sandbox::{Helper, trouble, wanted};
@@ -1244,20 +1672,25 @@ impl Daemon {
                             Some(why) => crate::lang::update::WARN_SANDBOX.with(&[("why", why)]),
                             None => crate::lang::update::WARN_FAILING.with(&[("why", &e)]),
                         };
-                        (String::new(), crate::lang::update::WARN_TITLE.t().to_string(), text)
+                        Told::Wrong(crate::lang::update::WARN_TITLE.t().to_string(), text)
                     })
                 }
             }
         };
         self.sync_tray();
-        // A version is told of once a run, unless the user asked.
-        if let (Some((version, title, text)), Some(t)) = (told, &self.tray)
-            && (manual || version.is_empty() || self.updates.told.as_deref() != Some(&version))
-        {
-            if !version.is_empty() {
-                self.updates.told = Some(version);
+        match told {
+            // A version is told of once a run, unless the user asked.
+            Some(Told::His(version, news)) if manual || version.is_none() || self.updates.told != version => {
+                self.updates.told = version.or(self.updates.told.take());
+                self.take_back(notices::UPGRAYEDD);
+                self.notices.raise(*news);
             }
-            t.notify(&title, &text);
+            Some(Told::Wrong(title, text)) => {
+                if let Some(t) = &self.tray {
+                    t.notify(&title, &text);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -1277,7 +1710,9 @@ impl Daemon {
             return;
         }
         for (_, n) in self.notices.due(now) {
-            log(format!("notice, as a Windows notification: {}", n.title));
+            if !n.unlogged() {
+                log(format!("notice, as a Windows notification: {}", n.key));
+            }
             if let Some(t) = &self.tray {
                 t.notify(&n.title, &n.hint);
             }
@@ -1297,8 +1732,46 @@ impl Daemon {
         }
     }
 
-    /// The tray menu's Install, which the user said yes to.
-    fn install_update(&mut self) {
+    /// This version's trial is over, if it's well: Upgrayedd says it's here.
+    fn proven(&mut self) {
+        if self.switching.answered() {
+            self.notices.raise(notices::upgrayedd(notices::Upgrayedd::Been(crate::version::CURRENT)));
+        }
+    }
+
+    /// Whether another program has the taskbar: no fault of this version's. (That hooking it keeps failing may well be.)
+    fn taken_by_another(&self) -> bool {
+        self.told_replaced || self.watchdog.bench_kind().is_some_and(|(kind, ..)| kind == Kind::Elsewhere)
+    }
+
+    /// What's going on at the PC, for telling whether anybody would notice this version making way for another.
+    fn around(&self) -> crate::switching::Around {
+        crate::switching::Around {
+            idle: crate::iss::idle(),
+            dark: DISPLAY_OFF.load(Ordering::Relaxed) || crate::money::locked(),
+            display_wanted: crate::switching::display_wanted(),
+            covered: crate::games::taskbar_covered() || crate::pressure::now().game,
+            listening: self.twatch.heard(),
+            ours_open: self.twatch.twaterama_open() || self.pimpers.watched() || self.welcoming.load(Ordering::Acquire) || crate::novideo::busy() || self.updates.busy || settings_open() || self.toasts.as_ref().is_some_and(|f| !f.deck.is_empty()),
+        }
+    }
+
+    /// The tray menu's Install, which the user said yes to, for `asked`: not for another that a check has found since.
+    fn install_update(&mut self, asked: &str) {
+        let found = match &self.updates.found {
+            Some(update::Status::InPlace { version } | update::Status::Ready { version, .. }) => version.as_str(),
+            _ => "",
+        };
+        if found != asked {
+            log(format!("update: {asked} was to be installed, but it isn't what there is any more"));
+            return self.sync_tray();
+        }
+        // One that's in place already only has to take over.
+        if let Some(update::Status::InPlace { version }) = &self.updates.found {
+            log(format!("update: {version} takes over now, as asked"));
+            ENDS_WITH.store(crate::supervisor::AGAIN, Ordering::Relaxed);
+            return;
+        }
         let Some(update::Status::Ready { version, path, sha256 }) = self.updates.found.clone() else { return };
         log(format!("update: installing {version} from {}, as asked", path.display()));
         if let Err(e) = update::install(&path, &version, &sha256, false) {
@@ -1379,10 +1852,19 @@ impl Daemon {
     /// if the settings say it may be, or a notice asks; the service out of the ordinary is said, with its figures. True if
     /// it's this daemon that's to be started again.
     fn watch_memory(&mut self) -> bool {
-        let found = self.leaks.look(Instant::now(), toasts::ARRIVED.load(Ordering::Relaxed));
+        let found = self.leaks.look(Instant::now(), toasts::ARRIVED.load(Ordering::Relaxed), self.config.restart_notification_service);
         if let Some(busy) = &found.service {
             log(format!("Windows' notification service wrote {} MB in the last minute and holds {} MB, with {} notification(s) arriving meanwhile: a notice says so", busy.wrote >> 20, busy.holds >> 20, busy.arrived));
             self.notices.raise(notices::service_busy(busy));
+        }
+        if let Some(restarted) = &found.restarted {
+            let how = if restarted.back { "Windows' notification service is running again" } else { "Windows' notification service hasn't started again" };
+            log(format!("{how} ({} time(s) ended in the last hour){}", restarted.times, if restarted.tell { ": a notice says so" } else { "" }));
+            if restarted.tell {
+                // Another time's another card, even where it says the same as the last.
+                self.notices.clear(notices::SERVICE);
+                self.notices.raise(notices::service_restarted(restarted));
+            }
         }
         let mut again = false;
         for leak in found.leaks {
@@ -1402,7 +1884,7 @@ impl Daemon {
     fn end_leak(&mut self, pid: u32, program: &str) -> bool {
         if pid == std::process::id() {
             log("the daemon is started again, to give back the memory it holds");
-            START_AGAIN.store(true, Ordering::Relaxed);
+            ENDS_WITH.store(crate::supervisor::AGAIN, Ordering::Relaxed);
             return true;
         }
         match crate::leaks::end(pid, program) {
@@ -1436,6 +1918,18 @@ impl Daemon {
                     log(if self.paused { "paused from the tray" } else { "resumed from the tray" });
                     if self.paused { self.quiet() } else { self.resume() }
                 }
+                tray::Command::Microwave => crate::microwave::ask(if crate::microwave::out() { crate::microwave::Ask::Away } else { crate::microwave::Ask::Out }),
+                tray::Command::AddTv => {
+                    self.save_what_was_asked("TV", crate::tv::add_tv);
+                }
+                tray::Command::AddTwatchTv => {
+                    self.save_what_was_asked("Twatch TV", crate::twatch::add_set);
+                }
+                tray::Command::PutBack(label) => {
+                    self.save_what_was_asked("widgets", |config| {
+                        config::put_back(config, &label);
+                    });
+                }
                 tray::Command::Retry => {
                     log("Retry, from the tray: hooking Explorer again");
                     self.watchdog.retry();
@@ -1445,7 +1939,7 @@ impl Daemon {
                     }
                 }
                 tray::Command::CheckUpdate => self.check_update(true),
-                tray::Command::InstallUpdate => self.install_update(),
+                tray::Command::InstallUpdate(version) => self.install_update(&version),
                 tray::Command::UpdateConsent(Some(yes)) => self.set_update_consent(yes),
                 tray::Command::UpdateConsent(None) => log("update: the question was closed without an answer; nothing is checked, and it's asked again at the next start"),
                 tray::Command::KeepNativeToasts => self.keep_native_toasts(),
@@ -1642,6 +2136,7 @@ impl Daemon {
         self.sent_level = -1.0;
         self.sent_tide = -1.0;
         self.alert_shown = false;
+        self.stuck = false;
         if let Some(f) = self.toasts.as_mut() {
             // The reset took the cards down.
             f.showing_until = None;
@@ -1745,7 +2240,7 @@ impl Daemon {
 
     /// `tick`: the once-a-second wake, when a watch that isn't open yet is tried again, and an unwatched store read.
     fn update_mic(&mut self, tick: bool) {
-        if self.config.hotmic.is_none() {
+        if self.config.hotmic().is_none() {
             // Nobody's watching for it: nothing's read, and what was is forgotten, so that turning it on reads afresh.
             self.mic_stale = true;
             if !self.hot.is_empty() || !self.mic_closed.is_empty() {
@@ -1789,7 +2284,7 @@ impl Daemon {
         }
         // In one order whatever order they're found in, so that only a change of who is one.
         hot.sort();
-        let ignore: Vec<String> = self.config.hotmic.iter().flat_map(|h| &h.ignore).map(|s| s.to_lowercase()).collect();
+        let ignore: Vec<String> = self.config.hotmic().iter().flat_map(|h| &h.ignore).map(|s| s.to_lowercase()).collect();
         hot.retain(|app| !ignore.iter().any(|i| app.to_lowercase().contains(i)));
         if hot != self.hot {
             for key in &hot {
@@ -1846,7 +2341,7 @@ impl Daemon {
     /// When the mic display next needs updating: the broad warning settling into the local one,
     /// or the next tick of a "stopped N sec. ago" count.
     fn mic_settles_at(&self) -> Option<Instant> {
-        let h = self.config.hotmic.as_ref()?;
+        let h = self.config.hotmic()?;
         let settle = self.hot_since.map(|t| t + Duration::from_millis(h.broad_ms as u64)).filter(|_| self.mic_state.as_ref().is_some_and(|(_, local)| !local));
         let tick = self.mic_closed.iter().map(|(_, at)| {
             let next = at.elapsed().as_secs() + 1;
@@ -1858,7 +2353,7 @@ impl Daemon {
     /// Bring the TAP's mic label and alert in line with who holds the mic: broad warning first,
     /// the local one after `broad_ms`, both gone when released.
     fn sync_mic(&mut self) {
-        let Some(h) = self.config.hotmic.clone() else { return };
+        let Some(h) = self.config.hotmic().cloned() else { return };
         if self.applied.is_none() {
             return;
         }
@@ -1957,7 +2452,7 @@ impl Daemon {
             f.listen(cfg, &mut self.notices, now);
         }
         // Apps that haven't notified yet: banners off ahead of their first toast.
-        if f.listener.is_none() {
+        if !f.is_listening() {
         } else if let Some(rx) = &f.scan {
             match rx.try_recv() {
                 Ok(list) => {
@@ -1972,10 +2467,16 @@ impl Daemon {
             f.scan = Some(scan_notifiers());
         }
         if let Some(listener) = f.listener.as_mut().filter(|_| now >= f.next_poll) {
-            let polled = listener.poll();
-            f.next_poll = now + toast_poll(f.listener.as_ref().map_or(0, Listener::held));
-            match polled {
-                Ok(new) => {
+            listener.ask();
+            f.next_poll = now + toast_poll(listener.held());
+        }
+        while let Some(heard) = f.listener.as_mut().and_then(|l| l.next()) {
+            match heard {
+                Heard::Up => f.listening(cfg, &mut self.notices, now),
+                Heard::Late => f.unanswered(&mut self.notices),
+                Heard::Failed { why, allowed } if !f.is_listening() => f.not_listening(&why, allowed, &mut self.notices, now),
+                Heard::Center(..) => {}
+                Heard::New(new) => {
                     for n in new {
                         if cfg.ignores(&n.app, &n.aumid) || f.banners.user_silenced(&n.aumid) {
                             continue;
@@ -1998,24 +2499,17 @@ impl Daemon {
                     // A card with no time limit whose notification is gone (a call that ended) goes too.
                     let taken_back: Vec<u32> = f.deck.iter().filter(|n| n.sticky && !f.listener.as_ref().is_some_and(|l| l.holds(n.id))).map(|n| n.id).collect();
                     for id in taken_back {
-                        let was_front = f.deck.last().is_some_and(|n| n.id == id);
-                        let Some(n) = f.take(id) else { continue };
-                        log(format!("toast from {} withdrawn by the app", n.app));
-                        let next = f.deck.last().filter(|_| was_front).map(|m| front_ms(cfg, m, f.deck.len()));
-                        if let Err(e) = send(&format!("toast drop id={id}{}", next.map(|ms| format!(" ms={ms}")).unwrap_or_default())) {
-                            log(format!("toast drop: {e}"));
+                        if let Some(app) = f.withdraw(id, cfg, now) {
+                            log(format!("toast from {app} withdrawn by the app"));
                         }
-                        if was_front {
-                            f.showing_until = next.and_then(|ms| time_up(now, ms));
-                        }
-                        f.gone.push_back((n, now));
                     }
                 }
-                Err(e) if !toasts::access_allowed() => {
-                    log(format!("reading notifications: {e}"));
-                    f.deafen(&mut self.notices, now);
+                Heard::Failed { why, allowed } => {
+                    log(format!("reading notifications: {why}"));
+                    if !allowed {
+                        f.deafen(&mut self.notices, now);
+                    }
                 }
-                Err(e) => log(format!("reading notifications: {e}")),
             }
         }
         // Clicks and swipes on the cards (`<id> open|action <i>|close|swipe`): activate like Windows would, off the
@@ -2049,6 +2543,13 @@ impl Daemon {
                 if Notices::is_ours(t.id) {
                     match self.notices.by_card(t.id).filter(|_| what == "open") {
                         Some(Notice { opens: Some(target), .. }) if target == notices::NOVIDEO_OPEN => crate::novideo::open("from its notice"),
+                        Some(Notice { opens: Some(target), .. }) if target == notices::MICROWAVE_OPEN => crate::microwave::ask(crate::microwave::Ask::Empty),
+                        Some(Notice { opens: Some(target), .. }) if target == notices::UPGRAYEDD_OPEN => {
+                            // The tray's the one that asks.
+                            if self.tray.is_some() {
+                                tray::ask_to_install();
+                            }
+                        }
                         Some(Notice { opens: Some(target), .. }) => {
                             if let Err(e) = crate::toasts::open(target) {
                                 log(format!("notice: couldn't open its link: {e}"));
@@ -2056,13 +2557,17 @@ impl Daemon {
                         }
                         Some(n) => {
                             let n = n.clone();
-                            log(format!("notice \"{}\" clicked: explaining", n.title));
+                            if !n.unlogged() {
+                                log(format!("notice {} clicked: explaining", n.key));
+                            }
                             std::thread::spawn(move || {
                                 let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
                                 notices::explain(&n);
                             });
                         }
-                        None => log(format!("notice \"{}\" dismissed", t.title)),
+                        None if self.notices.by_card(t.id).is_some_and(Notice::unlogged) => {}
+                        // By its key: its title can be somebody's name (a favorite that's live).
+                        None => log(format!("notice {} dismissed", self.notices.by_card(t.id).map_or("that's gone", |n| n.key))),
                     }
                     continue;
                 }
@@ -2143,7 +2648,9 @@ impl Daemon {
             let logo = tray::logo_file().ok();
             for (id, n) in self.notices.due(now) {
                 // What it's about, and not what it says: a favorite going live is news with a name in it, which the logs leave out.
-                log(format!("notice: {}", n.key));
+                if !n.unlogged() {
+                    log(format!("notice: {}", n.key));
+                }
                 // What PTV tells you has PTV's logo on it.
                 let logo = if n.ptv {
                     tray::ptv_logo_file().ok().or_else(|| logo.clone())
@@ -2184,7 +2691,10 @@ impl Daemon {
             // And the stars that are up there, after the planets: the real ones, in place of the card's own.
             let sky = sky.map(|planets| {
                 let stars = crate::studio::stars_now().unwrap_or_default();
-                log(format!("PTV's card: in the sky under the station, {} and {} stars", if planets.is_empty() { "no planet" } else { planets.as_str() }, stars.split(',').filter(|s| !s.is_empty()).count()));
+                // Not when it's going over somebody's house (`Notice::unlogged`).
+                if n.scene != Some(Sample::Over.style()) {
+                    log(format!("PTV's card: in the sky under the station, {} and {} stars", if planets.is_empty() { "no planet" } else { planets.as_str() }, stars.split(',').filter(|s| !s.is_empty()).count()));
+                }
                 [planets, stars].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(",")
             });
             match send(&n.command(ms, style, cfg.rings(), sky.as_deref(), &asks)) {
@@ -2328,6 +2838,9 @@ fn wait_ms(left: Duration) -> u32 {
     u32::try_from(left.as_micros().div_ceil(1000)).unwrap_or(u32::MAX - 1).min(u32::MAX - 1)
 }
 
+/// What `run` says when there's one already.
+pub const ALREADY: &str = "a PimpMyShell daemon is already running (`pms daemon stop` stops it)";
+
 pub fn run(path: &Path) -> Result<(), String> {
     pms_tap::logfile::move_old();
     crate::studio::move_old();
@@ -2356,7 +2869,7 @@ pub fn run(path: &Path) -> Result<(), String> {
             }
             None => {
                 log(format!("{e}: using the standard taskbar until the config loads"));
-                let empty: Config = toml::from_str("").map_err(|e| format!("an empty config: {e}"))?;
+                let empty = config::stand_in(&path)?;
                 let sampler = Sampler::new(&empty)?;
                 (empty, sampler, Some(e), true)
             }
@@ -2365,7 +2878,11 @@ pub fn run(path: &Path) -> Result<(), String> {
 
     let instance = unsafe { CreateMutexW(None, false, INSTANCE_MUTEX) }.map_err(|e| e.to_string())?;
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
-        return Err("a PimpMyShell daemon is already running (`pms daemon stop` stops it)".into());
+        return Err(ALREADY.into());
+    }
+    if broken.is_none() {
+        // The settings may have been changed while no daemon ran.
+        crate::shop::shelf::hand_in_whats_gone(&config);
     }
     // From here on this run is the one the marker's about; it's written as over when `run` returns, however it does.
     let incident = crate::lastrun::begin();
@@ -2410,6 +2927,7 @@ pub fn run(path: &Path) -> Result<(), String> {
     log(format!("speaking {}", crate::lang::language().code));
     let mut d = Daemon {
         tvs: Default::default(),
+        pimpers: Default::default(),
         twatch: Default::default(),
         load: Default::default(),
         modified: modified(&path),
@@ -2443,6 +2961,20 @@ pub fn run(path: &Path) -> Result<(), String> {
         light: false,
         last_note: String::new(),
         watchdog: Watchdog::default(),
+        outage: crate::outage::Watch::default(),
+        outage_looked: None,
+        trouble: crate::trouble::Watch::default(),
+        crab: crate::crab::Watch::default(),
+        deals: crate::money::deals::Watch::default(),
+        microwave: crate::microwave::Watch::default(),
+        bug: crate::shop::bug::Watch::default(),
+        reader: crate::shop::reader::Watch::default(),
+        tier: None,
+        stuck: false,
+        cooker: crate::cooker::Watch::default(),
+        peace: None,
+        claims: None,
+        playing: crate::playing::Playing::default(),
         paused: false,
         tray: None,
         drilled: false,
@@ -2451,6 +2983,7 @@ pub fn run(path: &Path) -> Result<(), String> {
             result: Arc::default(),
             busy: false,
             manual: false,
+            own: false,
             next: update::next_check(),
             found: None,
             told: None,
@@ -2469,6 +3002,7 @@ pub fn run(path: &Path) -> Result<(), String> {
         taskbar_software: Vec::new(),
         no_taskbar_since: None,
         told_replaced: false,
+        switching: crate::switching::Switching::this_run(),
         meter_failures: 0,
         welcoming: Arc::default(),
         novideo_looked: false,
@@ -2500,6 +3034,13 @@ pub fn run(path: &Path) -> Result<(), String> {
             d.quiet();
         }
     }
+    if let Some((version, settings)) = crate::supervisor::went_back() {
+        d.notices.raise(notices::upgrayedd(notices::Upgrayedd::WentBack { version: &version, settings }));
+    }
+    if !d.switching.on_trial() {
+        d.switching.sweep();
+    }
+    update::say_version();
     if let Some(e) = &broken {
         let notice = notices::config(&d.path, e, !stand_in);
         d.notices.raise(notice);
@@ -2519,7 +3060,7 @@ pub fn run(path: &Path) -> Result<(), String> {
         std::process::id(),
         d.path.display(),
         if d.config.backdrop.is_some() { "custom" } else { "stock" },
-        if d.config.hotmic.is_some() { "on" } else { "off" },
+        if d.config.hotmic().is_some() { "on" } else { "off" },
         if d.config.toasts().is_some() { "on the taskbar (once it's ours)" } else { "Windows'" },
         d.sampler.describe(),
     ));
@@ -2534,16 +3075,29 @@ pub fn run(path: &Path) -> Result<(), String> {
     crate::sandbox::sweep_later();
     let mut dark = false;
     let mut next_status = Instant::now();
+    let began = Instant::now();
+    crate::stuck::watch(stop);
     // Since when a window's been covering the taskbar, and whether that's been long enough to count.
     let (mut covered_since, mut was_hidden): (Option<Instant>, bool) = (None, false);
     loop {
+        use crate::stuck::at;
+        at("the tray's menu");
         if d.handle_tray() {
             log("exit from the tray");
             break;
         }
         let tick = Instant::now() >= next_status;
+        crate::stuck::drill(began);
+        at("the settings");
         d.reload_if_changed();
+        at("the Media Pimper's windows");
+        d.mind_the_pimpers(tick);
+        at("the microphone");
         d.update_mic(tick);
+        d.mind_the_microwave();
+        d.cooker.follow(&d.config);
+        d.keep_the_peace();
+        at("Explorer's health");
         if tick && let Some(why) = d.watchdog.poll() {
             d.bench(why);
         }
@@ -2557,6 +3111,7 @@ pub fn run(path: &Path) -> Result<(), String> {
         let active = d.active();
         // Meters and toast polls wake us often; checking on the TAP once a second is plenty.
         if active && (tick || d.applied.is_none()) {
+            at("the taskbar");
             d.ensure();
             d.follow_theme();
             d.follow_power();
@@ -2566,8 +3121,10 @@ pub fn run(path: &Path) -> Result<(), String> {
         }
         if tick {
             next_status = Instant::now() + STATUS_EVERY;
+            at("updates and notices");
             d.pump_updates();
             d.pump_notices();
+            at("the shell");
             d.survey_shell();
             d.check_taskbar_hidden(Instant::now());
             if dark != DISPLAY_OFF.load(Ordering::Relaxed) {
@@ -2585,18 +3142,30 @@ pub fn run(path: &Path) -> Result<(), String> {
             }
             // PMS_BATTERY: as if on battery, for trying it on a PC that has none.
             let battery = on_battery() || std::env::var_os("PMS_BATTERY").is_some();
+            crate::pressure::follow(d.config.rest_for_games);
             let pressure = crate::pressure::Pressure { hidden, ..crate::pressure::now() };
+            at("the network and the disk");
+            d.watch_for_trouble(!pressure.game && !hidden);
+            d.mind_the_crab(!pressure.game && !hidden);
+            d.mind_the_bug(!pressure.game && !hidden && !battery);
+            d.mind_the_reader(!pressure.game && !hidden);
+            d.mind_the_pixel();
+            // What the PC's programs are up to, for P&D's takeovers: a look a minute, while a TV may show it.
+            d.deals.look(active && !dark && !hidden && !pressure.game && crate::tv::sets(&d.config) > 0 && crate::money::here());
             // The TVs, and what they show: THC's weather and Earth's clouds (fetched only while there's a TV on the taskbar that
             // could show them, none while paused), the Media Pimper's signal as the settings have it.
-            d.tvs.update(&d.config, &d.path, active, battery, pressure, d.notices.is_waiting(notices::ACHIEVEMENTS));
-            // Twatch's sets, here. A game's only made way for when the settings say so.
+            at("the TVs");
+            d.playing.look(active && crate::tv::sets(&d.config) > 0, d.config.ph1_listens, d.tvs.on_ph1());
+            d.tvs.update(&d.config, &d.path, active, battery, pressure, d.notices.is_waiting(notices::ACHIEVEMENTS), &d.playing);
+            // Twatch's sets, here. (How far they make way for a game is in what they're told already.)
+            at("the TwaTVs");
             let busy = d.load.busy(Instant::now());
-            let twatch = crate::pressure::Pressure { game: pressure.game && d.config.rest_for_games, ..pressure };
-            d.twatch.update(&d.config, active, battery, busy, dark || hidden, twatch);
+            d.twatch.update(&d.config, active, battery, busy, dark, pressure);
             d.do_what_the_tvs_asked();
             d.do_what_the_sets_asked();
+            at("memory");
             d.look_after_explorer();
-            if d.watch_memory() {
+            if d.watch_memory() || ENDS_WITH.load(Ordering::Relaxed) != 0 {
                 break;
             }
             if let Some(version) = crate::twatch::newer_streamlink() {
@@ -2610,9 +3179,13 @@ pub fn run(path: &Path) -> Result<(), String> {
             }
         }
         if active {
+            at("notifications");
             d.pump_toasts();
+            at("the microphone's level");
             d.pump_mic_level();
+            at("the meters");
             d.follow_looking();
+            d.mind_the_claims();
             d.push_meters();
         }
         d.no_samples();
@@ -2620,17 +3193,22 @@ pub fn run(path: &Path) -> Result<(), String> {
         if let Some(due) = d.sampler.next_due().filter(|_| active) {
             deadline = deadline.min(due);
         }
-        if let Some(due) = d.tops.schedule.deadline().filter(|_| active) {
+        // Nothing's done about these until the taskbar's as the settings say.
+        let applied = d.applied.is_some();
+        if let Some(due) = d.tops.schedule.deadline().filter(|_| active && applied) {
             deadline = deadline.min(due);
         }
-        if let Some(at) = d.mic_settles_at() {
+        if let Some(at) = d.mic_settles_at().filter(|_| applied) {
             deadline = deadline.min(at);
         }
-        if d.mic_state.is_some() {
+        if d.mic_state.is_some() && applied {
             deadline = deadline.min(d.next_level);
         }
-        if let Some(f) = &d.toasts {
-            deadline = deadline.min(f.next_poll);
+        if let Some(f) = d.toasts.as_ref().filter(|f| active && applied && f.given_back_until.is_none()) {
+            // With nothing to read them from (Windows won't let us, or they've been given back to it), there's no reading to be woken for.
+            if f.is_listening() {
+                deadline = deadline.min(f.next_poll);
+            }
             deadline = f.showing_until.map_or(deadline, |t| deadline.min(t));
             if f.wants_events(Instant::now()) {
                 deadline = deadline.min(f.next_events);
@@ -2644,8 +3222,12 @@ pub fn run(path: &Path) -> Result<(), String> {
         events.extend(samples.iter().map(|(_, event)| *event));
         let looked_at = events.len();
         events.extend(looking);
+        events.extend(d.toasts.as_ref().and_then(|f| f.listener.as_ref()).map(Listening::event));
+        at("nothing");
         let woke = unsafe { WaitForMultipleObjects(&events, false, wait) };
         if woke == WAIT_OBJECT_0 {
+            // The watcher's told as well: the event's closed before all of the ending is done.
+            crate::stuck::exit_asked();
             break;
         }
         if looking.is_some() && woke.0.wrapping_sub(WAIT_OBJECT_0.0) as usize == looked_at {
@@ -2662,8 +3244,17 @@ pub fn run(path: &Path) -> Result<(), String> {
         }
     }
 
+    use crate::stuck::at;
+    at("stopping what listens to the music");
+    d.playing.stop();
+    at("stopping the microwave");
+    d.microwave.stop();
+    d.cooker.stop();
+    at("stopping the TVs");
     d.tvs.stop();
+    at("stopping the TwaTVs");
     d.twatch.stop();
+    at("putting the taskbar back");
     // What a remote asked for since the last look goes into the settings all the same: nothing looks again after this.
     d.do_what_the_tvs_asked();
     d.do_what_the_sets_asked();
@@ -2752,7 +3343,7 @@ pub fn autostart(args: &[String]) -> Result<String, String> {
             let config = config::given(args.get(1).map(Into::into));
             let config = std::path::absolute(&config).map_err(|e| e.to_string())?;
             config::load(&config)?;
-            let exe = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name("pmsd.exe");
+            let exe = crate::versions::pmsd().map_err(|e| e.to_string())?;
             if !exe.is_file() {
                 return Err(format!("{} not found; `cargo build --release` builds it", exe.display()));
             }
@@ -2934,6 +3525,16 @@ fn reload_plan(old: &Config, new: &Config, light: bool, strip: bool, mic_shown: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_daemon_whose_run_it_is_may_be_ended() {
+        let at = |unix: u64| (unix + 11_644_473_600) * 10_000_000;
+        let began = 1_800_000_000;
+        assert!(is_the_worker("pmsd.exe", at(began - 3), began) && is_the_worker("pms.exe", at(began), began));
+        // Another program with its number, or one of ours that's come since.
+        assert!(!is_the_worker("explorer.exe", at(began - 3), began) && !is_the_worker("pms-gui.exe", at(began - 3), began));
+        assert!(!is_the_worker("pmsd.exe", at(began + 60), began));
+    }
 
     fn settings(text: &str) -> Config {
         let config = config::parse(&format!("config_version = 2\n{text}")).unwrap();

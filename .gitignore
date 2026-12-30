@@ -12,6 +12,8 @@
 # The release key's secret half never goes in the repository (pms-release keygen won't write it in one anyway).
 *.key
 *signing-key*
+# Nor the approval key's file (pms-approve), sealed or not.
+*approval-key*
 
 # A user's own files, in a public repository: a config, its whole-file backup from before layering, one a save left
 # behind, and a report. (pms.example.toml and pms/shipped/*.toml are ours, and don't match.)

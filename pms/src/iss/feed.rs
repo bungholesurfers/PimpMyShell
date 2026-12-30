@@ -1025,7 +1025,7 @@ mod tests {
         let Some(out) = std::env::var_os("PMS_PREVIEW_OUT").map(std::path::PathBuf::from) else { return };
         let only = std::env::var("PMS_PTV_ONLY").unwrap_or_default();
         let wanted = |name: &str| only.is_empty() || only.split(',').any(|o| o == name);
-        let stats = Stats { waste: Some(81), drink: Some(67), processor: Some((super::super::DISTILLING, Span::Hours(5))), signal: Some(true), flush: Some(Flush::Ago(Span::Hours(3))), clock: Some(16 * 60 + 40), spot: None };
+        let stats = Stats { waste: Some(81), drink: Some(67), processor: Some((super::super::DISTILLING, Span::Hours(5))), signal: Some(true), flush: Some(Flush::Ago(Span::Hours(3))), miles: None, clock: Some(16 * 60 + 40), spot: None };
         let live = OnAir { words: p::LIVE.t().into(), tone: Tone::Live, dot: true };
         let base = Scene { level: 57.0, words: "57%".into(), bubbles: true, trend: Some(Trend::Up), onair: Some(live), stats: stats.clone(), ..Scene::default() };
         let set = (85, 48);
@@ -1101,7 +1101,7 @@ mod tests {
         let hash = |px: &[u8]| px.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3));
         let sizes = [(85, 48), (170, 96), (64, 48), (128, 96), (113, 64)];
         let mut lines = Vec::new();
-        let stats = Stats { waste: Some(81), drink: Some(67), processor: Some((super::super::DISTILLING, Span::Hours(5))), signal: Some(true), flush: Some(Flush::Ago(Span::Hours(3))), clock: Some(16 * 60 + 40), spot: None };
+        let stats = Stats { waste: Some(81), drink: Some(67), processor: Some((super::super::DISTILLING, Span::Hours(5))), signal: Some(true), flush: Some(Flush::Ago(Span::Hours(3))), miles: None, clock: Some(16 * 60 + 40), spot: None };
         let live = OnAir { words: p::LIVE.t().into(), tone: Tone::Live, dot: true };
         let base = Scene { level: 57.0, words: "57%".into(), bubbles: true, trend: Some(Trend::Up), onair: Some(live), stats, ..Scene::default() };
         let mut scenes = vec![
@@ -1216,7 +1216,7 @@ mod tests {
             stack(&out.join(format!("ptv-quality-{name}-{tag}.png")), &[scaled(&card, SCREEN_W, (0, 0, SCREEN_W, SCREEN_H), 480), part(&card, SCREEN_W, *crop, 1)]);
         }
         // The main program, and the bug's flip.
-        let stats = Stats { waste: Some(81), drink: Some(67), processor: Some((super::super::DISTILLING, Span::Hours(5))), signal: Some(true), flush: Some(Flush::Ago(Span::Hours(3))), clock: Some(16 * 60 + 40), spot: None };
+        let stats = Stats { waste: Some(81), drink: Some(67), processor: Some((super::super::DISTILLING, Span::Hours(5))), signal: Some(true), flush: Some(Flush::Ago(Span::Hours(3))), miles: None, clock: Some(16 * 60 + 40), spot: None };
         let live = OnAir { words: p::LIVE.t().into(), tone: Tone::Live, dot: true };
         let base = Scene { level: 57.0, words: "57%".into(), bubbles: true, trend: Some(Trend::Up), onair: Some(live), stats: stats.clone(), ..Scene::default() };
         let mains = [
@@ -1259,7 +1259,7 @@ mod tests {
         let Some(out) = std::env::var_os("PMS_PREVIEW_OUT").map(std::path::PathBuf::from) else { return };
         let only = std::env::var("PMS_PTV_ONLY").unwrap_or_default();
         let wanted = |name: &str| only.is_empty() || only.split(',').any(|o| o == name);
-        let stats = Stats { waste: Some(81), drink: Some(67), processor: Some((super::super::DISTILLING, Span::Hours(5))), signal: Some(true), flush: Some(Flush::Ago(Span::Hours(3))), clock: Some(16 * 60 + 40), spot: None };
+        let stats = Stats { waste: Some(81), drink: Some(67), processor: Some((super::super::DISTILLING, Span::Hours(5))), signal: Some(true), flush: Some(Flush::Ago(Span::Hours(3))), miles: None, clock: Some(16 * 60 + 40), spot: None };
         let live = OnAir { words: p::LIVE.t().into(), tone: Tone::Live, dot: true };
         let base = Scene { level: 57.0, words: "57%".into(), bubbles: true, trend: Some(Trend::Up), onair: Some(live), stats: stats.clone(), ..Scene::default() };
         let card = |scene: &Scene| {
@@ -1339,7 +1339,7 @@ mod tests {
             let _ = unsafe { GetProcessMemoryInfo(GetCurrentProcess(), (&raw mut c).cast::<PROCESS_MEMORY_COUNTERS>(), c.cb) };
             c.PrivateUsage as f64 / 1048576.0
         };
-        let stats = Stats { waste: Some(81), drink: Some(67), processor: Some((super::super::DISTILLING, Span::Hours(5))), signal: Some(true), flush: Some(Flush::Ago(Span::Hours(3))), clock: Some(16 * 60 + 40), spot: None };
+        let stats = Stats { waste: Some(81), drink: Some(67), processor: Some((super::super::DISTILLING, Span::Hours(5))), signal: Some(true), flush: Some(Flush::Ago(Span::Hours(3))), miles: None, clock: Some(16 * 60 + 40), spot: None };
         let live = OnAir { words: p::LIVE.t().into(), tone: Tone::Live, dot: true };
         let base = Scene { level: 57.0, words: "57%".into(), bubbles: true, trend: Some(Trend::Up), onair: Some(live), stats: stats.clone(), ..Scene::default() };
         let states = [
@@ -1567,7 +1567,7 @@ mod tests {
         let at = 1_795_000_000_000i64;
         let clock = |ms: i64| super::super::TEST_NOW.with(|t| t.set(Some(super::super::When { day: 20_000, hour: 3, second: 100, often: 0, seen: true, back: (0, 0), now_ms: ms as u64 })));
         let now = Now { online: true, ..Now::default() };
-        let stats = Stats { waste: Some(81), drink: Some(67), processor: Some((super::super::DISTILLING, Span::Hours(5))), signal: Some(true), flush: Some(Flush::Ago(Span::Hours(3))), clock: Some(16 * 60 + 40), spot: None };
+        let stats = Stats { waste: Some(81), drink: Some(67), processor: Some((super::super::DISTILLING, Span::Hours(5))), signal: Some(true), flush: Some(Flush::Ago(Span::Hours(3))), miles: None, clock: Some(16 * 60 + 40), spot: None };
         let live = OnAir { words: crate::lang::ptv::LIVE.t().into(), tone: Tone::Live, dot: true };
         let scene = Scene { level: 57.0, words: "57%".into(), trend: Some(Trend::Up), onair: Some(live), stats, skate: super::super::skate::Moment { ms: at, live: true, ..Default::default() }, ..Scene::default() };
         let shot = |f: &Feeder| scaled(&as_card(f.pixels()), SCREEN_W, (0, 0, SCREEN_W, SCREEN_H), 480);

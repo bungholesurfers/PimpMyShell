@@ -486,6 +486,10 @@ impl Game {
 }
 
 fn main() {
+    // Tried by a version about to be switched to (pms's rehearsal.rs): it's here, and that's all.
+    if std::env::args_os().nth(1).is_some_and(|a| a == "--rehearse") {
+        std::process::exit(61);
+    }
     pms_screen::started();
     let args: Vec<String> = std::env::args().collect();
     games::take_dev(&args);
@@ -537,14 +541,20 @@ fn main() {
     };
     // Each game's sandbox, if the daemon made one: `--poom-sandbox <container SID> <capability SIDs> <0|1 for LPAC> <folder>`,
     // and `--rock-sandbox` the same, the SIDs in hexadecimal.
+    let sandbox_given = |kind: Kind| args.iter().position(|a| *a == format!("--{}-sandbox", kind.name().to_ascii_lowercase()));
     let sandbox_of = |kind: Kind| {
-        let at = args.iter().position(|a| *a == format!("--{}-sandbox", kind.name().to_ascii_lowercase()))?;
+        let at = sandbox_given(kind)?;
         let from_hex = |s: &str| (0..s.len()).step_by(2).map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok()).collect::<Option<Vec<u8>>>();
         let sid = from_hex(args.get(at + 1)?)?;
         let capabilities = args.get(at + 2)?.split(',').filter(|s| !s.is_empty()).map(from_hex).collect::<Option<Vec<_>>>()?;
         Some(pms_spawn::Container { sid, capabilities, lpac: args.get(at + 3)? == "1", folder: PathBuf::from(args.get(at + 4)?) })
     };
     let sandboxes = [sandbox_of(Kind::Poom), sandbox_of(Kind::Rock)];
+    // One that's to be in a sandbox isn't started out of it, because what was said of it can't be read.
+    if let Some(kind) = [Kind::Poom, Kind::Rock].into_iter().zip(&sandboxes).find_map(|(kind, read)| (read.is_none() && sandbox_given(kind).is_some()).then_some(kind)) {
+        eprintln!("pms-pimpbox: {}'s sandbox isn't said as it should be: not started", kind.name());
+        std::process::exit(1);
+    }
     let sandbox = |kind: Kind| sandboxes[usize::from(kind == Kind::Rock)].as_ref();
     // Each game's program, beside this.
     let program = |kind: Kind| std::env::current_exe().map(|me| me.with_file_name(kind.exe())).unwrap_or_else(|_| PathBuf::from(kind.exe()));
@@ -911,8 +921,8 @@ mod tests {
     /// The stand-in game (examples/stub_game.rs), which `cargo test` builds beside the tests.
     fn stub() -> PathBuf {
         let me = std::env::current_exe().expect("the tests");
-        let built = me.parent().and_then(Path::parent).expect("the build's folder");
-        built.join("examples").join("stub_game.exe")
+        // In the profile's own folder, however deep in it Cargo puts the tests.
+        me.ancestors().map(|dir| dir.join("examples").join("stub_game.exe")).find(|exe| exe.is_file()).expect("examples/stub_game.exe is built with the tests")
     }
 
     /// A folder for ROCK's home, of the test's own, with its `Data` and `saves`: taken away by its files' exact names.

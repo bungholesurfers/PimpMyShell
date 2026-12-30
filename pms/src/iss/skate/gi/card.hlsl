@@ -279,7 +279,7 @@ float3 lamp_light(uint li, float3 at, float3 n, float2 r) {
     return meet(at, to / max(d, 1e-6), d - 0.25, true).tri == 0xffffffffu ? c.rgb * k * Lamplight : 0.0.xxx;
 }
 
-// The Sun's or Earth's, `from` its way and how much.
+// The Sun's or Earth's, `from` its way and how much, as it looks on a face at a slant to it (gi.rs's slant).
 float3 heaven(float4 from, float3 at, float3 n, float2 r) {
     if (from.w <= 0.002 || dot(n, from.xyz) <= 0.0) {
         return 0.0.xxx;
@@ -289,7 +289,7 @@ float3 heaven(float4 from, float3 at, float3 n, float2 r) {
     float a = TAU * r.x, o = 0.007 * sqrt(r.y);
     float3 way = normalize(from.xyz + t * (o * cos(a)) + s * (o * sin(a)));
     float c = dot(n, way);
-    return c > 0.0 && meet(at, way, 5000.0, true).tri == 0xffffffffu ? (from.w * c).xxx : 0.0.xxx;
+    return c > 0.0 && meet(at, way, 5000.0, true).tri == 0xffffffffu ? (from.w * pow(c, 1.0 / 2.2)).xxx : 0.0.xxx;
 }
 
 // What's lit at `at`, facing `n`, by one of the tile's glowing lights, dealt by `which`: somewhere on it, dealt by `r`.
@@ -448,7 +448,12 @@ float3 unpack9(uint p) {
     return float3(p & 511u, (p >> 9) & 511u, (p >> 18) & 511u) * k;
 }
 
-// Each texel's light so far as it's drawn (gi.rs's encode), packed: what's shown while the bake's on; over the light there was, if
+// Light near white and past it brought in under it (gi.rs's film and SHOULDER).
+float3 film(float3 x) {
+    return x <= 0.8 ? x : 0.8 + 0.3 * (1.0 - exp(-(x - 0.8) / 0.3));
+}
+
+// Each texel's light so far as it's drawn (gi.rs's encode and film), packed: what's shown while the bake's on; over the light there was, if
 // there was (Over), Much of the way from it.
 [numthreads(64, 1, 1)]
 void pack_cs(uint3 id : SV_DispatchThreadID) {
@@ -456,7 +461,7 @@ void pack_cs(uint3 id : SV_DispatchThreadID) {
     if (i >= Till) {
         return;
     }
-    float3 c = pow(max(Lit[i].rgb, 0.0), 1.0 / 2.2);
+    float3 c = film(pow(max(Lit[i].rgb, 0.0), 1.0 / 2.2));
     if (Over != 0) {
         float3 o = unpack9(Old[i]);
         c = o + (c - o) * Much;

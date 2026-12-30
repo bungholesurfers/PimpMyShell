@@ -63,8 +63,10 @@ pallets = [[43.8, -58.5], 6.0, 0.48, 1.2]
 # A rail's height over what it stands on, where nothing else is said.
 rail_high = 0.5
 
-# Where he's let go of at the start, and where he comes back on: standing, and the heading he faces.
-starts = [[[-36.0, 21.0], 3.1415927], [[39.0, 38.0], 1.5707964], [[-8.0, 46.0], 1.2], [[6.0, 5.0], 2.6], [[-9.0, -8.0], 0.4], [[22.0, 24.0], -2.4], [[-26.0, -3.0], 3.1415927], [[10.0, -36.0], -0.2]]
+# Where he and the others are let go of at the start, one at each (so there are never more of them than places), and where one comes
+# back on: standing, and the heading they face.
+starts = [[[-36.0, 21.0], 3.1415927], [[39.0, 38.0], 1.5707964], [[-8.0, 46.0], 1.2], [[6.0, 5.0], 2.6], [[-9.0, -8.0], 0.4], [[22.0, 24.0], -2.4], [[-26.0, -3.0], 3.1415927], [[10.0, -36.0], -0.2],
+    [[59.0, -15.0], 2.7489], [[-47.0, -41.0], 0.0], [[42.0, -42.0], 0.0], [[-54.0, -12.0], 0.7854], [[29.0, -13.0], 0.0], [[56.0, 14.0], 1.5708], [[-19.0, -35.0], 0.0], [[-34.0, 51.0], 0.3927]]
 # Open ground, here and there about the park: where somebody with nothing in reach sets off toward.
 open = [[3.0, 6.0], [10.0, 24.0], [-40.0, 21.0], [-37.0, -2.0], [-23.0, -15.0], [-24.0, -32.0], [11.0, -29.0], [22.0, -33.0], [39.0, -10.0], [50.5, 2.0], [26.0, -73.0], [35.5, -61.0]]
 

@@ -194,18 +194,26 @@ impl Kept {
         format!("{HEADER}{}", toml::to_string(self).unwrap_or_default())
     }
 
-    fn read(path: &Path) -> Kept {
-        std::fs::read_to_string(path).ok().and_then(|text| toml::from_str(&text).ok()).unwrap_or_default()
+    /// What the file has: nothing yet if there's none. One that's there and can't be read just now is an error, so that nothing's
+    /// written over it; one that can be and makes no sense is put aside, and it starts again from nothing.
+    fn read(path: &Path) -> Result<Kept, String> {
+        let Some(text) = crate::config::what_it_says(path)? else { return Ok(Kept::default()) };
+        toml::from_str(&text).or_else(|e| {
+            let aside = path.with_extension("toml.broken");
+            crate::log(format!("achievements: they don't load ({}): kept as {}, and begun again", crate::config::unquoted(&e.to_string()), aside.display()));
+            crate::config::write_whole(&aside, text)?;
+            Ok(Kept::default())
+        })
     }
 }
 
-/// The file it's kept in: the console's own folder of things, beside its compiled shaders' (wads.rs), wherever that is. In the
+/// The file it's kept in: the PIMPBOX's own folder (wads.rs), wherever that is. In the
 /// tests, one of their own, whatever else of the daemon's they run: never yours.
 pub fn file() -> PathBuf {
     if cfg!(test) {
         return std::env::temp_dir().join(format!("pms-achievements-tests-{}.toml", std::process::id()));
     }
-    crate::wads::shaders().with_file_name("achievements.toml")
+    crate::wads::achievements()
 }
 
 /// Seconds since 1970, now.
@@ -238,6 +246,8 @@ pub struct Tracker {
     dirty: bool,
     saved: Instant,
     fresh: bool,
+    /// It's there and hasn't been read, for all it was tried: it's not written over, and it's tried again.
+    unread: bool,
     /// Unlocked, for the card (`card`): those not raised yet, and those on the card that's still to come on screen.
     news: Vec<&'static Def>,
     carded: Vec<&'static Def>,
@@ -261,18 +271,25 @@ fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
 impl Tracker {
     /// The tracker kept in `path`.
     pub fn at(path: PathBuf) -> Tracker {
-        let kept = Kept::read(&path);
         let stamp = stamp(&path);
-        Tracker { path, kept, stamp, dirty: false, saved: Instant::now(), fresh: false, news: Vec::new(), carded: Vec::new(), news_since: None, console: Vec::new(), numbered: 0, told: 0, watched: None, watched_ms: (0, 0) }
+        let read = Kept::read(&path);
+        if let Err(e) = &read {
+            crate::log(format!("achievements: {e}"));
+        }
+        let unread = read.is_err();
+        Tracker { path, kept: read.unwrap_or_default(), stamp, dirty: false, saved: Instant::now(), fresh: false, unread, news: Vec::new(), carded: Vec::new(), news_since: None, console: Vec::new(), numbered: 0, told: 0, watched: None, watched_ms: (0, 0) }
     }
 
     /// The file's been changed by somebody else (or taken away) since it was read or written: it's read again.
     fn follow(&mut self) {
         let now = stamp(&self.path);
-        if now != self.stamp {
-            self.kept = Kept::read(&self.path);
-            self.stamp = now;
-            self.dirty = false;
+        if now != self.stamp || (self.unread && self.saved.elapsed() >= SAVE_EVERY) {
+            let read = Kept::read(&self.path);
+            self.unread = read.is_err();
+            if let Ok(kept) = read {
+                (self.kept, self.dirty) = (kept, false);
+            }
+            (self.stamp, self.saved) = (now, Instant::now());
         }
     }
 
@@ -288,13 +305,17 @@ impl Tracker {
             return;
         }
         self.follow_before_writing();
+        if self.unread {
+            return;
+        }
         if let Some(folder) = self.path.parent() {
             let _ = std::fs::create_dir_all(folder);
         }
-        if let Err(e) = crate::config::write_whole(&self.path, self.kept.text()) {
-            crate::log(format!("achievements: couldn't keep them ({e})"));
+        let kept = crate::config::write_whole(&self.path, self.kept.text());
+        if let Err(e) = &kept {
+            crate::log(format!("achievements: couldn't keep them ({e}): tried again in a minute"));
         }
-        (self.stamp, self.dirty, self.saved, self.fresh) = (stamp(&self.path), false, Instant::now(), false);
+        (self.stamp, self.dirty, self.saved, self.fresh) = (stamp(&self.path), kept.is_err(), Instant::now(), false);
     }
 
     /// Before writing: what the file has now, if somebody else changed it, comes first; what's happened here since is lost with
@@ -663,7 +684,7 @@ pub struct Shown {
 
 /// Every achievement of `game`'s, as the file has them now, and the points: those unlocked, and all there are.
 pub fn board(game: Game) -> (Vec<Shown>, u32, u32) {
-    board_in(&Kept::read(&file()), game)
+    board_in(&Kept::read(&file()).unwrap_or_default(), game)
 }
 
 fn board_in(kept: &Kept, game: Game) -> (Vec<Shown>, u32, u32) {
@@ -687,7 +708,7 @@ fn board_in(kept: &Kept, game: Game) -> (Vec<Shown>, u32, u32) {
 
 /// The points of every achievement there is: those unlocked, and all, and how many are, of how many.
 pub fn total() -> (u32, u32, usize, usize) {
-    let kept = Kept::read(&file());
+    let kept = Kept::read(&file()).unwrap_or_default();
     let have = ALL.iter().filter(|d| kept.unlocked.contains_key(d.id)).map(|d| d.points).sum();
     let all = ALL.iter().map(|d| d.points).sum();
     (have, all, ALL.iter().filter(|d| kept.unlocked.contains_key(d.id)).count(), ALL.len())
@@ -739,6 +760,32 @@ mod tests {
             assert!(!d.name.t().is_empty() && !d.about.t().is_empty() && !d.about.t().contains('{'), "{}", d.id);
             assert!(d.points > 0 && d.points % 5 == 0, "{}", d.id);
         }
+    }
+
+    #[test]
+    fn a_file_that_cant_be_read_isnt_written_over() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let scratch = Scratch::new("unread");
+        let kept = Kept::default().text();
+        std::fs::write(&scratch.0, format!("{kept}\n# yours\n")).unwrap();
+        // Another program has it to itself.
+        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&scratch.0).unwrap();
+        let mut t = Tracker::at(scratch.0.clone());
+        assert!(t.unread);
+        t.dirty = true;
+        t.save();
+        drop(held);
+        assert!(std::fs::read_to_string(&scratch.0).unwrap().ends_with("# yours\n"));
+        // Let go of, it's read, in time.
+        t.saved = Instant::now().checked_sub(SAVE_EVERY).unwrap();
+        t.follow();
+        assert!(!t.unread);
+        // One that makes no sense is kept aside.
+        std::fs::write(&scratch.0, "nonsense = [").unwrap();
+        let t = Tracker::at(scratch.0.clone());
+        let aside = scratch.0.with_extension("toml.broken");
+        assert!(!t.unread && std::fs::read_to_string(&aside).unwrap() == "nonsense = [");
+        std::fs::remove_file(aside).unwrap();
     }
 
     #[test]

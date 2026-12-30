@@ -16,13 +16,13 @@
 //! the columns and the booth's strip side by side, and what's lettered: the pulpits' names, GEMM's digits), and the stage's
 //! light.
 
-use super::cast::{self, Level};
-use super::{BEAT, LedShow, Moment, Mouse};
+use super::{BEAT, LedShow, Moment};
 use pms_draw::gpu3d::Step;
-use pms_draw::solid::{BEAMS, Beams, Cam, Ctx, Effect, Face, Frame, Lamps, Mat, Mesh, Rgb, Sheet, Sheets, Spot, V3, add, color, dot, shade, sub};
+use pms_draw::solid::{BEAMS, Beams, Cam, Ctx, Effect, Face, Frame, Lamps, Mat, Mesh, Rgb, Sheet, Sheets, Spot, V3, add, color, shade};
 use crate::lang::money as t;
 use crate::money::draw::{Img, Role, role, text, width};
 use crate::money::package::Lay;
+use crate::mice::{Built, seen};
 use crate::money::studio::Studio;
 use pms_livinginabox::musical::stage::Stage;
 use pms_livinginabox::musical::{self as sets, Glow, Id, Motion, Paint, Screen};
@@ -65,10 +65,6 @@ const PEOPLE: f32 = 0.6;
 /// On the processor, how many spots light the set pixel by pixel (the brightest), and how many beams show in the haze.
 const CPU_SPOTS: usize = 6;
 const CPU_BEAMS: usize = 4;
-/// A mouse's height to its ears' tips, for how big it is on the picture.
-const MOUSE_TALL: f32 = 1.17;
-/// Where the mice's outline numbers start, past the sets' and the people's.
-const MICE_ID: u16 = 1000;
 /// The missing texture's colors; the LEDs' white; NOVID's lime.
 const MAGENTA: Rgb = [255, 0, 255];
 const BLACK: Rgb = [0, 0, 0];
@@ -96,7 +92,7 @@ struct Kept {
     leds: Option<Sheet>,
     light: Option<(u64, Sheet)>,
     face: Option<(u64, Vec<Rgb>)>,
-    mice: Vec<(usize, Level, Mouse, Rc<Mesh>)>,
+    mice: Vec<Built>,
 }
 
 impl Kept {
@@ -230,7 +226,7 @@ impl Scene {
         for (at, faces) in people(m.people) {
             draws.push((Rc::new(faces), body(at), PEOPLE));
         }
-        for (at, faces) in mice(m.mice, &m.cam.sized(w * 2, h * 2), small, gpu, &mut kept.mice) {
+        for (at, faces) in seen(m.mice, &m.cam.sized(w * 2, h * 2), small, gpu, &mut kept.mice) {
             draws.push((faces, body(at), PEOPLE));
         }
         // The beams in the haze: on a set, two at most; on the processor, `CPU_BEAMS`.
@@ -468,51 +464,6 @@ fn people(all: &[Face]) -> Vec<(V3, Mesh)> {
         let sum = faces.iter().fold([0.0; 3], |s, f| add(s, mid(f)));
         *at = sum.map(|v| v / n);
     }
-    out
-}
-
-/// The mice the camera sees, each built as finely as it's big on the picture (no finer than its detail; on a set, the low level
-/// at most; on the processor, no finer than that either), with where its middle is: taken from `kept` where it was built before
-/// as it is now, at its level.
-fn mice(all: &[Mouse], cam: &Cam, small: bool, gpu: bool, kept: &mut Vec<(usize, Level, Mouse, Rc<Mesh>)>) -> Vec<(V3, Rc<Mesh>)> {
-    let (eye, r, u, f, big_f) = cam.basis();
-    let (rw, rh) = cam.size();
-    let mut out = Vec::new();
-    let mut used: Vec<(usize, Level, Mouse, Rc<Mesh>)> = Vec::new();
-    for (i, m) in all.iter().enumerate() {
-        let s = m.pose.scale.max(0.05);
-        let mid = add(m.pose.at, [0.0, 0.55 * s, 0.0]);
-        let to = sub(mid, eye);
-        let d = dot(to, f);
-        if d < 0.3 {
-            continue;
-        }
-        let (x, y, rad) = (dot(to, r) * big_f / d, dot(to, u) * big_f / d, 0.9 * s * big_f / d);
-        if x.abs() - rad > rw / 2.0 || y.abs() - rad > rh / 2.0 {
-            continue;
-        }
-        let tall = MOUSE_TALL * s * big_f / d / 2.0;
-        let mut level = Level::of(m.detail).max(Level::for_height(tall));
-        if small || !gpu {
-            level = level.max(Level::Low);
-        }
-        let faces = match kept.iter().find(|(k, l, was, _)| *k == i && *l == level && was == m) {
-            Some((.., faces)) => faces.clone(),
-            None => {
-                let mut faces = if level == Level::of(m.detail) { cast::mouse(m) } else { cast::built(m, level, true) };
-                let id = MICE_ID.saturating_add(i as u16);
-                for face in &mut faces {
-                    face.id = id;
-                }
-                Rc::new(faces)
-            }
-        };
-        used.push((i, level, m.clone(), faces.clone()));
-        out.push((mid, faces));
-    }
-    // What's kept: these, and those built for another TV that are still as they were.
-    kept.retain(|(k, l, was, _)| all.get(*k) == Some(was) && !used.iter().any(|(uk, ul, ..)| uk == k && ul == l));
-    kept.append(&mut used);
     out
 }
 
@@ -778,8 +729,9 @@ fn tag(img: &mut Img, lay: &Lay) {
 
 #[cfg(test)]
 mod tests {
-    use super::super::cast::rest;
-    use super::super::{Detail, Led, Light, Prop, Set};
+    use super::super::cast::{self, rest};
+    use super::super::{Detail, Led, Light, Mouse, Prop, Set};
+    use pms_draw::solid::{dot, sub};
     use pms_draw::solid::norm;
     use super::*;
 

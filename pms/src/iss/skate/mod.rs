@@ -18,6 +18,7 @@
 //! (`Plate`). The card draws the moments between the set's steps on its own clock (`on_the_card`), on the graphics card, where the
 //! park's kept.
 
+pub(crate) mod bought;
 mod brands;
 mod cam;
 mod city;
@@ -40,11 +41,13 @@ mod rig;
 mod road;
 mod shade;
 mod shops;
+mod signs;
 mod street;
 #[cfg(test)]
 pub(super) mod tests;
 mod traffic;
 mod tricks;
+mod trip;
 mod yard;
 
 /// The tank alone, its number and its sight glass, as a graphic for another picture's own use: the news's box over the shoulder,
@@ -79,11 +82,7 @@ use pms_draw::solid::{Cam, Ctx, Frame, Mesh, Rgb, V3, all, color, cube, dot, noi
 use crate::tv::Canvas;
 use rig::{Dress, Rig};
 
-/// Which way Earth is from the park, low over its far side: the park's on the Moon, at a place where Earth stays there (moon.rs),
-/// as big as it is from there, and the Sun and the stars where they are over it this minute.
-pub(crate) const EARTH: V3 = [-0.075, 0.143, 1.0];
-/// The Sun's size in the sky, radians from its middle to its edge.
-const SUN_BIG: f32 = 0.004_65;
+use super::moon::SUN_BIG;
 /// The Sun's disc's color (and what the flare looks for, to see how much of it's drawn: `flare::shown`).
 const SUN_DISC: Rgb = [255, 252, 240];
 
@@ -93,6 +92,49 @@ const SUN_DISC: Rgb = [255, 252, 240];
 fn sun_disc(big_f: f32) -> f32 {
     let r = SUN_BIG * big_f;
     if r >= 2.0 { r.max(3.0) } else { r }
+}
+
+/// The Sun as Earth leaves it, `big` from its middle to its edge as the picture has it (`sun_disc`): in strips across it, as far off as it's
+/// drawn whole.
+fn crescent(sky: &super::moon::Sky, big: f32, eye: V3) -> Mesh {
+    use pms_draw::solid::{add, cross, mul, norm, sub};
+    const STRIPS: usize = 28;
+    let toward = sub(sky.sun, mul(sky.earth, dot(sky.sun, sky.earth)));
+    let apart = dot(toward, toward).sqrt();
+    let across = if apart > 1e-6 { norm(toward) } else { [1.0, 0.0, 0.0] };
+    let up = cross(sky.earth, across);
+    let mut out = Mesh::new();
+    let at = |x: f32, y: f32| add(eye, mul(add(sky.earth, add(mul(across, x), mul(up, y))), 9000.0));
+    // Where a strip `y` up from the middle begins, on its side toward Earth's middle, and ends.
+    let ends = |y: f32| {
+        let half = (big * big - y * y).max(0.0).sqrt();
+        let limb = (sky.erad * sky.erad - y * y).max(0.0).sqrt();
+        ((apart - half).max(limb), apart + half)
+    };
+    for i in 0..STRIPS {
+        let y = |i: usize| (i as f32 / STRIPS as f32 * 2.0 - 1.0) * big;
+        let (a, b) = (ends(y(i)), ends(y(i + 1)));
+        if a.1 > a.0 || b.1 > b.0 {
+            let pts = [at(a.0.min(a.1), y(i)), at(a.1, y(i)), at(b.1, y(i + 1)), at(b.0.min(b.1), y(i + 1))];
+            let m = color(SUN_DISC).unlit();
+            out.push(face(pts, mul(sky.earth, -1.0), m));
+            out.push(face([pts[3], pts[2], pts[1], pts[0]], mul(sky.earth, -1.0), m));
+        }
+    }
+    out
+}
+
+/// The picture with the Sun `gone` as much as it is behind Earth: all the light there is by then's been through its air, and is red. What
+/// the lamps light stays as it is.
+fn reddened(rows: &mut Rows, gone: f32) {
+    if gone <= 0.0 {
+        return;
+    }
+    for p in &mut rows.px {
+        let bright = f32::from(p[0].max(p[1]).max(p[2]));
+        let k = gone * (1.0 - bright / 190.0).clamp(0.0, 1.0);
+        *p = [(p[0], 1.18), (p[1], 0.62), (p[2], 0.50)].map(|(v, by)| (f32::from(v) * (1.0 + (by - 1.0) * k)).min(255.0) as u8);
+    }
 }
 const DUST: Rgb = [190, 190, 198];
 /// How much of the light is everywhere.
@@ -123,6 +165,13 @@ pub(crate) fn mood(s: &Scene) -> Mood {
     }
 }
 
+/// How many claims for meteors there have been, and the most seconds with nobody falling: what the shopping channel says of them.
+pub(crate) use bought::{claims, cleanest, hits};
+// And what things are made with, for the shelves there.
+pub(crate) use bought::{ball, limb};
+pub(crate) use park::{face, quad};
+pub(crate) use signs::letters;
+
 // --- The game, for everybody ------------------------------------------------------------------------------------------------------
 
 #[cfg(not(test))]
@@ -139,6 +188,11 @@ fn frame_at(ms: i64, ask: &Ask) -> Arc<Park> {
     // A test's own, or the others running beside it would have theirs begin again and again.
     #[cfg(test)]
     tests::SHOW.with_borrow_mut(|show| show.at(ms, &ask))
+}
+
+/// How far the home shot's tipped up for Earth this minute (as the light's steps have it: it's on a plate's key).
+fn tip_now() -> f32 {
+    cam::tip(super::moon::light_at(super::moon::sky_ms(super::earth::when())).earth.0)
 }
 
 /// The park as a set last showed it, carried with its moment.
@@ -212,6 +266,11 @@ impl Moment {
     pub(crate) fn brewing(&self) -> bool {
         self.seen.0.as_ref().is_some_and(|f| f.doing.is_some_and(|(name, _)| name == "brew"))
     }
+
+    /// Whether he's waving at the station, which is going over the house of whoever's watching: they're asked to as well.
+    pub(crate) fn waving(&self) -> bool {
+        self.ask.over.is_some() && self.seen.0.as_ref().is_some_and(|f| f.doing.is_some_and(|(name, _)| name == "flush"))
+    }
 }
 
 /// Whether he's at his spot with nothing on.
@@ -267,7 +326,7 @@ pub(super) struct Shot {
 
 impl Shot {
     fn of(park: Arc<Park>, ms: i64) -> Shot {
-        let view = cam::View::now(&park);
+        let view = cam::View::now(&park, tip_now());
         Shot { park, ms, t: ms.rem_euclid(3_600_000) as f32 / 1000.0, pass: None, ship: None, dress: Dress::default(), view }
     }
 
@@ -389,6 +448,11 @@ pub(super) fn forget() {
     hud::forget();
 }
 
+/// Whether the park's own camera leaves him for something else that moves at `ms`: an eclipse, or a school trip.
+pub(super) fn elsewhere(ms: i64) -> bool {
+    super::moon::watching(ms).is_some() || trip::watching(control::clock(ms), [0.0; 3]).is_some()
+}
+
 /// The picture of `shot`, on a screen `sc`.
 pub(super) fn draw(sc: &Sc, shot: &Shot) -> Rows {
     let cam = shot.view.cam(sc);
@@ -407,10 +471,11 @@ pub(super) fn draw(sc: &Sc, shot: &Shot) -> Rows {
     // The sky over the park this minute, and its light (moon.rs): the Sun's by day, Earth's by night; or the fake Sun's, of the
     // card's DEBOOG keys.
     let unix_ms = super::moon::sky_ms(super::earth::when());
-    let sky = super::moon::Sky::at(unix_ms as f64 / 1000.0, EARTH);
-    let light = super::moon::light_at(unix_ms, EARTH);
+    let sky = super::moon::Sky::at(unix_ms as f64 / 1000.0);
+    let light = super::moon::light_now(unix_ms);
     // Global illumination (gi.rs), where it's on: the park lit by its lightmaps, whoever's in it by the probe at their middle.
-    let baked = gi::ask(&light, super::gi());
+    // (An eclipse's light, by the usual steps: it's baked again for each.)
+    let baked = gi::ask(&super::moon::light_at(unix_ms), super::gi());
     // Him, unless he's in the porta-pod; and his helmet's lamps, in the park's darkest places (lamps.rs), their housings always, lit
     // as far as they're on.
     let one = &shot.park.people[0];
@@ -453,16 +518,23 @@ pub(super) fn draw(sc: &Sc, shot: &Shot) -> Rows {
     traffic::traffic(shot.ms, shot.t, light.sun.1 < 0.5, (light.ambient + light.sun.1 * 0.6).min(1.0), eye, &seen, &mut rest, &mut dots);
     traffic::signals(shot.ms, &seen, &mut rest);
     traffic::far_lamps(1.0 - light.sun.1.clamp(0.0, 1.0), eye, &seen, &mut dots);
-    street::walkers(shot.t, eye, &seen, &mut rest);
+    street::walkers(shot.t, shot.ms, eye, &seen, &mut rest);
+    let mut class: Mesh = Vec::new();
+    trip::trip(shot.ms, mid(one), eye, &seen, &mut class, &mut bodies);
     dress::blinks(shot.t, &seen, &mut rest);
     outskirts::moving(shot.t, &seen, &mut rest);
+    let bought = bought::bought(shot.t, &bought::Seen { eye, cuts: shot.park.cuts, ms: shot.ms, clean: shot.park.clean }, &seen, &mut bodies);
+    // Those among the rest, the nearest first: the nearest have more of the lights cast their shadows, and there's room for so many. Not
+    // him, who's always the first.
+    let him_too = usize::from(!one.hidden);
+    bodies[him_too..].sort_by(|a, b| { let far = |b: &shade::Body| { let d = pms_draw::solid::sub(b.mid, eye); dot(d, d) }; far(a).total_cmp(&far(b)) });
     let town = city::shows(&seen);
     if town {
         city::moving(shot.t, &seen, &mut rest);
     }
     // At his spot, where solid draws it (a set's, and the feed's with no graphics card), the park's a plate, and only who's in it is
     // drawn: unless his lamps are on, and light it.
-    let platable = shot.view == cam::View::home() && !super::gpu::wanted() && !unplated();
+    let platable = shot.view == cam::View::home(cam::tip(light.earth.0)) && !super::gpu::wanted() && !unplated();
     // The lights that move: his helmet's, and on the feed the cars' head and tail lights (traffic.rs's `lights`). On a set they're
     // the lenses alone (a pool of light on the road far off would be a pixel or two there), and on a plate too: they'd have the park
     // drawn whole every frame, for little.
@@ -517,6 +589,12 @@ pub(super) fn draw(sc: &Sc, shot: &Shot) -> Rows {
         fr.effect(shades);
     }
     fr.draw(&rest, &cam, AMBIENT, &round(mid(one)));
+    if !class.is_empty() {
+        fr.draw(&class, &cam, AMBIENT, &round(trip::whereabouts(shot.ms)));
+    }
+    for (what, at) in &bought {
+        fr.draw(what, &cam, AMBIENT, &round(*at));
+    }
     let mut who: Mesh = Vec::new();
     for other in &shot.park.people[1..] {
         // Right up against the camera, somebody would be all there was to see.
@@ -568,7 +646,11 @@ pub(super) fn draw(sc: &Sc, shot: &Shot) -> Rows {
         }
         fr.blob(&cam, std::array::from_fn(|k| eye[k] + d[k] * 9000.0), size * z * 9000.0 / big_f, col);
     }
-    if sky.sun[1] > -SUN_BIG {
+    if sky.sunlit < 1.0 {
+        // What Earth leaves of it.
+        let bright = Ctx { t: shot.t, ..Ctx::default() };
+        fr.draw(&crescent(&sky, sun_disc(big_f) / big_f, eye), &cam, 1.0, &bright);
+    } else if sky.sun[1] > -SUN_BIG {
         fr.sun(&cam, std::array::from_fn(|k| eye[k] + sky.sun[k] * 9000.0), 9000.0 * sun_disc(big_f) / big_f, SUN_DISC);
     }
     // A fisheye's bend.
@@ -585,6 +667,7 @@ pub(super) fn draw(sc: &Sc, shot: &Shot) -> Rows {
         }
     }
     let mut rows = halved(&fr, sc);
+    reddened(&mut rows, 1.0 - sky.sunlit);
     // And the Sun in the lens, with the sea's glint on Earth: as much as each is up, and isn't behind anything. Where the Sun's in
     // the picture, by how much of its disc got drawn there (each pixel of it hidden by whatever's in front, him, the crew, a car, a
     // tower: `Frame::sun`); and behind the park's own, by the way to it (`cam::clear`), as where it's out of the picture. (Not
@@ -659,8 +742,17 @@ pub(super) fn paint(c: &mut Canvas, s: &Scene, graphics: Option<(usize, usize, u
     let mut shot = Shot::of(park, control::clock(ms));
     let keys = control::now();
     match keys.camera {
-        control::Camera::Auto => {}
-        control::Camera::Held(shoot) => shot.view = cam::View::held(&shot.park, shoot, shot.t),
+        // What's just been bought for the park, first of all, for whoever bought it.
+        control::Camera::Auto => {
+            if s.skate.live && let Some((what, ago)) = crate::shop::unseen(ms) {
+                shot.view = bought::opening(what, ago as f32 / 1000.0);
+            } else if let Some((into, _)) = super::moon::watching(super::earth::when()) {
+                shot.view = cam::View::eclipse(super::moon::light_at(super::moon::sky_ms(super::earth::when())).earth.0, into);
+            } else if let Some(view) = trip::watching(shot.ms, mid(&shot.park.people[0])) {
+                shot.view = view;
+            }
+        }
+        control::Camera::Held(shoot) => shot.view = cam::View::held(&shot.park, shoot, shot.t, tip_now()),
         control::Camera::Free => shot.view = control::free(&keys, mid(&shot.park.people[0])),
         control::Camera::Fly => shot.view = control::flying(&keys, &shot.view),
     }

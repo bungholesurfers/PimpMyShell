@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: PimpMyShell <pimpmyshell@invalid>
-Date: Sun, 29 Nov 2026 21:50:00 -0800
+Date: Mon, 30 Nov 2026 05:50:00 +0000
 Subject: [PATCH 6/6] PIMPBOX: the help screen names OpenGL's vendor, not the card
 
 The help screen's small print said GL_VERSION and GL_RENDERER: the graphics card's own name, in a picture the PIMPBOX

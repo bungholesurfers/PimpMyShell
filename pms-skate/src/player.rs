@@ -671,7 +671,40 @@ pub struct Player {
     /// How many ways on he plays out in his head before he takes one: with nothing on, when the one he's on won't work, and for what's
     /// next.
     pub tries: [usize; 3],
+    /// What the others are on or making for, and how soon they're there; and whether he's looked, this time.
+    pub theirs: Vec<(Aim, f32)>,
+    minds: bool,
     said: Vec<Event>,
+}
+
+/// One time in so many he goes for something without a look at who's on it: they do run into each other now and then.
+const UNMINDFUL: f32 = 6.0;
+/// How long after somebody's got to an edge, or a vert ramp's lip, it's still theirs; to anything else, and how near that is to be the
+/// same thing.
+const THEIRS: (f32, f32) = (2.4, 1.0);
+const SAME: f32 = 2.5;
+
+/// Whether two edges are too near each other for two people: the same, one on from the other, or a ledge's two sides.
+fn beside(l: &Level, i: usize, j: usize) -> bool {
+    let (a, b) = (&l.rails[i], &l.rails[j]);
+    i == j || a.on.contains(&Some(j)) || b.on.contains(&Some(i)) || [(a, b.a), (a, b.b), (b, a.a), (b, a.b)].iter().any(|(r, p)| r.nearest(*p).1 < 1.1)
+}
+
+/// Whether what he'd go for, `t` seconds off, is somebody else's by then: they're on it, or there before him.
+fn taken(l: &Level, aim: &Aim, t: f32, theirs: &[(Aim, f32)]) -> bool {
+    theirs.iter().any(|(a, when)| {
+        let after = t - when;
+        match (aim.take, a.take) {
+            (Take::Edge { rail: i, .. }, Take::Edge { rail: j, .. }) => (0.0..THEIRS.0).contains(&after) && beside(l, usize::from(i), usize::from(j)),
+            (Take::Go | Take::Here, _) => false,
+            (_, theirs) => (0.0..if matches!(theirs, Take::Lip { .. } | Take::Over { .. } | Take::Stall { .. }) { THEIRS.0 } else { THEIRS.1 }).contains(&after) && len(flat(sub(aim.at, a.at), UP)) < SAME,
+        }
+    })
+}
+
+/// How long till he's at `at`, as he's going.
+fn soon_at(s: &Skater, at: V3) -> f32 {
+    len(flat(sub(at, s.p), UP)) / s.speed().max(3.0)
 }
 
 /// How many ways on he who's followed plays out (`Player::tries`); and the others, who aren't looked at so closely: it's most of what
@@ -695,8 +728,9 @@ const HOP_NEAR: f32 = 0.35;
 /// Sent somewhere: how far ahead in his head he goes each way on, in seconds; and how far along the way he looks.
 const SENT_AHEAD: f32 = 1.9;
 const SENT_LOOKS: [f32; 4] = [3.0, 5.0, 8.0, 1.8];
-/// How many ways on he plays out in a step, and how many steps he takes over those: time for them all.
-const AT_A_TIME: usize = 3;
+/// How many ways on he plays out in a step, and the others (there are a lot of them, and one's what a step has time for); and how many
+/// steps he takes over those: time for them all.
+const AT_A_TIME: [usize; 2] = [3, 1];
 const SENT_LEAD: usize = 10;
 /// And how fast, where it's tight.
 const SENT_MOST: [f32; 3] = [f32::MAX, 6.0, 3.5];
@@ -732,7 +766,7 @@ fn reckon(v: f32, far: f32, rise: f32) -> f32 {
 
 impl Player {
     pub fn new(style: Style, ground: &'static Ground, seed: u64) -> Player {
-        Player { style, ground, luck: Luck::new(seed), hands: None, next: None, thought: false, looked: 0.0, was: 0, lately: Vec::new(), spins: Vec::new(), ups: 0, session: 4, street: 0, now: 0.0, sent: None, weighing: None, choosing: None, ahead: None, tries: TRIES[0], said: Vec::new() }
+        Player { style, ground, luck: Luck::new(seed), hands: None, next: None, thought: false, looked: 0.0, was: 0, lately: Vec::new(), spins: Vec::new(), ups: 0, session: 4, street: 0, now: 0.0, sent: None, weighing: None, choosing: None, ahead: None, tries: TRIES[0], theirs: Vec::new(), minds: true, said: Vec::new() }
     }
 
     /// The same, playing out so many ways on before he takes one (`tries`).
@@ -744,6 +778,15 @@ impl Player {
     /// Somewhere else all at once, with nothing on and nothing planned.
     pub fn begin_again(&mut self) {
         (self.hands, self.next, self.sent, self.ups) = (None, None, None, 0);
+    }
+
+    /// What he's on, or making for, and how soon he's there: so that the others can leave him to it.
+    pub fn making_for(&self, s: &Skater) -> Option<(Aim, f32)> {
+        if let State::Grind { rail, trick, .. } = s.state {
+            return Some((Aim { take: Take::Edge { rail: rail as u16, trick }, at: s.p, way: flat_way(s.v), name: "" }, 0.0));
+        }
+        let h = self.hands.filter(|h| !h.past && !h.wait && !matches!(h.aim.take, Take::Go | Take::Here))?;
+        Some((h.aim, if h.popped { 0.0 } else { soon_at(s, h.aim.at) }))
     }
 
     /// How fresh something is to him: nought if he's only just done it, 1 if he hasn't lately.
@@ -1042,8 +1085,12 @@ impl Player {
     /// What to do from `s`, once he's on the ground there: the best of what he can see, tried out. With how good it looks.
     fn likeliest(&mut self, l: &Level, s: &Skater, tries: usize) -> VecDeque<(f32, Aim)> {
         let mut all = self.look_round(l, s);
-        for (w, _) in &mut all {
+        self.minds = !self.luck.one_in(UNMINDFUL);
+        for (w, aim) in &mut all {
             *w *= 0.7 + 0.6 * self.luck.unit();
+            if self.minds && taken(l, aim, soon_at(s, aim.at), &self.theirs) {
+                *w *= 0.02;
+            }
         }
         all.sort_by(|a, b| b.0.total_cmp(&a.0));
         all.truncate(tries);
@@ -1327,7 +1374,7 @@ impl Player {
                     steady.shake = Shake { late: h.shake.late * 0.3, ..Shake::default() };
                     let end = play(l, s, &steady, &mut said);
                     self.said = said;
-                    if !end.got || end.fell || end.hit.is_some() {
+                    if !end.got || end.fell || end.hit.is_some() || self.minds && taken(l, &h.aim, soon_at(s, h.aim.at), &self.theirs) {
                         self.hands = Some(Hands { wait: true, ..h });
                         self.think_anew(l, s, self.tries[1]);
                     }
@@ -1432,7 +1479,7 @@ impl Player {
     fn weigh(&mut self, l: &Level) {
         let Some(mut w) = self.weighing.take() else { return };
         let mut said = std::mem::take(&mut self.said);
-        for _ in 0..AT_A_TIME {
+        for _ in 0..AT_A_TIME[0] {
             if w.todo.is_empty() && w.looks < SENT_LOOKS.len() {
                 w.todo.push_back((going(&w.lie, &w.at, SENT_LOOKS[w.looks]), 0.75));
                 w.looks += 1;
@@ -1476,7 +1523,7 @@ impl Player {
         if let Some(lie) = self.sent.clone() {
             self.weigh_up(l, s, &lie);
         } else {
-            let mut till = tries.div_ceil(AT_A_TIME);
+            let mut till = tries.div_ceil(AT_A_TIME[usize::from(self.tries != TRIES[0])]);
             let mut at = self.soon(l, s, till);
             // Off the ground by then, he's no time for all that: it's now.
             if at.in_air() {

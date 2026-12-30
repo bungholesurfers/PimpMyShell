@@ -102,7 +102,7 @@ pub fn report_crashes() {
 }
 
 /// `module+0xoffset` for an address in this process: the module's file name only, never its folder.
-fn describe(address: usize, out: &mut impl std::io::Write) {
+pub(crate) fn describe(address: usize, out: &mut impl std::io::Write) {
     let mut module = HMODULE::default();
     let flags = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
     if unsafe { GetModuleHandleExW(flags, PCWSTR(address as *const u16), &mut module) }.is_err() {
@@ -138,6 +138,11 @@ fn unix_now() -> u64 {
 /// A record's lines: whose, when, what, where (for the notice), and the stack.
 fn record(what: &str, place: &str, stack: &str) -> String {
     format!("pid={}\nversion={}\ntime={}\nwhat={what}\nwhere={place}\nstack={stack}\n", std::process::id(), crate::version::CURRENT, unix_now())
+}
+
+/// The main loop was stuck, and the daemon's about to be ended for it (stuck.rs): recorded as a crash is.
+pub(crate) fn record_stuck(what: &str, place: &str, stack: &str) {
+    let _ = std::fs::write(record_path(), record(what, place, stack));
 }
 
 fn on_panic(info: &std::panic::PanicHookInfo) {

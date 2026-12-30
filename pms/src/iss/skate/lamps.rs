@@ -98,22 +98,16 @@ pub(super) fn housings(rig: &Rig, on: f32, out: &mut Mesh) {
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::moon::{Sky, light_at};
-    use super::super::{EARTH, gi};
+    use super::super::super::moon::light_at;
+    use super::super::gi;
+    use super::super::tests::when;
     use super::*;
-
-    /// A night, as the tests have one.
-    fn night() -> i64 {
-        let sun = |t: i64| Sky::at(t as f64 / 1000.0, EARTH).sun[1];
-        let from = 1_797_431_290_000i64;
-        (0..2000).map(|h| from + h * 3_600_000).find(|t| sun(*t) < -0.3).expect("a night")
-    }
 
     /// Where his helmet is, as the tests have him in the dark (skate/'s `in_the_dark`), and how far the lamps are on there.
     #[test]
     #[ignore = "measures"]
     fn where_the_tests_have_him() {
-        let light = light_at(night(), EARTH);
+        let light = light_at(when(true));
         let (_, baked) = gi::tests::baked(&light);
         for (name, shot) in super::super::tests::in_the_dark(0.0) {
             let rig = shot.him();
@@ -127,7 +121,7 @@ mod tests {
     #[test]
     #[ignore = "measures"]
     fn how_dark_the_park_is() {
-        let light = light_at(night(), EARTH);
+        let light = light_at(when(true));
         let (_, baked) = gi::tests::baked(&light);
         let places: [(&str, V3); 13] = [
             ("his spot", [0.0, 1.6, 0.0]),

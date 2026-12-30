@@ -8,12 +8,17 @@
 //! `pms-twaterama --film <out.mp4>` films it on stand-ins for streams, off screen, for seeing how it moves (film.rs); and
 //! `pms-twaterama --live --film-to <out.mp4> --stand-ins` films the window itself, its bar and all, as it's told by lines typed in
 //! on its stdin, on stand-ins (window.rs).
+//!
+//! `pms-twaterama --pimper` is another window of the TVs': the Media Pimper in one of its own (pimper.rs).
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
+mod about;
 mod bar;
+mod button;
 mod film;
 mod ink;
 mod layout;
+mod pimper;
 mod stage;
 mod window;
 
@@ -34,13 +39,21 @@ pub fn queue() -> R<DispatcherQueueController> {
 }
 
 fn main() {
+    // Tried by a version about to be switched to (pms's rehearsal.rs): it's here, and that's all.
+    if std::env::args_os().nth(1).is_some_and(|a| a == "--rehearse") {
+        std::process::exit(61);
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(path) = args.iter().position(|a| a == "--ffmpeg").and_then(|i| args.get(i + 1)) {
         let _ = film::FFMPEG.set(path.clone());
     }
     let done = match args.first().map(String::as_str) {
         Some("--film") => film::run(&args[1..]),
-        Some("--live") => window::run(args.iter().position(|a| a == "--film-to").and_then(|i| args.get(i + 1)).cloned(), args.iter().any(|a| a == "--stand-ins")),
+        Some("--live") => {
+            let after = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1));
+            window::run(after("--film-to").cloned(), args.iter().any(|a| a == "--stand-ins"), after("--hold").and_then(|h| h.parse().ok()), args.iter().position(|a| a == "--away").and_then(|i| Some((args.get(i + 1)?.parse().ok()?, args.get(i + 2)?.parse().ok()?))))
+        }
+        Some("--pimper") => pimper::run().inspect_err(|e| window::say(&format!("note {e}"))),
         _ => Err("Twaterama is started by PimpMyShell".into()),
     };
     if let Err(e) = done {

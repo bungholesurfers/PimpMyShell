@@ -2,6 +2,14 @@
 //! fetching, its own proxy login), but their frames go side by side onto one surface, which is presented once for them all,
 //! and Explorer shows each set its part of it.
 //!
+//! One surface for every four streams, that is, with a graphics device and a drawing thread for each four as well: on one device the
+//! engines and the drawing take turns, a frame at a time, and with sixteen streams at Twaterama's size a round of them can take longer
+//! than a frame lasts.
+//!
+//! The card decodes them, up to what its decoder gets through, and the processor what's over that (share.rs says which, and
+//! soft.rs how). One that's to go from one to the other is started again there, unseen, beside itself, and takes its own place
+//! once it's shown a few frames (`shift`): an engine can't be moved.
+//!
 //! Why, as measured: a player that presents its own surface asks five things of the GPU's
 //! scheduler for a frame, three of them for the presenting, and each is an interrupt; and every player's frame, put up at its
 //! own moment, has the desktop's compositor make a frame of its own. Seven streams this way ask half of what seven players
@@ -9,30 +17,45 @@
 //!
 //! The daemon talks to it on stdin, a line at a time, and when stdin closes it stops. For all the streams:
 //!
-//!   video <0 or 1>, fps <frames a second>     as main.rs has them
 //!   player <which>                            as main.rs has it: for trying what happens when the engine fails
+//!   room <card> <takes> <processor>           before any `play`: what an earlier wall said it `managed`
 //!
-//! and for one, `<slot>` being which (0 to 31: its place on the surface):
+//! and for one, `<slot>` being which (0 to 31: which four, and its place on their surface):
 //!
+//!   <slot> as <number>                        before `play` (and `proxy`): said back as it is, so that whoever reads this can tell what
+//!                                             the stream that comes next says from the last words of the one before it
 //!   <slot> proxy <address>                    before `play`: the proxy its video goes through, as that stream's somebody
 //!   <slot> play <mapping> <event> <cap> <floor> <address>
 //!                                             its screen's two handles, put in this process by the daemon, its limits and
 //!                                             its master playlist
 //!   <slot> stop
 //!   <slot> cap, floor, mute, volume, direct, media, title       as main.rs has them
+//!   <slot> video <0 or 1>                     as main.rs has it, for this stream
+//!   <slot> fps <frames a second>              at most how many the taskbar's pictures show, which is the same for them all: one
+//!                                             with a bigger picture up shows all it has
 //!   <slot> preview <width> <height>           a bigger picture of this stream as well, on a surface of its own, for the
 //!                                             set's remote to show while it's up (0 0: no longer)
+//!   <slot> covered <0 or 1>                   nobody sees the taskbar's picture of it (Twaterama's over it): only the bigger
+//!                                             one is kept up, the taskbar's drawn once a second meanwhile
 //!
 //! What it says is as main.rs has it, each line starting with its stream's slot, and
 //!
 //!   <slot> surface <handle> <x> <y> <width> <height> <across> <down>
 //!
-//! the surface every stream's on, here, and the part of it that's this stream's, in pixels, with the surface's size; and
-//! `<slot> preview <handle>`, the surface its bigger picture's on (0: none any more). A
-//! stream the engine can't play says `fallback` and is over: the daemon starts a player of its own for it (main.rs), which
-//! has Windows' MediaPlayer play it.
+//! the surface its four are on, here, and the part of it that's this stream's, in pixels, with the surface's size (`<slot> surface 0`:
+//! none any more);
+//! `<slot> preview <handle>`, the surface its bigger picture's on (0: none any more); `<slot> late`, that its frames come too
+//! late to be shown (engine.rs's `on_time`); and `<slot> crowded`, that neither the card nor the processor has room to decode it
+//! as it is beside the rest, and it's to come smaller (`<slot> crowded <bits a second>`: it's started as that rendition already). A
+//! stream the engine can't play says `fallback` and is over: the daemon starts a player of its own for it (main.rs), which has
+//! Windows' MediaPlayer play it.
 //!
-//! A graphics card that's reset takes the device every stream's on with it, and the engines: then it says `lost <why>`, about
+//! And of them all, as it changes (share.rs): `spare <n>`, how many of those that came smaller for want of room may come a size
+//! bigger again; `fits <n>`, how many streams there may be, when there turn out to be too many however small they come;
+//! `decoding <card> <processor>`, how many the card's decoding and how many the processor; and `managed <card> <takes> <processor>`, how much this card's been found to take and how much the processors, for the daemon to
+//! keep, and say the next time.
+//!
+//! A graphics card that's reset takes the devices the streams are on with it, and the engines: then it says `lost <why>`, about
 //! them all, and ends, and the daemon starts every stream again on another player, with a new device.
 
 use std::io::BufRead;
@@ -44,16 +67,23 @@ use pms_screen::Screen;
 use windows::Win32::Graphics::Direct3D11::{D3D11_BOX, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE, ID3D11Device, ID3D11DeviceContext, ID3D11ShaderResourceView, ID3D11Texture2D};
 use windows::Win32::Graphics::Dxgi::DXGI_PRESENT;
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST};
 
-use crate::engine::{self, FAILS, FIRST_FRAME, FIRST_SEGMENT, Playing, Upkeep};
+use crate::engine::{self, FAILS, FIRST_FRAME, FIRST_SEGMENT, NotStarted, Playing, Upkeep};
 use crate::frames::{self, FINE, FPS, LEVELS, Shown};
+use crate::hls::Variant;
+use crate::share::{self, Order};
 use crate::{R, net, say, w};
 
-/// How many streams there's room for, and how many go across the surface: it has as many rows as the streams there are
-/// need, and grows by one when another's needed (the daemon gives out the lowest slot that's free), so that a few sets
-/// don't pay for a surface big enough for all there could ever be.
+/// How many streams there's room for, and how many share a device, a drawing thread and a surface, side by side on it. The
+/// taskbar's sets have the first slots, as the daemon gives them out, and Twaterama's own streams the others. With all thirty-two,
+/// groups of four lose fewer frames than groups of eight; the taskbar's small pictures cost much the same either way.
 pub(crate) const SLOTS: usize = 32;
-const ACROSS: u32 = 8;
+const EACH: usize = 4;
+/// How long a group's slots have to have been empty for their device to be let go of.
+const EMPTY_FOR: Duration = Duration::from_secs(5);
+/// How often a stream's part is drawn while nobody sees it.
+const COVERED_EVERY: Duration = Duration::from_secs(1);
 /// The pixels between two streams' parts, so that neither's edge takes on the other's colours where it's shown.
 const GAP: u32 = 2;
 /// The biggest a stream's bigger picture is drawn, in pixels: a display's, for Twaterama's TV that fills one.
@@ -71,9 +101,11 @@ struct Stream {
     floor: u32,
     /// Explorer is showing this stream's part of the surface: its frames go there alone.
     direct: bool,
-    /// A frame of its own is waiting to be drawn; and one's been drawn, so there's something of its own to show.
+    /// A frame of its own is waiting to be drawn.
     new: bool,
-    drawn: bool,
+    /// Nobody sees its part: Twaterama's bigger picture of it is in front. And when its part was last drawn.
+    covered: bool,
+    part_drawn: Option<Instant>,
     /// Which laying-out of the surface its part was last said for (0: none yet).
     said: u64,
     complained: bool,
@@ -81,7 +113,51 @@ struct Stream {
     /// A bigger picture of it as well, for its set's remote: the size wanted, and the surface it's drawn on.
     preview_wanted: Option<(u32, u32)>,
     preview: Option<engine::Free<Shown>>,
+    /// How loud it is, when it's heard, once it's been told.
+    volume: Option<u32>,
+    from: Arc<Origin>,
+    /// Nobody sees any picture of it, the display being off: it's played, and not drawn.
+    dark: bool,
+    /// When it couldn't be moved, the last time it was tried (`shift`).
+    stays: Option<Instant>,
+    /// How many frames it's shown, ever: how well it's doing is what that goes up by.
+    shown: u32,
+    /// What's to take its place, decoded elsewhere (`shift`).
+    next: Option<Next>,
+    /// One's being started.
+    shifting: bool,
 }
+
+/// Where a stream comes from: its address, the proxy it goes through, if it does, and the renditions it's been found to have (none
+/// before it's been asked).
+struct Origin {
+    url: String,
+    proxy: Option<String>,
+    variants: Vec<Variant>,
+}
+
+impl Stream {
+    /// How many of its frames are shown a second at the most (0: all): as many as the taskbar's pictures are set to, but for one with a
+    /// bigger picture up.
+    fn most(&self) -> u32 {
+        if self.preview_wanted.is_some() { 0 } else { FPS.load(Ordering::Relaxed) }
+    }
+}
+
+/// The same stream again, decoded on the other of the card and the processor: played unseen and unheard beside the one it's to
+/// replace, until it's shown a few frames of its own.
+struct Next {
+    playing: Arc<Playing>,
+    upkeep: Upkeep,
+    frames: u32,
+    began: Instant,
+}
+
+/// How many frames that is; and how long it has for them, before it's given up.
+const NEXT_FRAMES: u32 = 5;
+const NEXT_FOR: Duration = Duration::from_secs(15);
+/// How long a stream that couldn't be moved is left where it is.
+const STAYS: Duration = Duration::from_secs(5 * 60);
 
 enum Slot {
     Empty,
@@ -90,27 +166,72 @@ enum Slot {
     Playing(Box<Stream>),
 }
 
-type Slots = Arc<Mutex<Vec<Slot>>>;
-
-/// Where slot `i`'s part is on a surface of parts `width` by `height`: its left and top.
-fn place(i: usize, width: u32, height: u32) -> (u32, u32) {
-    ((i as u32 % ACROSS) * (width + GAP), (i as u32 / ACROSS) * (height + GAP))
+/// `EACH` slots, and what they share.
+struct Group {
+    slots: Mutex<Vec<Slot>>,
+    /// The device its streams are played and drawn on, there from its first stream until it's had none for a while: as long as it
+    /// is, so is the thread that draws on it.
+    device: Mutex<Option<engine::Free<ID3D11Device>>>,
 }
 
-/// The whole surface's size, for `rows` rows of parts of `width` by `height`.
-fn whole(width: u32, height: u32, rows: u32) -> (u32, u32) {
-    (ACROSS * (width + GAP), rows * (height + GAP))
+impl Group {
+    /// Every slot there is, in their groups.
+    fn all() -> Vec<Arc<Group>> {
+        (0..SLOTS).step_by(EACH).map(|_| Arc::new(Group { slots: Mutex::new((0..EACH).map(|_| Slot::Empty).collect()), device: Mutex::new(None) })).collect()
+    }
+
+    /// Its device, made, and the thread that draws on it started, if it has none. For a stream whose slot is taken already
+    /// (`Slot::Starting`), or it could be let go of again at once.
+    fn device(self: &Arc<Group>) -> R<ID3D11Device> {
+        let mut there = self.device.lock().map_err(|_| "its device's lock")?;
+        if let Some(d) = &*there {
+            return Ok(d.0.clone());
+        }
+        let (device, context) = frames::device()?;
+        if share::on(&device) {
+            say("note decoder: what this card can take is known from before");
+        }
+        let (group, on) = (self.clone(), engine::Free((device.clone(), context)));
+        let draws = move || {
+            let on = on;
+            draw(&group, &on.0.0, &on.0.1);
+        };
+        std::thread::Builder::new().name("twatch-frames".into()).spawn(draws).map_err(|e| e.to_string())?;
+        *there = Some(engine::Free(device.clone()));
+        Ok(device)
+    }
+
+    /// Lets go of its device if none of its slots are in use: whether it did.
+    fn let_go(&self) -> bool {
+        let Ok(mut there) = self.device.lock() else { return true };
+        let empty = self.slots.lock().is_ok_and(|all| all.iter().all(|s| matches!(s, Slot::Empty)));
+        if empty {
+            *there = None;
+        }
+        empty
+    }
 }
 
-/// How many rows it takes for slot `highest` to be on the surface.
-fn rows_for(highest: usize) -> u32 {
-    highest as u32 / ACROSS + 1
+/// Where the `i`th stream's part is on a surface of parts `width` wide: its left. They're all at its top.
+fn place(i: usize, width: u32) -> u32 {
+    i as u32 * (width + GAP)
 }
 
-/// How many beats apart a stream of `frames_a_second` puts its frames up, taking at most `cap` a second (0: all).
+/// The whole surface's size, for parts of `width` by `height`.
+fn whole(width: u32, height: u32) -> (u32, u32) {
+    (EACH as u32 * (width + GAP), height + GAP)
+}
+
+/// How many beats apart a stream of `frames_a_second` puts its frames up, taking at most `cap` a second (0: all): often enough for
+/// every one of them, though not twice as often for a rate that's a little over.
 fn step(frames_a_second: f32, cap: u32) -> u64 {
     let wanted = if cap == 0 { frames_a_second } else { frames_a_second.min(cap as f32) };
-    (BEATS as f32 / wanted.clamp(1.0, BEATS as f32)).round().max(1.0) as u64
+    (BEATS as f32 / wanted.clamp(1.0, BEATS as f32) + 0.1) as u64
+}
+
+/// The most beats apart that `a` and `b` are both a whole number of times.
+fn both(a: u64, b: u64) -> u64 {
+    if b == 0 { a.max(1) } else { both(b, a % b) }
 }
 
 /// Waits for the next beat that's a multiple of `step`, by the PC's own clock: which beat it is.
@@ -126,13 +247,12 @@ fn beat(step: u64) -> u64 {
     next as u64 * step
 }
 
-/// The surface, and what's drawn on the way to it: every stream's frame FINE times bigger each way on `drawn`, averaged down
+/// A group's surface, and what's drawn on the way to it: every stream's frame FINE times bigger each way on `drawn`, averaged down
 /// by the GPU on `mipped`, whose last level is what's presented (frames.rs has why).
 struct Atlas {
-    /// A part's size, and how many rows of them there are.
+    /// A part's size.
     width: u32,
     height: u32,
-    rows: u32,
     drawn: ID3D11Texture2D,
     mipped: ID3D11Texture2D,
     view: ID3D11ShaderResourceView,
@@ -145,22 +265,35 @@ struct Atlas {
     number: u64,
 }
 
+/// How long after a surface for the streams couldn't be had, or was lost, it's tried for again.
+const SURFACE_AGAIN: Duration = Duration::from_secs(5);
+
+/// Says what's `wrong` with a group's surface, unless that's what it `said` last: it's tried for again and again.
+fn complain(said: &mut String, wrong: String) {
+    if *said != wrong {
+        say(&format!("note frames: {wrong}"));
+        *said = wrong;
+    }
+}
+
 impl Atlas {
-    fn new(device: &ID3D11Device, width: u32, height: u32, rows: u32, number: u64) -> R<Atlas> {
-        let (across, down) = whole(width, height, rows);
+    /// Without what's shown straight to the taskbar yet (`show`).
+    fn new(device: &ID3D11Device, width: u32, height: u32) -> R<Atlas> {
+        let (across, down) = whole(width, height);
         let drawn = frames::texture(device, across * FINE, down * FINE, false, 1)?;
         let mipped = frames::texture(device, across * FINE, down * FINE, false, LEVELS)?;
         let mut view = None;
         unsafe { device.CreateShaderResourceView(&mipped, None, Some(&mut view)) }.map_err(w)?;
         let readable = frames::texture(device, width, height, true, 1)?;
-        let shown = match frames::shown(device, across, down) {
-            Ok(s) => Some(s),
-            Err(e) => {
-                say(&format!("note frames: not straight to the taskbar: {e}"));
-                None
-            }
-        };
-        Ok(Atlas { width, height, rows, drawn, mipped, view: view.ok_or("no view")?, readable, out: vec![0; (width * height * 4) as usize], shown, number })
+        Ok(Atlas { width, height, drawn, mipped, view: view.ok_or("no view")?, readable, out: vec![0; (width * height * 4) as usize], shown: None, number: 0 })
+    }
+
+    /// Straight to the taskbar from now on, if that can be had: as laying-out `number`.
+    fn show(&mut self, device: &ID3D11Device, number: u64) -> R<()> {
+        let (across, down) = whole(self.width, self.height);
+        self.shown = Some(frames::shown(device, across, down).map_err(|e| format!("not straight to the taskbar: {e}"))?);
+        self.number = number;
+        Ok(())
     }
 
     /// Averages what's drawn and puts it up.
@@ -176,10 +309,10 @@ impl Atlas {
         Ok(())
     }
 
-    /// Slot `i`'s part as it was last averaged, into its screen's memory.
+    /// The `i`th stream's part as it was last averaged, into its screen's memory.
     fn read_back(&mut self, context: &ID3D11DeviceContext, i: usize, screen: &Screen) -> R<()> {
-        let (left, top) = place(i, self.width, self.height);
-        let part = D3D11_BOX { left, top, front: 0, right: left + self.width, bottom: top + self.height, back: 1 };
+        let left = place(i, self.width);
+        let part = D3D11_BOX { left, top: 0, front: 0, right: left + self.width, bottom: self.height, back: 1 };
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
         unsafe {
             context.CopySubresourceRegion(&self.readable, 0, 0, 0, 0, &self.mipped, LEVELS - 1, Some(&part));
@@ -196,13 +329,9 @@ impl Atlas {
 
 /// Plays what it's told to, until stdin closes.
 pub(crate) fn run() -> R<()> {
-    let (device, context) = frames::device()?;
-    let slots: Slots = Arc::new(Mutex::new((0..SLOTS).map(|_| Slot::Empty).collect()));
-    {
-        let (slots, device) = (slots.clone(), device.clone());
-        let context = engine::Free(context);
-        std::thread::Builder::new().name("twatch-frames".into()).spawn(move || draw(&slots, &device, &context.0)).map_err(|e| e.to_string())?;
-    }
+    let groups = Group::all();
+    let looked_after = groups.clone();
+    std::thread::Builder::new().name("twatch-share".into()).spawn(move || share_out(&looked_after)).map_err(|e| e.to_string())?;
     let mut proxies: Vec<Option<String>> = vec![None; SLOTS];
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { break };
@@ -212,6 +341,8 @@ pub(crate) fn run() -> R<()> {
             let value = rest.trim().parse().unwrap_or(0);
             if first == "player" {
                 crate::player_told(rest.trim());
+            } else if first == "room" {
+                share::told(rest);
             } else {
                 engine::told_all(first, value);
             }
@@ -221,13 +352,15 @@ pub(crate) fn run() -> R<()> {
             continue;
         }
         let (word, words) = rest.split_once(' ').unwrap_or((rest, ""));
+        let group = &groups[slot / EACH];
         match word {
+            "as" => say(&format!("{slot} as {}", words.trim())),
             "proxy" => proxies[slot] = Some(words.trim().to_string()).filter(|p| !p.is_empty()),
-            "play" => play(&slots, &device, slot, words, proxies[slot].take()),
-            "stop" => stop(&slots, slot),
+            "play" => play(group, slot, words, proxies[slot].take()),
+            "stop" => stop(group, slot),
             _ => {
-                let Ok(mut all) = slots.lock() else { break };
-                match &mut all[slot] {
+                let Ok(mut all) = group.slots.lock() else { break };
+                match &mut all[slot % EACH] {
                     Slot::Playing(stream) => tell(stream, word, words),
                     Slot::Starting(_, told) => told.push(rest.to_string()),
                     Slot::Empty => {}
@@ -235,7 +368,8 @@ pub(crate) fn run() -> R<()> {
             }
         }
     }
-    if let Ok(mut all) = slots.lock() {
+    for group in &groups {
+        let Ok(mut all) = group.slots.lock() else { continue };
         for slot in all.iter_mut() {
             if let Slot::Playing(stream) = std::mem::replace(slot, Slot::Empty) {
                 engine::stop(&stream.playing);
@@ -259,8 +393,8 @@ fn why_lost(code: windows_core::HRESULT) -> String {
 }
 
 /// Starts slot `slot`'s stream, on a thread of its own (it has playlists to fetch first): `words` are `play`'s.
-fn play(slots: &Slots, device: &ID3D11Device, slot: usize, words: &str, proxy: Option<String>) {
-    stop(slots, slot);
+fn play(group: &Arc<Group>, slot: usize, words: &str, proxy: Option<String>) {
+    stop(group, slot);
     let mut parts = words.splitn(5, ' ');
     let mut number = || parts.next().and_then(|n| n.parse::<usize>().ok());
     let (Some(mapping), Some(event), Some(cap), Some(floor)) = (number(), number(), number(), number()) else {
@@ -273,39 +407,43 @@ fn play(slots: &Slots, device: &ID3D11Device, slot: usize, words: &str, proxy: O
         Err(e) => return say(&format!("{slot} failed its screen: {e}")),
     };
     let stopped = Arc::new(AtomicBool::new(false));
-    let Ok(mut all) = slots.lock() else { return };
-    all[slot] = Slot::Starting(stopped.clone(), Vec::new());
+    let Ok(mut all) = group.slots.lock() else { return };
+    all[slot % EACH] = Slot::Starting(stopped.clone(), Vec::new());
     drop(all);
-    let (slots, device) = (slots.clone(), engine::Free(device.clone()));
+    let group = group.clone();
     let started = std::thread::Builder::new().name("twatch-start".into()).spawn(move || {
-        let device = device;
+        let from = Origin { url, proxy, variants: Vec::new() };
         let made = (|| {
             if FAILS.load(Ordering::Relaxed) == 1 {
-                return Err("told not to (player no-engine)".to_string());
+                return Err(NotStarted::Engine("told not to (player no-engine)".into()));
             }
-            let agent = proxy.as_deref().map(net::proxied).transpose()?.unwrap_or_else(net::direct);
-            let (playing, variants) = engine::start(&agent, &url, cap, floor, &device.0, Some(slot as u32))?;
-            let fetching = playing.clone();
-            std::thread::Builder::new().name("twatch-segments".into()).spawn(move || engine::fetch(&fetching, &agent, &variants)).map_err(|e| e.to_string())?;
-            Ok(playing)
+            started(&group, slot, &from, cap, floor, None)
         })();
-        let Ok(mut all) = slots.lock() else { return };
+        let Ok(mut all) = group.slots.lock() else { return };
+        let mine = &mut all[slot % EACH];
         // Stopped meanwhile, or another's been started in its place: this one's over.
-        let ours = matches!(&all[slot], Slot::Starting(flag, _) if Arc::ptr_eq(flag, &stopped));
+        let ours = matches!(&*mine, Slot::Starting(flag, _) if Arc::ptr_eq(flag, &stopped));
         match made {
-            Ok(playing) if ours => {
-                let Slot::Starting(_, told) = std::mem::replace(&mut all[slot], Slot::Empty) else { return };
-                let mut stream = Stream { playing, screen, upkeep: Upkeep::new(), began: Instant::now(), cap, floor, direct: false, new: false, drawn: false, said: 0, complained: false, told_no_controls: false, preview_wanted: None, preview: None };
+            Ok((playing, variants)) if ours => {
+                let Slot::Starting(_, told) = std::mem::replace(mine, Slot::Empty) else { return };
+                let mut stream = Stream { playing, screen, upkeep: Upkeep::new(), began: Instant::now(), cap, floor, direct: false, new: false, covered: false, part_drawn: None, said: 0, complained: false, told_no_controls: false, preview_wanted: None, preview: None, volume: None, from: Arc::new(Origin { variants, ..from }), dark: false, stays: None, shown: 0, next: None, shifting: false };
+                if let Some(bandwidth) = stream.playing.smaller {
+                    stream.playing.said.say(&format!("crowded {bandwidth}"));
+                }
                 for line in told {
                     let (word, words) = line.split_once(' ').unwrap_or((line.as_str(), ""));
                     tell(&mut stream, word, words);
                 }
-                all[slot] = Slot::Playing(Box::new(stream));
+                *mine = Slot::Playing(Box::new(stream));
             }
-            Ok(playing) => engine::stop(&playing),
+            Ok((playing, _)) => engine::stop(&playing),
             Err(why) if ours => {
-                all[slot] = Slot::Empty;
-                say(&format!("{slot} fallback start {why}"));
+                *mine = Slot::Empty;
+                // One that didn't come is asked for again, as ever; Windows' MediaPlayer would do no better with it.
+                say(&match why {
+                    NotStarted::Stream(why) => format!("{slot} failed {why}"),
+                    NotStarted::Engine(why) => format!("{slot} fallback start {why}"),
+                });
             }
             Err(_) => {}
         }
@@ -315,11 +453,229 @@ fn play(slots: &Slots, device: &ID3D11Device, slot: usize, words: &str, proxy: O
     }
 }
 
+/// `from`'s engine, for slot `slot`, on its group's device, with its segments being fetched; and its renditions.
+fn started(group: &Arc<Group>, slot: usize, from: &Origin, cap: u32, floor: u32, on_card: Option<bool>) -> Result<(Arc<Playing>, Vec<Variant>), NotStarted> {
+    let agent = from.proxy.as_deref().map(net::proxied).transpose()?.unwrap_or_else(net::direct);
+    let (playing, variants) = engine::start(&agent, &from.url, &from.variants, cap, floor, &group.device()?, Some(slot as u32), on_card)?;
+    let (fetching, has) = (playing.clone(), variants.clone());
+    std::thread::Builder::new().name("twatch-segments".into()).spawn(move || engine::fetch(&fetching, &agent, &has)).map_err(|e| e.to_string())?;
+    Ok((playing, variants))
+}
+
+/// Has slot `slot`'s stream decoded on the card from now on, or on the processor: started again there beside itself, to take its own
+/// place once it's got going (`draw`). An engine can't be moved from one to the other.
+fn shift(group: &Arc<Group>, slot: usize, to_card: bool) {
+    let Ok(mut all) = group.slots.lock() else { return };
+    let Slot::Playing(stream) = &mut all[slot % EACH] else { return };
+    stream.shifting = true;
+    let (was, from, cap, floor) = (Arc::downgrade(&stream.playing), stream.from.clone(), stream.cap, stream.floor);
+    drop(all);
+    let of = group.clone();
+    let starts = move || {
+        let made = started(&of, slot, &from, cap, floor, Some(to_card));
+        let Ok(mut all) = of.slots.lock() else { return };
+        // It may have been stopped meanwhile, or its sound asked for: then it stays where it is.
+        let stream = match &mut all[slot % EACH] {
+            Slot::Playing(stream) if was.upgrade().is_some_and(|was| Arc::ptr_eq(&was, &stream.playing)) => {
+                stream.shifting = false;
+                Some(stream).filter(|s| s.playing.said.muted.load(Ordering::Relaxed))
+            }
+            _ => None,
+        };
+        match (made, stream) {
+            (Ok((playing, _)), Some(stream)) => {
+                // What it's been told since it was asked for, and what a new one isn't started with.
+                for (word, value) in [("cap", Some(stream.cap)), ("floor", Some(stream.floor)), ("volume", stream.volume)] {
+                    if let Some(value) = value {
+                        let _ = engine::told(&playing, word, value, &mut stream.cap, &mut stream.floor);
+                    }
+                }
+                stream.next = Some(Next { playing, upkeep: Upkeep::new(), frames: 0, began: Instant::now() });
+            }
+            (Ok((playing, _)), None) => {
+                drop(all);
+                stop_aside(playing);
+            }
+            (Err(e), Some(stream)) => {
+                stream.stays = Some(Instant::now());
+                stream.playing.said.say(&format!("note decoder: it stays where it is: {e}"));
+            }
+            (Err(_), None) => {}
+        }
+    };
+    if std::thread::Builder::new().name("twatch-start".into()).spawn(starts).is_err()
+        && let Ok(mut all) = group.slots.lock()
+        && let Slot::Playing(stream) = &mut all[slot % EACH]
+    {
+        stream.shifting = false;
+    }
+}
+
+/// Stops an engine, on a thread of its own: it takes a while, and other streams' pictures would wait for it.
+fn stop_aside(playing: Arc<Playing>) {
+    // It says nothing more from here on: its slot may be another's in a moment.
+    engine::over(&playing);
+    let left = playing.clone();
+    if std::thread::Builder::new().name("twatch-stop".into()).spawn(move || engine::stop(&playing)).is_err() {
+        engine::stop(&left);
+    }
+}
+
+/// Looks after what's to take `stream`'s place, and has it take it once it's shown a few frames.
+fn take_over(stream: &mut Stream) {
+    let Some(next) = &mut stream.next else { return };
+    let gone = engine::look_after(&next.playing, &mut next.upkeep).is_err() || next.began.elapsed() > NEXT_FOR;
+    if !gone && next.playing.said.shown.load(Ordering::Acquire) && engine::tick(&next.playing, &mut next.upkeep) {
+        next.frames += 1;
+    }
+    if gone {
+        if let Some(next) = stream.next.take() {
+            stop_aside(next.playing);
+            stream.stays = Some(Instant::now());
+            stream.playing.said.say("note decoder: it stays where it is: no picture came of it elsewhere");
+        }
+    } else if next.frames >= NEXT_FRAMES
+        && let Some(next) = stream.next.take()
+    {
+        let was = stream.playing.rendition().bandwidth;
+        stop_aside(std::mem::replace(&mut stream.playing, next.playing));
+        stream.upkeep = next.upkeep;
+        stream.playing.said.unseen.store(false, Ordering::Release);
+        // It came to its stream's end in the wings, where nothing it says is heard.
+        if stream.playing.said.finished.load(Ordering::Acquire) {
+            stream.playing.said.say("ended");
+        }
+        let is = stream.playing.rendition().bandwidth;
+        if is != was {
+            stream.playing.said.say(&format!("rate {is}"));
+        }
+        stream.playing.said.say(&format!("note decoder: on the {} from now on", if stream.playing.on_card { "card" } else { "processor" }));
+    }
+}
+
+/// How long after a stream's gone up to more frames a second it may be showing what it had in hand from before: fewer of them.
+const FROM_BEFORE: Duration = Duration::from_secs(12);
+
+/// Every second, while anything's playing: whether the card and the processors keep up with what they're given, and what's to be
+/// done if not (share.rs).
+fn share_out(groups: &[Arc<Group>]) {
+    let (mut decoders, mut processors) = (None::<Option<share::Decoders>>, share::Processors::default());
+    // How many frames each had shown by the last look; how many a second it should, and did before, and when that changed.
+    let mut were = [0u32; SLOTS];
+    let mut rates = [(0.0f32, 0.0f32, None::<Instant>); SLOTS];
+    // What was last said, of each kind.
+    let (mut spare, mut fits, mut decoding) = (u32::MAX, None, (0, 0));
+    // And of each stream, by when it began: whether it's decoded on the card.
+    let mut ons = [None::<(Instant, bool)>; SLOTS];
+    let mut last = Instant::now();
+    loop {
+        std::thread::sleep(share::EVERY);
+        let took = std::mem::replace(&mut last, Instant::now()).elapsed();
+        let card_decodes = share::card_decodes();
+        let (mut streams, mut starting) = (Vec::new(), Vec::new());
+        for (first, group) in groups.iter().enumerate().map(|(i, g)| (i * EACH, g)) {
+            let Ok(all) = group.slots.lock() else { return };
+            for (i, slot) in all.iter().enumerate() {
+                if matches!(slot, Slot::Starting(..)) {
+                    starting.push(first + i);
+                }
+                let Slot::Playing(s) = slot else { continue };
+                let (slot, rendition, cap) = (first + i, s.playing.rendition(), s.most());
+                let rate = &mut rates[slot];
+                if rendition.frames != rate.0 {
+                    *rate = (rendition.frames, rate.0, Some(Instant::now()));
+                }
+                let frames = if rate.1 > 0.0 && rate.2.is_some_and(|at| at.elapsed() < FROM_BEFORE) { rate.0.min(rate.1) } else { rate.0 };
+                let wanted = if cap > 0 { frames.min(cap as f32) } else { frames }.min(BEATS as f32);
+                let (moving, muted) = (s.shifting || s.next.is_some(), s.playing.said.muted.load(Ordering::Relaxed));
+                let new = s.began.elapsed() < Duration::from_secs(8);
+                let on_card = s.playing.on_card && card_decodes;
+                if ons[slot] != Some((s.began, on_card)) {
+                    ons[slot] = Some((s.began, on_card));
+                    s.playing.said.say(if on_card { "on card" } else { "on processor" });
+                }
+                let shown = s.shown.wrapping_sub(were[slot]) as f32 / (wanted * took.as_secs_f32()).max(1.0);
+                streams.push(share::Stream {
+                    slot,
+                    work: rendition.work,
+                    on_card,
+                    moves: s.playing.either && !moving && muted && s.stays.is_none_or(|at| at.elapsed() > STAYS),
+                    shrinks: !moving && muted,
+                    seen: s.preview_wanted.map_or(0, |(width, height)| width * height),
+                    new,
+                    less: s.playing.less(),
+                    shown: (!new && !s.playing.waits() && s.upkeep.supplied(2 * took)).then_some(shown),
+                });
+                were[slot] = s.shown;
+            }
+        }
+        let busy_processors = processors.busy();
+        let none = streams.is_empty();
+        let on_card = streams.iter().filter(|s| s.on_card).count();
+        let by = (on_card, streams.len() - on_card);
+        if decoding != by {
+            decoding = by;
+            say(&format!("decoding {} {}", by.0, by.1));
+        }
+        share::there(streams, &starting);
+        if none {
+            decoders = None;
+            continue;
+        }
+        if !engine::picture_wanted() {
+            continue;
+        }
+        if decoders.is_none() {
+            let device = groups.iter().find_map(|g| g.device.lock().ok().and_then(|d| d.as_ref().map(|d| d.0.clone())));
+            decoders = device.map(|d| share::Decoders::of(&d));
+            if matches!(decoders, Some(None)) {
+                say("note decoder: Windows doesn't say how busy the card's is, so it's told by the frames that are shown");
+            }
+        }
+        let busy = decoders.as_mut().and_then(|d| d.as_mut()).and_then(share::Decoders::busy);
+        let looked = share::look(busy, busy_processors);
+        for order in looked.orders {
+            match order {
+                Order::ToCard(slot) => shift(&groups[slot / EACH], slot, true),
+                Order::ToProcessor(slot) => shift(&groups[slot / EACH], slot, false),
+                Order::Smaller(slot) => {
+                    if let Ok(all) = groups[slot / EACH].slots.lock()
+                        && let Slot::Playing(s) = &all[slot % EACH]
+                    {
+                        s.playing.said.say("crowded");
+                    }
+                }
+            }
+        }
+        if spare != looked.spare {
+            spare = looked.spare;
+            say(&format!("spare {spare}"));
+        }
+        if fits != looked.fits {
+            fits = looked.fits;
+            say(&format!("fits {}", fits.unwrap_or(SLOTS)));
+        }
+        if let Some((card, takes, processor)) = looked.found {
+            say(&format!("managed {card} {takes:.0} {processor:.0}"));
+        }
+    }
+}
+
 /// Stops slot `slot`'s stream, if it has one.
-fn stop(slots: &Slots, slot: usize) {
-    let Ok(mut all) = slots.lock() else { return };
-    match std::mem::replace(&mut all[slot], Slot::Empty) {
-        Slot::Playing(stream) => engine::stop(&stream.playing),
+fn stop(group: &Group, slot: usize) {
+    let Ok(mut all) = group.slots.lock() else { return };
+    let was = std::mem::replace(&mut all[slot % EACH], Slot::Empty);
+    // Not with the others' pictures waiting.
+    drop(all);
+    match was {
+        Slot::Playing(stream) => {
+            // Whoever says so has other streams to tell things.
+            let stream = *stream;
+            if let Some(next) = stream.next {
+                stop_aside(next.playing);
+            }
+            stop_aside(stream.playing);
+        }
         Slot::Starting(stopped, _) => stopped.store(true, Ordering::Release),
         Slot::Empty => {}
     }
@@ -339,12 +695,37 @@ fn tell(stream: &mut Stream, word: &str, words: &str) {
             stream.preview_wanted = Some(size).filter(|(width, height)| *width > 0 && *height > 0);
             Ok(())
         }
+        "covered" => {
+            stream.covered = value != 0;
+            Ok(())
+        }
+        "video" => {
+            stream.dark = value == 0;
+            Ok(())
+        }
+        "fps" => {
+            engine::told_all(word, value);
+            Ok(())
+        }
         // Windows' media controls are MediaPlayer's: the engine doesn't put itself there.
         "media" if value != 0 && !stream.told_no_controls => {
             stream.told_no_controls = true;
             Err("Windows' media controls come only with Windows' MediaPlayer".into())
         }
-        _ => engine::told(&stream.playing, word, value, &mut stream.cap, &mut stream.floor).map(|_| ()),
+        _ => {
+            if word == "volume" {
+                stream.volume = Some(value);
+            }
+            if word == "mute" && value == 0 {
+                // It's the one that's heard now, and stays where it is.
+                if let Some(next) = stream.next.take() {
+                    stop_aside(next.playing);
+                }
+            } else if let Some(next) = &stream.next {
+                let _ = engine::told(&next.playing, word, value, &mut stream.cap, &mut stream.floor);
+            }
+            engine::told(&stream.playing, word, value, &mut stream.cap, &mut stream.floor).map(|_| ())
+        }
     };
     if let Err(e) = done {
         stream.playing.said.say(&format!("note {word}: {e}"));
@@ -353,6 +734,9 @@ fn tell(stream: &mut Stream, word: &str, words: &str) {
 
 /// Why a stream that hasn't shown its first frame is over, if it is: what to say of it.
 fn never_started(stream: &Stream) -> Option<String> {
+    if stream.playing.said.gone.load(Ordering::Acquire) {
+        return Some(engine::NO_PLAYLIST.into());
+    }
     if let Some(why) = stream.playing.said.failed() {
         return Some(format!("fallback start {why}"));
     }
@@ -382,6 +766,7 @@ fn bigger(stream: &mut Stream, device: &ID3D11Device) {
             }
             Err(e) => {
                 stream.playing.said.say(&format!("note frames: no bigger picture for the remote: {e}"));
+                stream.playing.said.say("preview 0");
                 stream.preview_wanted = None;
                 None
             }
@@ -396,14 +781,27 @@ fn bigger(stream: &mut Stream, device: &ID3D11Device) {
     }
 }
 
-/// Every stream's frames onto the surface, on the beat, until the process ends.
-fn draw(slots: &Slots, device: &ID3D11Device, context: &ID3D11DeviceContext) {
-    let (mut atlas, mut made) = (None::<Atlas>, 0u64);
+/// A group's frames onto its surface, on the beat, until it's had no streams for a while.
+fn draw(group: &Group, device: &ID3D11Device, context: &ID3D11DeviceContext) {
+    // Ahead of the threads that decode, and whatever else is at work: it's little, and it has a time to be done by.
+    let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
+    // Its surface, how many there have been, when one was last tried for, and what was last said to be wrong with it.
+    let (mut atlas, mut made, mut tried, mut said) = (None::<Atlas>, 0u64, None::<Instant>, String::new());
     let mut every = 3;
     let began = Instant::now();
+    let mut used = Instant::now();
     loop {
         let now = beat(every);
-        let Ok(mut all) = slots.lock() else { return };
+        let Ok(mut all) = group.slots.lock() else { return };
+        if all.iter().any(|s| !matches!(s, Slot::Empty)) {
+            used = Instant::now();
+        } else if used.elapsed() > EMPTY_FOR {
+            drop(all);
+            if group.let_go() {
+                return;
+            }
+            continue;
+        }
         // The card's been reset, or its driver's gone: nothing on this device works again, so nothing here can go on. Said
         // before any engine's failing is blamed on the engine.
         let lost = match unsafe { device.GetDeviceRemovedReason() } {
@@ -416,35 +814,29 @@ fn draw(slots: &Slots, device: &ID3D11Device, context: &ID3D11DeviceContext) {
             crate::say(&format!("lost {}", why_lost(code)));
             std::process::exit(0);
         }
-        let (cap, wanted) = (FPS.load(Ordering::Relaxed), engine::picture_wanted());
         // The parts are the size the screens want: one size for all, the biggest asked for.
         let size = all.iter().filter_map(|s| if let Slot::Playing(stream) = s { stream.screen.wanted() } else { None }).reduce(|a, b| (a.0.max(b.0), a.1.max(b.1)));
-        // And as many rows as the highest slot in use needs: more when another's needed, never fewer while it lasts (a
-        // new surface is every set's picture taken up again by Explorer).
-        let highest = all.iter().rposition(|s| !matches!(s, Slot::Empty)).unwrap_or(0);
-        let rows = rows_for(highest).max(atlas.as_ref().map_or(1, |a| a.rows));
-        if let Some((width, height)) = size
-            && atlas.as_ref().is_none_or(|a| (a.width, a.height, a.rows) != (width, height, rows))
-        {
-            made += 1;
-            atlas = match Atlas::new(device, width, height, rows, made) {
-                Ok(a) => Some(a),
-                Err(e) => {
-                    say(&format!("note frames: no surface for the streams: {e}"));
-                    None
+        if let Some((width, height)) = size {
+            let other_size = atlas.as_ref().is_some_and(|a| (a.width, a.height) != (width, height));
+            let lacking = atlas.as_ref().is_none_or(|a| a.shown.is_none()) && tried.is_none_or(|at| at.elapsed() >= SURFACE_AGAIN);
+            if other_size || lacking {
+                (tried, made) = (Some(Instant::now()), made + 1);
+                if other_size || atlas.is_none() {
+                    atlas = Atlas::new(device, width, height).inspect_err(|e| complain(&mut said, format!("no surface for the streams: {e}"))).ok();
                 }
-            };
+                if let Some(Err(e)) = atlas.as_mut().map(|a| a.show(device, made)) {
+                    complain(&mut said, e);
+                }
+            }
         }
-        // With no picture wanted, or nothing playing, three beats at a time: the engines are still asked for their frames.
-        every = 3;
-        let mut dirty = false;
+        let mut beats = None::<u64>;
+        let mut fresh = [false; EACH];
         for (i, slot) in all.iter_mut().enumerate() {
             let Slot::Playing(stream) = slot else { continue };
+            take_over(stream);
             let playing = stream.playing.clone();
-            let mine = step(playing.frames_a_second(), cap);
-            if wanted {
-                every = if every == 3 { mine } else { every.min(mine) };
-            }
+            let mine = step(playing.frames_a_second(), stream.most());
+            beats = Some(beats.map_or(mine, |beats| both(beats, mine)));
             let shown = playing.said.shown.load(Ordering::Acquire);
             let over = match engine::look_after(&playing, &mut stream.upkeep) {
                 Err(why) => Some(format!("fallback stopped {why}")),
@@ -453,23 +845,34 @@ fn draw(slots: &Slots, device: &ID3D11Device, context: &ID3D11DeviceContext) {
             };
             if let Some(why) = over {
                 playing.said.say(&why);
-                engine::stop(&playing);
+                stop_aside(playing);
+                if let Some(next) = stream.next.take() {
+                    stop_aside(next.playing);
+                }
                 *slot = Slot::Empty;
                 continue;
             }
-            if !wanted || now.is_multiple_of(mine) {
+            if now.is_multiple_of(mine) {
                 // A frame before the engine's said it has its first isn't one to show.
-                stream.new |= engine::tick(&playing, &mut stream.upkeep) && shown;
+                let new = engine::tick(&playing, &mut stream.upkeep) && shown;
+                stream.shown = stream.shown.wrapping_add(new.into());
+                stream.new |= new;
             }
-            let Some(a) = atlas.as_ref().filter(|_| wanted) else {
+            // (Dark, its frames are let go of: the daemon doesn't go by them till the display's back.)
+            let Some(a) = atlas.as_ref().filter(|_| !stream.dark) else {
                 stream.new = false;
                 continue;
             };
             if std::mem::take(&mut stream.new) {
-                let (left, top) = place(i, a.width, a.height);
                 bigger(stream, device);
-                match engine::transfer(&playing, &a.drawn, left * FINE, top * FINE, a.width * FINE, a.height * FINE) {
-                    Ok(()) => (dirty, stream.drawn) = (true, true),
+                // Counted all the same: the daemon goes by that to know it's playing.
+                if stream.covered && stream.preview.is_some() && stream.said == a.number && stream.part_drawn.is_some_and(|at| at.elapsed() < COVERED_EVERY) {
+                    stream.screen.counted();
+                    continue;
+                }
+                stream.part_drawn = Some(Instant::now());
+                match engine::transfer(&playing, &a.drawn, place(i, a.width) * FINE, 0, a.width * FINE, a.height * FINE) {
+                    Ok(()) => fresh[i] = true,
                     Err(e) if !stream.complained => {
                         playing.said.say(&format!("note frame: {e}"));
                         stream.complained = true;
@@ -478,20 +881,23 @@ fn draw(slots: &Slots, device: &ID3D11Device, context: &ID3D11DeviceContext) {
                 }
             }
         }
-        if dirty && let Some(a) = atlas.as_mut() {
+        // With nothing playing, three beats at a time.
+        every = beats.unwrap_or(3);
+        if fresh.contains(&true) && let Some(a) = atlas.as_mut() {
             if let Err(e) = a.present(context) {
-                say(&format!("note frames: {e}"));
-                a.shown = None;
+                complain(&mut said, e);
+                (a.shown, tried) = (None, Some(Instant::now()));
             }
             for (i, slot) in all.iter_mut().enumerate() {
+                // Only those with a frame of their own: one counted for another's would hide that it's stopped.
                 let Slot::Playing(stream) = slot else { continue };
-                if !stream.drawn {
+                if !fresh[i] {
                     continue;
                 }
                 // Its part's said once there's something of its own on it: what was there before was another stream's.
                 if let Some(s) = a.shown.as_ref().filter(|_| stream.said != a.number) {
-                    let ((left, top), (across, down)) = (place(i, a.width, a.height), whole(a.width, a.height, a.rows));
-                    stream.playing.said.say(&format!("surface {} {left} {top} {} {} {across} {down}", s.handle.0 as usize, a.width, a.height));
+                    let (left, (across, down)) = (place(i, a.width), whole(a.width, a.height));
+                    stream.playing.said.say(&format!("surface {} {left} 0 {} {} {across} {down}", s.handle.0 as usize, a.width, a.height));
                     stream.said = a.number;
                 }
                 if stream.direct && a.shown.is_some() {
@@ -501,6 +907,18 @@ fn draw(slots: &Slots, device: &ID3D11Device, context: &ID3D11DeviceContext) {
                 {
                     stream.playing.said.say(&format!("note frame: {e}"));
                     stream.complained = true;
+                }
+            }
+        }
+        // The surface they were said to be on is gone, with none in its place: whatever shows it would keep its last picture, and
+        // goes by their screens again till there's another.
+        if atlas.as_ref().is_none_or(|a| a.shown.is_none()) {
+            for slot in all.iter_mut() {
+                if let Slot::Playing(stream) = slot
+                    && stream.said != 0
+                {
+                    stream.said = 0;
+                    stream.playing.said.say("surface 0");
                 }
             }
         }
@@ -514,19 +932,17 @@ mod tests {
     #[test]
     fn every_slot_has_a_part_of_its_own_on_the_surface() {
         let (width, height) = (85, 48);
-        let (across, down) = whole(width, height, rows_for(SLOTS - 1));
-        assert_eq!((rows_for(0), rows_for(7), rows_for(8), rows_for(SLOTS - 1)), (1, 1, 2, 4), "a row more when the one before is full");
-        assert_eq!(whole(width, height, 1), (8 * 87, 50), "eight sets or fewer: one row");
-        let parts: Vec<(u32, u32)> = (0..SLOTS).map(|i| place(i, width, height)).collect();
-        for (i, (left, top)) in parts.iter().enumerate() {
-            assert!(left + width <= across && top + height <= down, "slot {i} is on it");
-            for (other, (l, t)) in parts.iter().enumerate().filter(|(o, _)| *o != i) {
-                let apart = left + width + GAP <= *l || l + width + GAP <= *left || top + height + GAP <= *t || t + height + GAP <= *top;
-                assert!(apart, "slots {i} and {other} keep their gap");
-            }
+        let (across, down) = whole(width, height);
+        assert_eq!((across, down), (EACH as u32 * 87, 50));
+        let parts: Vec<u32> = (0..EACH).map(|i| place(i, width)).collect();
+        assert_eq!(parts[0], 0);
+        for (i, left) in parts.iter().enumerate() {
+            assert!(left + width <= across, "slot {i} is on it");
+            assert!(parts.get(i + 1).is_none_or(|next| left + width + GAP <= *next), "slot {i} and the next keep their gap");
         }
-        assert_eq!(parts[0], (0, 0));
-        assert_eq!(parts[ACROSS as usize], (0, height + GAP), "the next row");
+        let groups = Group::all();
+        assert_eq!(groups.len() * EACH, SLOTS);
+        assert!(groups.iter().all(|g| g.slots.lock().unwrap().len() == EACH), "every slot's in one");
     }
 
     #[test]
@@ -539,5 +955,12 @@ mod tests {
         assert_eq!(step(30.0, 60), 2, "a cap over what there is changes nothing");
         assert_eq!(step(25.0, 0), 2);
         assert_eq!(step(30.0, 1), 60);
+        // Never fewer looks than frames: the engine lets go of one nobody asked for.
+        for rate in [10.0, 12.0, 20.0, 23.976, 24.0, 25.0, 29.97, 30.0, 36.0, 40.0, 48.0, 50.0, 59.94, 60.0] {
+            assert!(BEATS as f32 / step(rate, 0) as f32 >= rate * 0.999, "{rate}");
+        }
+        assert_eq!((step(24.0, 0), step(20.0, 0), step(120.0, 0)), (2, 3, 1));
+        // Streams of different rates side by side are each looked at on every beat of their own.
+        assert_eq!((both(2, 3), both(2, 4), both(1, 5), both(3, 3)), (1, 2, 1, 3));
     }
 }

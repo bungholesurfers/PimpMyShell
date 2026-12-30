@@ -526,7 +526,7 @@ pub(super) fn bake_on(gpu: &Gpu, p: &Prep, key: Key, light: &Light, plan: Plan, 
 mod tests {
     use super::*;
 
-    /// What the card packs to show (`pack_cs`) is the light as the processor packs it (light.rs's `pack` of gi.rs's `encode`), bit
+    /// What the card packs to show (`pack_cs`) is the light as the processor packs it (light.rs's `pack` of gi.rs's `film` and `encode`), bit
     /// for bit or a step of its last bit off where `pow`s differ, and over light from before as `Showing::show` blends it.
     #[test]
     fn the_card_packs_light_as_the_processor_does() {
@@ -554,7 +554,7 @@ mod tests {
             let card = b.back_as::<u32>(&packed, &by, n as usize).expect("read back");
             let mut off = 0;
             for (i, (got, c)) in card.iter().zip(&light).enumerate() {
-                let mut want = c.map(super::super::encode);
+                let mut want = c.map(|x| super::super::film(super::super::encode(x)));
                 if over {
                     let o = pms_draw::light::unpack(old[i]);
                     want = std::array::from_fn(|k| o[k] + (want[k] - o[k]) * much);

@@ -5,7 +5,8 @@
 //!   at what the clock has him at.
 //! - **The crew** skate the whole time, but for a rest now and then. **The others** are on foot: they sit, eat, talk, look on, and
 //!   go from one place to another.
-//! - **Nobody goes through anybody.** A skater sees who he's going to run into and goes round them if he can; now and then he can't.
+//! - **Nobody goes through anybody.** A skater leaves a rail or a ramp to whoever's on it or nearer to it, if he looks (player.rs's
+//!   `taken`); and he sees who he's going to run into and goes round them if he can. Now and then he doesn't, or can't.
 //! - **It's a world, not a film of one:** each moment's made from the one before (`Show::at`), and the last few seconds are kept,
 //!   for whoever's looking a little behind. After a while with nobody looking it begins again, a few seconds before they do.
 
@@ -46,14 +47,15 @@ pub enum Mood {
     Lost,
 }
 
-/// What's going on that he answers to: when the tank last went up, when it was flushed, when nothing had played for a while (ms
-/// since 1970, if lately); and how many times he's been told to skate, and to do something where he stands.
+/// What's going on that he answers to: when the tank last went up, when it was flushed, when nothing had played for a while, when the
+/// station came up over your house (ms since 1970, if lately); and how many times he's been told to skate, and to do something where he stands.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct Ask {
     pub mood: Mood,
     pub went: Option<i64>,
     pub flush: Option<i64>,
     pub bored: Option<i64>,
+    pub over: Option<i64>,
     pub skate: u32,
     pub trick: u32,
 }
@@ -136,8 +138,11 @@ pub struct Frame {
     pub doing: Option<(&'static str, f32)>,
     /// Where he's going, and how fast.
     pub going: V3,
-    /// Whether the home shot's on him, and settled.
+    /// Whether the home shot's on him, and settled; and how much of the camera's is the home shot, as it eases to it and from it.
     pub home: bool,
+    pub homely: f32,
+    /// How long it's been since anybody last fell, in seconds: since it began, where nobody has.
+    pub clean: f32,
 }
 
 // --- Where things are done ---------------------------------------------------------------------------------------------------------
@@ -387,6 +392,7 @@ struct World {
     shot: Shot,
     /// The shot before this one, as it was left; how far it's come from it, and how long that takes.
     from: Eye,
+    homely: (f32, f32),
     come: f32,
     over: f32,
     eye: Eye,
@@ -399,19 +405,28 @@ struct World {
     calls: Vec<f64>,
     /// The last few things he did at his spot.
     did: [&'static str; 4],
+    /// When anybody last fell, or it began: a moment.
+    fell: i64,
     out: Vec<Event>,
 }
 
 /// The crew's ways of skating: one for the ramps; one for edges; one for manuals and the flat, who isn't very good yet; one old
 /// hand who goes anywhere and takes it slow; one who throws himself at everything and falls a lot; one for ledges and the lips of
-/// things, smooth.
-const CREW: [Style; 6] = [
+/// things, smooth. Then as many again: a vert skater, high and clean; two who go about the flat and the low things, one just
+/// learning; one for rails; one who's always on something, edge to edge; and one who'll try anything once.
+const CREW: [Style; 12] = [
     Style { skill: 0.9, bold: 0.8, vert: 1.8, edge: 0.6, manual: 0.7, flat: 0.5, best: [Trick::Method, Trick::Melon, Trick::Impossible, Trick::Indy] },
     Style { skill: 0.82, bold: 0.6, vert: 0.6, edge: 1.8, manual: 1.0, flat: 0.8, best: [Trick::Kickflip, Trick::TreFlip, Trick::Heelflip, Trick::Grab] },
     Style { skill: 0.62, bold: 0.5, vert: 0.8, edge: 1.0, manual: 1.5, flat: 1.5, best: [Trick::ShoveIt, Trick::Kickflip, Trick::Fingerflip, Trick::Indy] },
     Style { skill: 0.88, bold: 0.35, vert: 1.1, edge: 1.1, manual: 1.0, flat: 0.9, best: [Trick::Ollie, Trick::Indy, Trick::FiftyFifty, Trick::Boardslide] },
     Style { skill: 0.58, bold: 0.95, vert: 1.3, edge: 1.2, manual: 0.5, flat: 1.0, best: [Trick::TreFlip, Trick::Impossible, Trick::Melon, Trick::BodyVarial] },
     Style { skill: 0.84, bold: 0.6, vert: 0.7, edge: 1.6, manual: 1.3, flat: 0.7, best: [Trick::Heelflip, Trick::NoComply, Trick::Grab, Trick::ShoveIt] },
+    Style { skill: 0.92, bold: 0.7, vert: 2.0, edge: 0.4, manual: 0.5, flat: 0.4, best: [Trick::Indy, Trick::Method, Trick::BodyVarial, Trick::Melon] },
+    Style { skill: 0.72, bold: 0.45, vert: 0.4, edge: 0.9, manual: 1.4, flat: 1.8, best: [Trick::NoComply, Trick::ShoveIt, Trick::Heelflip, Trick::Fingerflip] },
+    Style { skill: 0.8, bold: 0.75, vert: 0.5, edge: 2.0, manual: 0.6, flat: 0.7, best: [Trick::Boardslide, Trick::FiftyFifty, Trick::Kickflip, Trick::Grab] },
+    Style { skill: 0.55, bold: 0.3, vert: 0.4, edge: 0.6, manual: 1.0, flat: 2.0, best: [Trick::Ollie, Trick::ShoveIt, Trick::Ollie, Trick::Kickflip] },
+    Style { skill: 0.86, bold: 0.65, vert: 0.9, edge: 1.4, manual: 1.8, flat: 0.8, best: [Trick::TreFlip, Trick::Fingerflip, Trick::NoComply, Trick::Melon] },
+    Style { skill: 0.68, bold: 0.85, vert: 1.5, edge: 1.0, manual: 0.8, flat: 1.1, best: [Trick::Impossible, Trick::Grab, Trick::Kickflip, Trick::HoldingIt] },
 ];
 const ONE: Style = Style { skill: 0.94, bold: 0.75, vert: 1.25, edge: 1.0, manual: 1.15, flat: 0.8, best: [Trick::Kickflip, Trick::Method, Trick::TreFlip, Trick::HoldingIt] };
 /// How many others there are, on foot: the one behind the cart first.
@@ -428,6 +443,11 @@ fn round_at(k: i64) -> (i64, f32) {
 impl World {
     /// Begun at moment `k`: everybody where they might well be.
     fn begin(l: &'static Level, g: &'static Ground, k: i64, ask: Ask) -> World {
+        World::begin_with(l, g, k, ask, &CREW)
+    }
+
+    /// The same, with `crew` for the crew.
+    fn begin_with(l: &'static Level, g: &'static Ground, k: i64, ask: Ask, crew: &[Style]) -> World {
         let mut luck = Luck::new(k as u64 ^ 0x15_5135);
         let (_, into) = round_at(k);
         let starts = &plan().starts;
@@ -442,7 +462,8 @@ impl World {
             one.step = made(moves::rest(2.0));
         }
         let mut people = vec![one];
-        for (i, style) in CREW.iter().enumerate() {
+        // Nobody where somebody else is: as many as there are places for.
+        for (i, style) in crew.iter().take(starts.len() - usize::from(riding)).enumerate() {
             let (at, h) = starts[(first + i + 1) % starts.len()];
             let mut p = Person::new(i as u8 + 1, true, *style, g, at, h, luck.draw());
             p.step = Step::Skate(f64::from(p.luck.between(15.0, 90.0)));
@@ -453,7 +474,7 @@ impl World {
             let free: Vec<usize> = (0..PLACES.len()).filter(|n| people.iter().all(|p| p.place != Some(*n))).collect();
             let n = free[(luck.draw() % free.len() as u64) as usize];
             let spot = if i == 0 { &VENDOR } else { &PLACES[n] };
-            let mut p = Person::new(CREW.len() as u8 + 1 + i, false, ONE, g, spot.at, spot.h - FRAC_PI_2, luck.draw());
+            let mut p = Person::new(crew.len() as u8 + 1 + i, false, ONE, g, spot.at, spot.h - FRAC_PI_2, luck.draw());
             let act = spot.acts[(p.luck.draw() % spot.acts.len() as u64) as usize];
             p.step = Step::Do(act, if i == 0 { f32::MAX } else { p.luck.between(6.0, 50.0) }, spot.seat);
             p.sitting = f32::from(spot.seat.is_some());
@@ -474,6 +495,7 @@ impl World {
             people,
             shot: if riding { Shot::Chase } else { Shot::Home },
             from: HOME,
+            homely: if riding { (0.0, 0.0) } else { (1.0, 1.0) },
             come: 1.0,
             over: 1.0,
             eye: HOME,
@@ -483,6 +505,7 @@ impl World {
             said: Said::default(),
             calls: Vec::new(),
             did: [""; 4],
+            fell: k,
             out: Vec::new(),
         }
     }
@@ -554,6 +577,19 @@ impl World {
             self.answered.bored = ask.bored;
             if spot && one.next.is_empty() {
                 one.next.push_back(kept("impatient"));
+            }
+        }
+        if ask.over.is_some() && ask.over != was.over {
+            // It's going over the house of whoever's watching: whatever he's at, he stops, and waves at it, and again.
+            self.answered.over = ask.over;
+            if spot || matches!(one.step, Step::Skate(_)) {
+                let holding = matches!(&one.step, Step::Move(c) if c.to == Stance::Holding);
+                stop(one);
+                // On his board to wave: with it under his arm, he puts it down first.
+                if holding {
+                    one.next.push_back(kept("put-down"));
+                }
+                one.next.extend([kept("flush"), kept("flush")]);
             }
         }
         if ask.skate != was.skate {
@@ -841,6 +877,7 @@ impl World {
     fn skate(&mut self, i: usize) {
         let (l, g, now) = (self.l, self.g, self.now());
         let others: Vec<(usize, V3, V3)> = self.people.iter().enumerate().filter(|(j, q)| *j != i && !matches!(q.step, Step::Away(_))).map(|(j, q)| (j, q.p(), q.v())).collect();
+        let theirs = self.people.iter().enumerate().filter(|(j, q)| *j != i && q.rides()).filter_map(|(j, q)| q.player.making_for(&q.s).map(|(aim, t)| (aim, if j == 0 { t - 1.0 } else { t }))).collect();
         let skating: Vec<bool> = self.people.iter().map(|q| q.rides() && matches!(q.s.state, State::Ground { .. }) && q.s.speed() > 0.6).collect();
         let p = &mut self.people[i];
         if let Step::Over(at, _) = p.step {
@@ -852,6 +889,8 @@ impl World {
                 }
             }
         }
+        // (He who's followed goes first: they let him have it, near enough.)
+        p.player.theirs = theirs;
         let mut pad = p.player.pad(l, &p.s, &p.score, now);
         // Side by side with somebody, and hardly faster or slower: one of the two lets the other go, whoever's behind (or comes after
         // him, if neither is). Else they'd both steer off, and both come back for what they were both going to.
@@ -897,7 +936,10 @@ impl World {
                     if hard > 3.0 { (hard / 12.0).min(1.0) } else { 0.0 }
                 }
                 What::Pop { how } if how > 0.5 => 0.25,
-                What::Fell(_) => 0.3,
+                What::Fell(_) => {
+                    self.fell = self.k;
+                    0.3
+                }
                 _ => 0.0,
             };
             if much > 0.0 {
@@ -1073,6 +1115,7 @@ impl World {
                 self.stroll = Stroll::new(one.p(), one.walk.h);
             }
             (self.from, self.come, self.shot) = (self.eye, 0.0, want);
+            self.homely.0 = self.homely.1;
             self.over = if want == Shot::Chase { 1.3 } else { 1.9 };
         }
         let to = match self.shot {
@@ -1095,6 +1138,7 @@ impl World {
             Shot::Home => u,
         };
         self.eye = if u >= 1.0 { to } else { self.from.mix(&to, smooth(u), smooth(look)) };
+        self.homely.1 = self.homely.0 + (f32::from(self.shot == Shot::Home) - self.homely.0) * smooth(u);
         self.last = chase;
     }
 
@@ -1150,6 +1194,8 @@ impl World {
             doing: if let Step::Move(c) = &one.step { Some((c.name, one.t)) } else { None },
             going: one.v(),
             home: self.shot == Shot::Home && self.come >= 1.0,
+            homely: self.homely.1,
+            clean: (self.k - self.fell) as f32 / RATE as f32,
         }
     }
 }
@@ -1351,6 +1397,68 @@ mod tests {
         assert!(stops > 0);
     }
 
+    /// The station comes up over your house: wherever he is in his round, skating or stood there, he stops and waves at it, soon enough to
+    /// be seen to while it's up, and then he's back to what he does.
+    #[test]
+    fn he_stops_and_waves_when_its_going_over() {
+        let round = |n: i64| {
+            let mut w = World::begin(&crate::park::PARK, &crate::park::GROUND, (3_600_000 + n * 7) * ROUND as i64 * RATE, Ask::default());
+            // Before his two minutes have begun, and here and there among them.
+            for _ in 0..(2 + n * 14) * RATE {
+                w.tick(&Ask::default());
+            }
+            let ask = Ask { over: Some(1), ..Ask::default() };
+            let waves = |w: &World| matches!(&w.people[0].step, Step::Move(c) if c.name == "flush");
+            let riding = matches!(w.people[0].step, Step::Skate(_));
+            let took = (0..15 * RATE).find(|_| {
+                w.tick(&ask);
+                waves(&w)
+            });
+            assert!(took.is_some() || !riding, "round {n}: he never waved");
+            // Asked the same again, he doesn't: it's one pass.
+            let (mut waved, mut was) = (i32::from(took.is_some()), waves(&w));
+            for _ in 0..8 * RATE {
+                w.tick(&ask);
+                let now = waves(&w);
+                waved += i32::from(now && !was);
+                was = now;
+            }
+            assert!(waved <= 2, "round {n}: {waved} times");
+            took.filter(|_| riding)
+        };
+        let took: Vec<Option<i64>> = std::thread::scope(|s| (0..6).map(|n| s.spawn(move || round(n))).collect::<Vec<_>>().into_iter().map(|t| t.join().unwrap()).collect());
+        println!("how long it took him, in 60ths: {took:?}");
+        assert!(took.iter().flatten().count() >= 3, "he was hardly skating: {took:?}");
+    }
+
+    /// With his board under his arm, he puts it down before he waves: the wave's on it.
+    #[test]
+    fn he_puts_his_board_down_to_wave() {
+        let mut found = 0;
+        for n in 0..12 {
+            let mut w = World::begin(&crate::park::PARK, &crate::park::GROUND, (3_600_000 + n * 7) * ROUND as i64 * RATE, Ask::default());
+            let holding = |w: &World| matches!(&w.people[0].step, Step::Move(c) if c.to == Stance::Holding);
+            if !(0..150 * RATE).any(|_| { w.tick(&Ask::default()); holding(&w) }) {
+                continue;
+            }
+            let ask = Ask { over: Some(1), ..Ask::default() };
+            let mut down = false;
+            for _ in 0..12 * RATE {
+                w.tick(&ask);
+                match &w.people[0].step {
+                    Step::Move(c) if c.name == "put-down" => down = true,
+                    Step::Move(c) if c.name == "flush" => {
+                        assert!(down, "round {n}: he waved with it under his arm");
+                        found += 1;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert!(found > 0, "he never held it");
+    }
+
     /// He's well in the picture, whichever the shot and between them, not at its edge, and nothing of the park's in front of him, but for a
     /// moment now and then.
     #[test]
@@ -1394,6 +1502,27 @@ mod tests {
         println!("behind something {:.2}% of the time, the longest {:.2} s, till {:.1} s ({:?})", hidden as f32 * 100.0 / all as f32, longest.0 as f32 / RATE as f32, longest.1, longest.2);
         // (Over 60 rounds he's behind something 0.08% of the time, and 0.43 s at the longest: along the side of a kiosk, say.)
         assert!(worst.0 < RATE / 5 && out * 500 < all && longest.0 < RATE / 2 && hidden * 500 < all);
+    }
+
+    /// How long the park ever goes with nobody falling, over `PMS_ROUNDS` rounds (6): for the sign that says how long it has.
+    #[test]
+    #[ignore = "measures"]
+    fn how_long_nobody_falls() {
+        let rounds: i64 = std::env::var("PMS_ROUNDS").ok().and_then(|r| r.parse().ok()).unwrap_or(6);
+        let began = (1_797_000_000_000i64 / 1000 * RATE).div_euclid(ROUND as i64 * RATE) * ROUND as i64 * RATE;
+        let mut w = World::begin(&crate::park::PARK, &crate::park::GROUND, began, Ask::default());
+        let (mut gaps, mut was) = (Vec::new(), 0.0f32);
+        for _ in 0..rounds * ROUND as i64 * RATE {
+            w.tick(&Ask::default());
+            let clean = (w.k - w.fell) as f32 / RATE as f32;
+            if clean < was {
+                gaps.push(was);
+            }
+            was = clean;
+        }
+        gaps.sort_by(f32::total_cmp);
+        let of = |k: f32| gaps[((gaps.len() - 1) as f32 * k) as usize];
+        println!("{} on boards; {} falls in {rounds} rounds of {ROUND} s; between two, half are under {:.1} s, nine in ten under {:.1}, and the longest {:.1}; {} of a minute or more", w.people.iter().filter(|p| p.skates).count(), gaps.len(), of(0.5), of(0.9), of(1.0), gaps.iter().filter(|g| **g >= 60.0).count());
     }
 
     /// What he does, a thing after another, over a few of the clock's rounds.
@@ -1586,6 +1715,69 @@ mod tests {
             println!("{what}: {:.1} s a run, the longest {:.1} s, {} over 3 s", all.iter().sum::<f32>() / runs, all.iter().copied().fold(0.0, f32::max), all.iter().filter(|t| **t > 3.0).count());
         }
         println!("{:.0} points a run; falls a run: {:?}", points as f32 / runs, did.iter().map(|(k, n)| (k.clone(), (*n as f32 / runs * 10.0).round() / 10.0)).collect::<Vec<_>>());
+    }
+
+    /// How a crew of so many gets along in the park: how often one of them meets another (hard enough to fall, or not), and how often
+    /// he does; how long somebody's a car's length off somebody else; and what a moment of the park costs.
+    /// `cargo test --release -p pms-skate how_many_get_along -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "measures"]
+    fn how_many_get_along() {
+        let ask = Ask::default();
+        let crews: Vec<usize> = std::env::var("PMS_SKATE_CREWS").ok().map_or(vec![6, 9, 12], |v| v.split(',').filter_map(|n| n.parse().ok()).collect());
+        // Each crew's rounds shared out between threads: nothing's timed but the thread's own work.
+        for n in crews {
+            let one = |round: i64| {
+                let crew: Vec<Style> = CREW.iter().cycle().take(n).copied().collect();
+                let mut w = World::begin_with(&crate::park::PARK, &crate::park::GROUND, (3_500_000 + round * 7) * ROUND as i64 * RATE, ask, &crew);
+                let mut met = [0u32; 4];
+                let mut last = vec![vec![-1e9f64; n + 1]; n + 1];
+                let mut down = vec![false; n + 1];
+                let (mut near, mut on) = (0u64, 0u64);
+                let began = std::time::Instant::now();
+                for _ in 0..ROUND as i64 * RATE {
+                    w.tick(&ask);
+                    let now = w.now();
+                    for i in 0..=n {
+                        let fell = matches!(w.people[i].s.state, State::Down { .. }) && w.people[i].rides();
+                        let fresh = fell && !down[i];
+                        down[i] = fell;
+                        if !w.people[i].rides() {
+                            continue;
+                        }
+                        on += 1;
+                        let by: Vec<usize> = (0..=n).filter(|j| *j != i && w.people[*j].rides() && { let d = sub(w.people[*j].p(), w.people[i].p()); d[1].abs() < 1.2 && d[0].hypot(d[2]) < 4.0 }).collect();
+                        near += u64::from(!by.is_empty());
+                        for j in by {
+                            let d = sub(w.people[j].p(), w.people[i].p());
+                            let touching = d[0].hypot(d[2]) < APART + 0.12;
+                            if !touching {
+                                continue;
+                            }
+                            // Hard: one or the other's down for it.
+                            if fresh {
+                                met[0] += 1;
+                                met[1] += u32::from(i == 0);
+                            } else if j > i && now - last[i][j] > 2.0 {
+                                met[2] += 1;
+                                met[3] += u32::from(i == 0);
+                            }
+                            last[i][j] = now;
+                        }
+                    }
+                }
+                (met, near, on, began.elapsed().as_secs_f64() / (ROUND as f64 * RATE as f64))
+            };
+            let rounds: Vec<_> = std::thread::scope(|s| {
+                let going: Vec<_> = (0..6).map(|t| s.spawn(move || (0..5).map(|r| one(t * 5 + r)).collect::<Vec<_>>())).collect();
+                going.into_iter().flat_map(|g| g.join().expect("a crew's rounds")).collect()
+            });
+            let min = rounds.len() as f64 * ROUND as f64 / 60.0;
+            let sum = |k: usize| rounds.iter().map(|r| f64::from(r.0[k])).sum::<f64>() / min;
+            let near = rounds.iter().map(|r| r.1).sum::<u64>() as f64 / rounds.iter().map(|r| r.2).sum::<u64>() as f64;
+            let cost = rounds.iter().map(|r| r.3).sum::<f64>() / rounds.len() as f64;
+            println!("a crew of {n}: in a minute {:.2} fall for meeting ({:.2} of them him), {:.2} meet and don't ({:.2} him); {:.0}% of the time somebody's within 4 m; {:.0} us a moment", sum(0), sum(1), sum(2), sum(3), near * 100.0, cost * 1e6);
+        }
     }
 
     /// How he and the others get about: what they bump into, and how often it's the same thing again inside 15 seconds, doing as they
@@ -1886,7 +2078,8 @@ mod tests {
     #[ignore = "measures"]
     fn what_it_costs() {
         let ask = Ask::default();
-        let mut w = World::begin(&crate::park::PARK, &crate::park::GROUND, moment(495_000), ask);
+        let n = std::env::var("PMS_SKATE_CREWS").ok().and_then(|v| v.parse().ok()).unwrap_or(CREW.len());
+        let mut w = World::begin_with(&crate::park::PARK, &crate::park::GROUND, moment(495_000), ask, &CREW[..n]);
         let mut spent = [0.0f64; 8];
         let (mut many, mut all) = (0.0, Vec::new());
         for _ in 0..330 * RATE {

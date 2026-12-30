@@ -6,6 +6,8 @@ pub mod activity;
 pub mod cartridges;
 pub mod config;
 pub mod cores;
+pub mod crab;
+mod cooker;
 mod layers;
 pub mod crash;
 pub mod daemon;
@@ -18,10 +20,15 @@ pub mod games;
 mod expr;
 mod feed;
 mod hotmic;
+pub mod others;
+pub mod outage;
+pub mod package;
 pub mod iss;
 mod lastrun;
 pub mod leaks;
 pub mod meters;
+mod mice;
+pub mod microwave;
 pub mod net;
 mod nvml;
 pub mod signing;
@@ -30,27 +37,40 @@ mod load;
 pub mod parts;
 mod money;
 mod pimpcast;
+mod ph1;
+mod shop;
+mod pipes;
+pub(crate) mod playing;
 pub mod pressure;
 pub mod problem;
 pub mod procs;
 pub mod relay;
+pub mod rehearsal;
 pub mod rock;
 pub mod sandbox;
 pub mod streamlink;
 pub mod tops;
+pub mod handover;
 pub mod supervisor;
+pub mod switching;
+pub mod trouble;
 pub mod tv;
 pub mod twatch;
 pub mod wads;
 pub mod notices;
 #[cfg(test)]
 mod speaks;
+mod surfaces;
+mod pimper;
 pub mod studio;
+pub mod stuck;
 pub mod novideo;
 mod toasts;
 mod tray;
+pub mod unpack;
 pub mod update;
 pub mod version;
+pub mod versions;
 pub mod watchdog;
 pub mod weather;
 
@@ -84,12 +104,18 @@ pub fn log_to_file() {
     LOG_TO_FILE.store(true, Ordering::Release);
 }
 
-/// A line another process of ours logged (the studio, on its stderr), already stamped and redacted there: into this one's log, as it is.
-pub fn log_line(line: &str) {
-    eprintln!("{line}");
-    if LOG_TO_FILE.load(Ordering::Acquire) {
-        pms_tap::logfile::append(pms_tap::logfile::Log::Daemon, &pms_tap::logfile::redact(line));
-    }
+/// The longest line of a helper's the log takes, in characters.
+const HELPERS_LINE: usize = 1000;
+
+/// A line `who`, a helper, logged on its stderr: into this process's log, stamped here and saying whose it is, so that none passes for
+/// this one's own. (And redacted here: a sandbox isn't told where the user's folder is, so what's in it can't leave their name out.)
+pub(crate) fn log_line(who: &str, line: &str) {
+    log(format!("[{who}] {}", pipes::clipped(unstamped(line), HELPERS_LINE)));
+}
+
+/// `line` without the time it starts with, as `log` writes one, if it does.
+fn unstamped(line: &str) -> &str {
+    line.split_once(' ').filter(|(time, _)| time.len() == 24 && time.ends_with('Z') && time.as_bytes()[10] == b'T').map_or(line, |(_, said)| said)
 }
 
 pub fn log(msg: impl AsRef<str>) {
@@ -695,7 +721,15 @@ fn windows_languages() -> &'static [String] {
 
 #[cfg(test)]
 mod shown_tests {
-    use super::shown_with;
+    use super::{shown_with, unstamped};
+
+    #[test]
+    fn a_helpers_line_loses_the_time_it_says() {
+        assert_eq!(unstamped("2026-01-02T03:04:05.678Z studio: the TVs"), "studio: the TVs");
+        for whole in ["studio: the TVs", "a panic", "", "2026-01-02 the TVs", "ééééééééééééZ x"] {
+            assert_eq!(unstamped(whole), whole);
+        }
+    }
 
     #[test]
     fn paths_go_by_their_folders_names() {

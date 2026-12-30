@@ -108,9 +108,7 @@ fn the_graphics_card_draws_him_as_solid_does_and_a_plate_is_the_park_drawn_whole
 /// (WARP) draws it, atlas and probes and all, as solid does: within the bumps' tolerance, every picture its own.
 #[test]
 fn with_global_illumination_the_card_and_a_plate_draw_the_park_as_solid_does() {
-    let sun = |t: i64| super::super::moon::Sky::at(t as f64 / 1000.0, EARTH).sun[1];
-    let from = 1_797_431_290_000i64;
-    let night = (0..2000).map(|h| from + h * 3_600_000).find(|t| sun(*t) < -0.3).expect("a night");
+    let night = when(true);
     let sc = Sc::new(320, 240);
     let fine = |shot: &Shot| super::super::fine::drawing(Some((85, 48)), || draw(&sc, shot).px);
     let mut shots = a_shot_of_each();
@@ -118,7 +116,7 @@ fn with_global_illumination_the_card_and_a_plate_draw_the_park_as_solid_does() {
     shots.reverse();
     gi::tests::trying(true);
     let bad = super::super::earth::at(night, || {
-        gi::tests::install(gi::tests::baked(&super::super::moon::light_at(night, EARTH)).1);
+        gi::tests::install(gi::tests::baked(&super::super::moon::light_at(night)).1);
         let mut bad = Vec::new();
         forget();
         let whole: Vec<Vec<Rgb>> = shots
@@ -215,14 +213,12 @@ pub(super) fn in_the_dark(turn: f32) -> [(&'static str, Shot); 2] {
 /// them off), the graphics card (WARP) drawing it as solid does.
 #[test]
 fn his_helmet_lamps_light_the_dark() {
-    let sun = |t: i64| super::super::moon::Sky::at(t as f64 / 1000.0, EARTH).sun[1];
-    let from = 1_797_431_290_000i64;
-    let night = (0..2000).map(|h| from + h * 3_600_000).find(|t| sun(*t) < -0.3).expect("a night");
+    let night = when(true);
     let sc = Sc::new(320, 240);
     let fine = |shot: &Shot| super::super::fine::drawing(Some((85, 48)), || draw(&sc, shot).px);
     gi::tests::trying(true);
     let bad = super::super::earth::at(night, || {
-        let light = super::super::moon::light_at(night, EARTH);
+        let light = super::super::moon::light_at(night);
         let baked = gi::tests::baked(&light).1;
         let mut bad = Vec::new();
         for (name, shot) in in_the_dark(0.0) {
@@ -272,13 +268,11 @@ fn his_helmet_lamps_light_the_dark() {
 #[ignore = "writes pictures somewhere to look at"]
 fn lamps_pictures() {
     let Some(out) = out_dir() else { return };
-    let sun = |t: i64| super::super::moon::Sky::at(t as f64 / 1000.0, EARTH).sun[1];
-    let from = 1_797_431_290_000i64;
-    let night = (0..2000).map(|h| from + h * 3_600_000).find(|t| sun(*t) < -0.3).expect("a night");
+    let night = when(true);
     let sc = Sc::new(480, 360);
     gi::tests::trying(true);
     let pics = super::super::earth::at(night, || {
-        gi::tests::install(gi::tests::baked(&super::super::moon::light_at(night, EARTH)).1);
+        gi::tests::install(gi::tests::baked(&super::super::moon::light_at(night)).1);
         let mut pics = Vec::new();
         for (_, shot) in in_the_dark(0.0) {
             forget();
@@ -383,6 +377,20 @@ fn a_combo_is_said_by_name_and_every_name_fits_a_set_in_every_language() {
     }
 }
 
+/// "WAVE BACK" is for the station going over the house of whoever's watching: not for the same wave at a flush.
+#[test]
+fn hes_waving_at_the_station_only_while_its_going_over() {
+    // Here and there in his rounds, asked once he's been seen without: he may be away, or have his hands full.
+    let waves = |ask: fn(i64) -> Ask| {
+        (0..6).map(|n| FROM + n * 21_000).any(|from| {
+            Moment::live(from - 100, Ask::default(), None, None);
+            (from..from + 15_000).step_by(100).any(|ms| Moment::live(ms, ask(from), None, None).waving())
+        })
+    };
+    assert!(waves(|at| Ask { over: Some(at), ..Ask::default() }));
+    assert!(!waves(|at| Ask { flush: Some(at), ..Ask::default() }));
+}
+
 /// What he makes counts up, and a flush banks it and begins another.
 #[test]
 fn a_flush_banks_the_session() {
@@ -426,10 +434,11 @@ fn sheet(frames: &[Vec<Rgb>], w: usize, h: usize, cols: usize) -> (Vec<u8>, usiz
     (px, sw, sh)
 }
 
-/// A night, or a day, at the park, near the moment the tests begin from.
-fn when(night: bool) -> i64 {
-    let sun = |t: i64| super::super::moon::Sky::at(t as f64 / 1000.0, EARTH).sun[1];
-    (0..2000).map(|h| 1_797_431_290_000i64 + h * 3_600_000).find(|t| if night { sun(*t) < -0.3 } else { sun(*t) > 0.45 }).expect("a night or a day")
+/// A night, or a day, at the park, near the moment the tests begin from: well after the Sun's down, or when it's highest that month.
+pub(super) fn when(night: bool) -> i64 {
+    let sun = |t: &i64| super::super::moon::Sky::at(*t as f64 / 1000.0).sun[1];
+    let mut hours = (0..30 * 24).map(|h| 1_797_431_290_000i64 + h * 3_600_000);
+    if night { hours.find(|t| sun(t) < -0.08) } else { hours.max_by(|a, b| sun(a).total_cmp(&sun(b))) }.expect("a night or a day")
 }
 
 /// The main program as its feed has it, a picture after another, for looking at: raw RGB, 640 by 480, onto `PMS_SKATE_OUT`/film.rgb,
@@ -437,6 +446,7 @@ fn when(night: bool) -> i64 {
 /// global illumination at night (or by day: `PMS_SKATE_DAY`), seen as `PMS_SKATE_CAM` says (`chase`, `filmer`, `orbit`, `home`, or
 /// the park's own choice), or from where `PMS_SKATE_VIEW` says, held (`ex,ey,ez,lx,ly,lz,fov`: the eye, what it looks at, the field
 /// of view); `PMS_SKATE_GO`, the clock his mood and what he's to answer are read from: `lost`, `went`, `mug`.
+/// With `PMS_SKATE_TRIP`, from when a school trip sets off instead.
 /// Drawn on this PC's graphics card, or with `PMS_SKATE_SLOW` by solid.
 /// `PMS_SKATE_OUT=... cargo test --release -p pms --lib skate_film -- --ignored --nocapture`.
 #[test]
@@ -447,6 +457,7 @@ fn skate_film() {
     let number = |name: &str, or: f64| std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(or);
     let (from, secs, fps) = (number("PMS_SKATE_FROM", 0.0), number("PMS_SKATE_SECS", 10.0), number("PMS_SKATE_FPS", 60.0));
     let began = (FROM.div_euclid(165_000) + number("PMS_SKATE_ROUND", 0.0) as i64) * 165_000 + (from * 1000.0) as i64;
+    let began = if std::env::var_os("PMS_SKATE_TRIP").is_some() { super::trip::next(FROM) + (from * 1000.0) as i64 } else { began };
     let held = match std::env::var("PMS_SKATE_CAM").as_deref() {
         Ok("chase") => Some(cam::Shoot::Chase),
         Ok("filmer") => Some(cam::Shoot::Filmer),
@@ -466,6 +477,7 @@ fn skate_film() {
             _ => Mood::Fine,
         },
         went: (go == "went").then_some(began),
+        over: (go == "over").then_some(began),
         ..Ask::default()
     };
     let night = std::env::var_os("PMS_SKATE_DAY").is_none();
@@ -474,13 +486,13 @@ fn skate_film() {
     frame_at(began - 500, &Ask::default());
     gi::tests::trying(true);
     let title = super::super::feed::TITLE;
-    let stats = look::Stats { waste: Some(81), drink: Some(67), processor: Some((super::super::DISTILLING, look::Span::Hours(5))), signal: Some(true), flush: Some(look::Flush::Ago(look::Span::Hours(3))), clock: Some(16 * 60 + 40), spot: None };
+    let stats = look::Stats { waste: Some(81), drink: Some(67), processor: Some((super::super::DISTILLING, look::Span::Hours(5))), signal: Some(true), flush: Some(look::Flush::Ago(look::Span::Hours(3))), miles: None, clock: Some(16 * 60 + 40), spot: None };
     let sc = Sc::new(640, 480);
     let mut film = std::io::BufWriter::new(std::fs::File::create(out.join("film.rgb")).unwrap());
     let surface = std::env::var_os("PMS_SKATE_SLOW").is_none().then(|| pms_draw::straight::hardware().ok()).flatten();
     let mut gpu = surface.map(|d| Box::new(super::super::gpu::renderer_on(d)));
     super::super::earth::at(sky, || {
-        gi::tests::install(gi::tests::baked(&super::super::moon::light_at(sky, EARTH)).1);
+        gi::tests::install(gi::tests::baked(&super::super::moon::light_at(sky)).1);
         for k in 0..(secs * fps) as i64 {
             let ms = began + (k as f64 * 1000.0 / fps) as i64;
             let scene = Scene { skate: Moment { ms, live: true, ..Moment::live(ms, ask, None, None) }, onair: Some(look::OnAir { words: "LIVE".into(), tone: look::Tone::Live, dot: true }), stats: stats.clone(), ..look::tests::live(42.0) };
@@ -492,7 +504,7 @@ fn skate_film() {
                         let mut shot = Shot::of(frame_at(ms, &ask), ms);
                         shot.view = match (held, view) {
                             (_, Some(v)) => v,
-                            (Some(shoot), None) => cam::View::held(&shot.park, shoot, shot.t),
+                            (Some(shoot), None) => cam::View::held(&shot.park, shoot, shot.t, tip_now()),
                             (None, None) => unreachable!(),
                         };
                         for (to, c) in px.as_chunks_mut::<4>().0.iter_mut().zip(&draw(&sc, &shot).px) {
@@ -528,7 +540,7 @@ fn close_ups() {
     let surface = pms_draw::straight::hardware().ok();
     let mut gpu = surface.map(|d| Box::new(super::super::gpu::renderer_on(d)));
     let pics = super::super::earth::at(sky, || {
-        gi::tests::install(gi::tests::baked(&super::super::moon::light_at(sky, EARTH)).1);
+        gi::tests::install(gi::tests::baked(&super::super::moon::light_at(sky)).1);
         let mid = |ms: i64| pms_skate::world::mid(&frame_at(ms, &ask).people[0]);
         (0..32)
             .map(|k| {
@@ -555,31 +567,52 @@ fn close_ups() {
     write_png(&out.join("close.png"), w, h, &px);
 }
 
-/// The park from wherever `PMS_SKATE_VIEWS` says (`name=ex,ey,ez,lx,ly,lz,fov[,ms]`, `;` between them: the eye, what it looks at,
-/// the field of view, and how many seconds on from the tests' moment), on the card (640 by 480, its fonts and detail), lit
-/// by global illumination, by night and by day (`PMS_SKATE_WHEN`: `night`, `day` or both), into `PMS_SKATE_OUT` as
-/// `view-<name>-<when>.png`. For looking at the park, the city and the road from where a camera never goes. With `PMS_SKATE_CARD`
-/// set, this PC's graphics card draws them, as the pop-out's would be.
+/// The park from wherever `PMS_SKATE_VIEWS` says, 640 by 480 and lit by a bake, into `PMS_SKATE_OUT` as `view-<name>-<when>.png`. Views, `;`
+/// between them: `name=ex,ey,ez,lx,ly,lz,fov[,secs]` (the eye, what it looks at, the field of view, seconds on from the tests' moment);
+/// `name=home`, the home shot; `name=up9`, the look up at an eclipse, 9 s into it; `name=trip99`, a school trip, 99 s in; `name=new2`, as the third thing that's sold is shown to its buyer. `PMS_SKATE_WHEN`: `night`, `day` or `both`; or
+/// `PMS_SKATE_AT`: `name=ms since 1970`, `,` between them. `PMS_BOUGHT`: with everything that's sold. `PMS_SKATE_CARD`: drawn by the graphics
+/// card, as the pop-out's is.
 #[test]
 #[ignore = "draws what it's asked to, for looking at"]
 fn views() {
     let Some(out) = out_dir() else { return };
     let Ok(views) = std::env::var("PMS_SKATE_VIEWS") else { return };
+    if std::env::var_os("PMS_BOUGHT").is_some() {
+        let long = |ms: i64| pms_screen::now_ms() as i64 - ms;
+        crate::shop::stocked(crate::shop::Stock { has: u32::MAX, out: 0, when: [long(60_000), long(9 * 47 * 60_000), 0, 0, 0] });
+    }
     let whens = std::env::var("PMS_SKATE_WHEN").unwrap_or_else(|_| "night,day".into());
-    for (name, when) in [("night", true), ("day", false)] {
-        if !whens.contains(name) {
-            continue;
-        }
-        let when = self::when(when);
+    let ats: Vec<(String, i64)> = match std::env::var("PMS_SKATE_AT") {
+        Ok(v) => v.split(',').map(|a| a.split_once('=').expect("name=ms")).map(|(n, t)| (n.to_string(), t.parse().expect("ms"))).collect(),
+        Err(_) => [("night", true), ("day", false)].into_iter().filter(|(n, _)| whens.contains(n)).map(|(n, w)| (n.to_string(), self::when(w))).collect(),
+    };
+    for (name, when) in ats {
+        let sky = super::super::moon::Sky::at(when as f64 / 1000.0);
+        let way = |v: V3| (v[1].asin().to_degrees(), v[0].atan2(v[2]).to_degrees());
+        println!("{name}: Earth {:.1?} (up, round), {:.2} full; the Sun {:.1?}", way(sky.earth), sky.full, way(sky.sun));
         gi::tests::trying(true);
         super::super::earth::at(when, || {
-            gi::tests::install(gi::tests::baked(&super::super::moon::light_at(when, EARTH)).1);
+            gi::tests::install(gi::tests::baked(&super::super::moon::light_at(when)).1);
             for v in views.split(';').filter(|v| !v.trim().is_empty()) {
                 let (label, spec) = v.split_once('=').expect("name=spec");
-                let n: Vec<f32> = spec.split(',').map(|x| x.trim().parse().expect("a number")).collect();
-                let ms = FROM + n.get(7).map_or(0, |m| (*m * 1000.0) as i64);
+                // `home`: the home shot, with him at his spot.
+                let new: Option<usize> = spec.strip_prefix("new").and_then(|n| n.parse().ok());
+                let trip: Option<f32> = spec.strip_prefix("trip").and_then(|n| n.parse().ok());
+                let up: Option<f32> = spec.strip_prefix("up").and_then(|n| n.parse().ok());
+                let n: Vec<f32> = if spec == "home" || new.is_some() || up.is_some() || trip.is_some() { vec![0.0; 7] } else { spec.split(',').map(|x| x.trim().parse().expect("a number")).collect() };
+                let ms = if spec == "home" { at_home(FROM) } else { FROM + n.get(7).map_or(0, |m| (*m * 1000.0) as i64) };
+                let ms = trip.map_or(ms, |t| super::trip::next(FROM) + (t * 1000.0) as i64);
                 let mut shot = playing(ms);
-                shot.view = cam::View { shoot: cam::Shoot::Orbit, eye: [n[0], n[1], n[2]], look: [n[3], n[4], n[5]], fov: n[6], roll: 0.0, fish: 0.0 };
+                shot.view = if spec == "home" { cam::View::home(tip_now()) } else { cam::View { shoot: cam::Shoot::Orbit, eye: [n[0], n[1], n[2]], look: [n[3], n[4], n[5]], fov: n[6], roll: 0.0, fish: 0.0 } };
+                if let Some(into) = up {
+                    shot.view = cam::View::eclipse(sky.earth, into);
+                }
+                if let Some(view) = trip.and_then(|_| super::trip::watching(ms, mid(&shot.park.people[0]))) {
+                    shot.view = view;
+                }
+                if let Some(n) = new {
+                    shot.view = super::bought::opening(super::bought::PLACES[n].0, 0.0);
+                }
                 forget();
                 let mut gpu = std::env::var_os("PMS_SKATE_CARD").and_then(|_| pms_draw::straight::hardware().ok()).map(|w| Box::new(super::super::gpu::renderer_on(w)));
                 let px = if gpu.is_some() { super::super::gpu::drawing_with(&mut gpu, || picture(&shot, 640, 480, true)) } else { picture(&shot, 640, 480, true) };
@@ -834,7 +867,7 @@ fn ptv_first_moments() {
         skate: Moment { ms: ms + i64::from(done) * 40, live: true, ..Moment::default() },
         working: Some((done, at, if done < 50 { gi::Device::Card } else { gi::Device::Processor(1, 4) })),
         onair: Some(look::OnAir { words: "LIVE".into(), tone: look::Tone::Live, dot: true }),
-        stats: look::Stats { waste: Some(81), drink: Some(67), processor: None, signal: Some(true), flush: None, clock: Some(925), spot: None },
+        stats: look::Stats { waste: Some(81), drink: Some(67), processor: None, signal: Some(true), flush: None, miles: None, clock: Some(925), spot: None },
         ..look::tests::live(57.0)
     };
     let scenes = [made(0), made(55), made(90), lit(4, gi::At::Ready), lit(38, gi::At::Bounce(1)), lit(100, gi::At::Done)];

@@ -1446,7 +1446,7 @@ mod tests {
     fn base_scene() -> Scene {
         use crate::lang::ptv as p;
         use look::{Flush, OnAir, Span, Stats, Tone, Trend};
-        let stats = Stats { waste: Some(81), drink: Some(67), processor: Some((super::super::DISTILLING, Span::Hours(5))), signal: Some(true), flush: Some(Flush::Ago(Span::Hours(3))), clock: Some(16 * 60 + 40), spot: None };
+        let stats = Stats { waste: Some(81), drink: Some(67), processor: Some((super::super::DISTILLING, Span::Hours(5))), signal: Some(true), flush: Some(Flush::Ago(Span::Hours(3))), miles: None, clock: Some(16 * 60 + 40), spot: None };
         Scene { level: 57.0, words: "57%".into(), bubbles: true, trend: Some(Trend::Up), onair: Some(OnAir { words: p::LIVE.t().into(), tone: Tone::Live, dot: true }), stats, ..Scene::default() }
     }
 

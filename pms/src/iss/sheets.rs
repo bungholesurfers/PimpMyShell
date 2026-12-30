@@ -121,7 +121,7 @@ fn makes() -> Vec<(String, i64, Make)> {
 
 /// The main program's base: the tank 57% and going up, the urine processor distilling, everything live.
 fn base() -> Scene {
-    let stats = Stats { waste: Some(81), drink: Some(67), processor: Some((DISTILLING, Span::Hours(5))), signal: Some(true), flush: Some(Flush::Ago(Span::Hours(3))), clock: Some(15 * 60 + 25), spot: None };
+    let stats = Stats { waste: Some(81), drink: Some(67), processor: Some((DISTILLING, Span::Hours(5))), signal: Some(true), flush: Some(Flush::Ago(Span::Hours(3))), miles: None, clock: Some(15 * 60 + 25), spot: None };
     let live = OnAir { words: p::LIVE.t().into(), tone: Tone::Live, dot: true };
     Scene { level: 57.0, words: "57%".into(), bubbles: true, trend: Some(Trend::Up), onair: Some(live), stats, ..Scene::default() }
 }

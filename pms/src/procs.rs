@@ -357,7 +357,7 @@ fn time_of(cycles: u64) -> Option<u64> {
 }
 
 /// Where the program a process runs is. None if it can't be asked.
-fn program(pid: u32) -> Option<std::path::PathBuf> {
+pub(crate) fn program(pid: u32) -> Option<std::path::PathBuf> {
     use windows::Win32::System::Threading::{PROCESS_NAME_WIN32, QueryFullProcessImageNameW};
     unsafe {
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
@@ -382,7 +382,8 @@ fn belongs(program: &std::path::Path, started: u64, parent_started: u64, folders
 
 /// The folders PimpMyShell's programs are in: its own, and where it keeps what it fetched.
 fn folders() -> Vec<std::path::PathBuf> {
-    let own = std::env::current_exe().ok().and_then(|exe| exe.parent().map(std::path::Path::to_path_buf));
+    // (The installed folder has the other versions' under it.)
+    let own = crate::versions::Place::here().map(|p| p.base);
     own.into_iter().chain([pms_tap::data_dir()]).collect()
 }
 

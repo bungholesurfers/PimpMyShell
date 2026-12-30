@@ -22,7 +22,8 @@ pub(crate) mod component;
 pub(crate) mod composite;
 pub(crate) mod console;
 pub(crate) mod fonts;
-mod pace;
+pub(crate) mod motion;
+pub(crate) mod pace;
 pub(crate) mod pic;
 pub(crate) mod safe;
 pub(crate) mod sans;
@@ -85,23 +86,27 @@ impl Input {
 
 /// What the card round a feed coming in on `input` says that doesn't change while it does, a line each (`pimper\t<what>\t<says>`,
 /// for the TAP's pimper.rs): its title, its menus, its address bar's name and what's in it (the device it comes in on), its words
-/// for playing, connecting, stopped, paused and live; and which input it is.
+/// for playing, connecting, stopped, paused and live, and what its pin does; and which input it is.
 pub(crate) fn card_words(input: Input) -> String {
     let mut s = String::new();
-    for (what, says) in [("title", t::TITLE), ("address", t::ADDRESS), ("playing", t::PLAYING), ("connecting", t::CONNECTING), ("stopped", t::STOPPED), ("paused", t::PAUSED), ("live", t::LIVE)] {
+    for (what, says) in [("title", t::TITLE), ("address", t::ADDRESS), ("playing", t::PLAYING), ("connecting", t::CONNECTING), ("stopped", t::STOPPED), ("paused", t::PAUSED), ("live", t::LIVE), ("pin", t::PIN)] {
         s.push_str(&format!("pimper\t{what}\t{}\n", says.t()));
     }
     s.push_str(&format!("pimper\tmenu\t{}\n", t::MENU.t().split_whitespace().collect::<Vec<_>>().join("\t")));
     s.push_str(&format!("pimper\tsource\t{}\n", input.device()));
     s.push_str(&format!("pimper\tinput\t{}\n", input.said()));
+    // What its window's been fitted with (shop/), which the taskbar sees to.
+    if crate::shop::lowered() {
+        s.push_str("pimper\thydraulics\t1\n");
+    }
     // Its View menu: the signals, and which is on (analog.rs).
     s.push_str(&analog::card_words());
     s
 }
 
-/// What the card says about what's playing: the clip that's on, for its title bar.
+/// What the card says about what's playing: the clip that's on, for its title bar. (On one line: a song's title is whatever its player says.)
 pub(crate) fn about(clip: &str) -> String {
-    format!("pimper\tclip\t{clip}\n")
+    format!("pimper\tclip\t{}\n", clip.replace(['\r', '\n', '\t'], " "))
 }
 
 /// And the bit rate in its status bar: how much the player's reading a second of the pictures that come in (thread.rs's
@@ -138,6 +143,7 @@ mod tests {
         assert_eq!(about_console("FREEDOOM"), about_console("FREEDOOM"));
         assert!(about_console("").starts_with(&format!("pimper\tclip\t{}\n", t::CLIP_CONSOLE.t())));
         assert_eq!(about("BAD MONEY"), "pimper\tclip\tBAD MONEY\n");
+        assert_eq!(about("a\nsong\tof two lines"), "pimper\tclip\ta song of two lines\n");
         // Its bit rate, in thousands, and from ten thousand in millions.
         assert_eq!(rate(270), format!("pimper\trate\t{}\n", t::KBPS.with(&[("n", &270)])));
         assert_eq!(rate(589_824), format!("pimper\trate\t{}\n", t::MBPS.with(&[("n", &590)])));

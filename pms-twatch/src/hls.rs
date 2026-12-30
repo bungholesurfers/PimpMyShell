@@ -17,6 +17,7 @@
 pub struct Variant {
     /// Bits a second, as the master playlist says: what the daemon's told and tells, `rate` and `cap`.
     pub bandwidth: u32,
+    pub width: u32,
     pub height: u32,
     /// Its formats, as an RFC 6381 list: what MSE is told it'll be given.
     pub codecs: String,
@@ -33,11 +34,11 @@ pub fn variants(master: &str, base: &str) -> Vec<Variant> {
         let Some(tags) = line.strip_prefix("#EXT-X-STREAM-INF:") else { continue };
         let Some(url) = lines.by_ref().find(|l| !l.is_empty() && !l.starts_with('#')) else { break };
         let bandwidth = attribute(tags, "BANDWIDTH").and_then(|b| b.parse().ok());
-        let height = attribute(tags, "RESOLUTION").and_then(|r| r.split_once('x')).and_then(|(_, h)| h.parse().ok());
-        if let (Some(bandwidth), Some(height)) = (bandwidth, height) {
+        let size = attribute(tags, "RESOLUTION").and_then(|r| r.split_once('x')).and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)));
+        if let (Some(bandwidth), Some((width, height))) = (bandwidth, size) {
             let codecs = attribute(tags, "CODECS").unwrap_or("avc1.4D401F,mp4a.40.2").to_string();
-            let frames_a_second = attribute(tags, "FRAME-RATE").and_then(|f| f.parse().ok()).filter(|f: &f32| *f > 0.0).unwrap_or(30.0);
-            out.push(Variant { bandwidth, height, codecs, frames_a_second, url: resolve(base, url) });
+            let frames_a_second = attribute(tags, "FRAME-RATE").and_then(|f| f.parse().ok()).filter(|f: &f32| *f > 0.0 && f.is_finite()).unwrap_or(30.0);
+            out.push(Variant { bandwidth, width, height, codecs, frames_a_second, url: resolve(base, url) });
         }
     }
     out.sort_by_key(|v| v.bandwidth);
@@ -47,7 +48,7 @@ pub fn variants(master: &str, base: &str) -> Vec<Variant> {
 /// A rendition's media playlist, as it is now.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Media {
-    /// The longest a segment may be, in seconds: how often it's worth looking again.
+    /// The longest a segment may be, in seconds.
     pub target: f32,
     pub segments: Vec<Segment>,
     /// It's over: nothing more will come.
@@ -81,12 +82,12 @@ pub fn media(text: &str, base: &str) -> Option<Media> {
         if let Some(n) = line.strip_prefix("#EXT-X-MEDIA-SEQUENCE:") {
             sequence = n.trim().parse().unwrap_or(0);
         } else if let Some(t) = line.strip_prefix("#EXT-X-TARGETDURATION:") {
-            out.target = t.trim().parse().unwrap_or(2.0);
+            out.target = t.trim().parse().ok().filter(|t: &f32| t.is_finite()).unwrap_or(2.0);
         } else if let Some(tags) = line.strip_prefix("#EXT-X-MAP:") {
             map = attribute(tags, "URI").map(|u| resolve(base, u));
         } else if let Some(rest) = line.strip_prefix("#EXTINF:") {
             let (seconds, name) = rest.split_once(',').unwrap_or((rest, ""));
-            duration = seconds.trim().parse().ok();
+            duration = seconds.trim().parse().ok().filter(|s: &f32| s.is_finite() && *s >= 0.0);
             title = name.trim().to_string();
         } else if line == "#EXT-X-DISCONTINUITY" {
             discontinuity = true;
@@ -199,7 +200,7 @@ mod tests {
     #[test]
     fn renditions_come_lowest_first_with_a_picture_and_whole_addresses() {
         let v = variants(MASTER, "https://usher.example/api/channel/hls/x.m3u8?token=1");
-        assert_eq!(v.iter().map(|v| (v.bandwidth, v.height)).collect::<Vec<_>>(), [(216299, 160), (1327200, 480), (8042999, 1080)], "the audio-only one left out");
+        assert_eq!(v.iter().map(|v| (v.bandwidth, v.width, v.height)).collect::<Vec<_>>(), [(216299, 284, 160), (1327200, 852, 480), (8042999, 1920, 1080)], "the audio-only one left out");
         assert_eq!(v[1].url, "https://usher.example/api/channel/hls/480p.m3u8", "relative to the master's folder, not its query");
         assert_eq!(v[0].url, "https://host.example/v1/playlist/bbb.m3u8");
         assert_eq!(v[0].codecs, "avc1.4D400C,mp4a.40.2");

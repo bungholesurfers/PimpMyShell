@@ -1,5 +1,5 @@
 //! The pictures in PTV's notifications (the TAP's scene.rs): the planets, Mercury to Neptune, a planet that's an eight ball,
-//! two small planets from before there were the real ones, and a red and white beach ball that turns. Each is drawn here
+//! two small planets from before there were the real ones, a red and white beach ball that turns, and the space station. Each is drawn here
 //! from nothing, a point at a time: a sphere lit from the top left, what's painted on it worked out from where on the sphere
 //! the point is, sixteen samples to a pixel. They're shown at a quarter of the size they're drawn, a planet 8 to 22 pixels
 //! across on something nearly black, so each has to be itself at a glance: by its color first, then by one or two big
@@ -343,12 +343,38 @@ pub fn saturn(w: u32, h: u32) -> Result<Vec<u8>, String> {
     })
 }
 
+/// The space station, from below, as it's drawn small everywhere: its truss across, four gold wings at each end of it, its modules
+/// down the middle.
+pub fn station(size: u32) -> Result<Vec<u8>, String> {
+    let s = size as f32 / 80.0;
+    let within = |v: f32, lo: f32, hi: f32| (lo..hi).contains(&v);
+    picture(size, size, |x, y| {
+        let (x, y) = ((x / s - 40.0).abs(), y / s - 40.0);
+        let color = if within(x, 0.0, 5.0) && within(y, -17.0, 17.0) {
+            // The modules: round, so lighter along the middle, with a seam or two.
+            let seam = within(y.rem_euclid(11.0), 0.0, 1.2);
+            mix(hex(0xF6_F6_F2), hex(0xA8_AE_B8), (x / 5.0).powi(2) + if seam { 0.5 } else { 0.0 })
+        } else if within(y, -2.0, 2.0) && x < 37.0 {
+            hex(0xD2_D6_DE)
+        } else if (within(x, 15.0, 23.0) || within(x, 28.0, 36.0)) && within(y.abs(), 5.0, 30.0) {
+            // The wings, a dark line down each and across every so often.
+            let middle = if x < 25.0 { 19.0 } else { 32.0 };
+            let line = (x - middle).abs() < 0.7 || (y.abs() - 5.0).rem_euclid(6.0) < 0.9;
+            if line { hex(0x7A_52_1C) } else { hex(0xE2_A2_3C) }
+        } else {
+            return NONE;
+        };
+        [color[0], color[1], color[2], 1.0]
+    })
+}
+
 /// Every picture, by the name of its file: what the daemon ships and the TAP shows (its scene.rs has the names it uses).
 /// The ball by itself is the first of its frames: what's shown where its turning can't be.
 pub fn all() -> Result<Vec<(&'static str, Vec<u8>)>, String> {
     let mut all = vec![("ptv-saturn.png", saturn(160, 96)?), ("ptv-eight.png", eight(64)?), ("ptv-ball.png", ball(80)?)];
     all.extend([("ptv-mercury.png", mercury(32)?), ("ptv-venus.png", venus(44)?), ("ptv-mars.png", mars(40)?), ("ptv-jupiter.png", jupiter(88)?), ("ptv-uranus.png", uranus(56)?), ("ptv-neptune.png", neptune(56)?)]);
     all.extend(BALL_FRAMES.into_iter().zip(ball_frames(80, BALL_FRAMES.len() as u32)?));
+    all.push(("ptv-station.png", station(80)?));
     Ok(all)
 }
 
@@ -392,7 +418,7 @@ mod tests {
         let sizes: Vec<(&str, u32, u32)> = all.iter().map(|(name, png)| (*name, tiny_skia::Pixmap::decode_png(png).unwrap())).map(|(name, p)| (name, p.width(), p.height())).collect();
         let planets = [("ptv-saturn.png", 160, 96), ("ptv-eight.png", 64, 64), ("ptv-ball.png", 80, 80), ("ptv-mercury.png", 32, 32), ("ptv-venus.png", 44, 44), ("ptv-mars.png", 40, 40), ("ptv-jupiter.png", 88, 88), ("ptv-uranus.png", 56, 56), ("ptv-neptune.png", 56, 56)];
         let frames: Vec<(&str, u32, u32)> = BALL_FRAMES.iter().map(|name| (*name, 80, 80)).collect();
-        assert_eq!(sizes, [&planets[..], &frames[..]].concat());
+        assert_eq!(sizes, [&planets[..], &frames[..], &[("ptv-station.png", 80, 80)]].concat());
         for (i, name) in BALL_FRAMES.iter().enumerate() {
             assert_eq!(*name, format!("ptv-ball-{i:02}.png"));
         }

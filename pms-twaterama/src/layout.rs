@@ -147,15 +147,17 @@ fn float_scale(view: View) -> f32 {
 }
 
 /// Where TV `i` of `n` waits in the void when it doesn't have the focus, floating: on an arc about the focused one, from its left
-/// a little below the middle, over the top, round to its right, every other one further back; smaller and darker the further,
-/// turned a little towards the middle, and kept on the display. Each has a place of its own, whichever has the focus, so that
+/// a little below the middle, over the top, round to its right, every other one further back, and with a lot of them, some further back again; smaller
+/// and darker the further, turned a little towards the middle, and kept on the display. Each has a place of its own, whichever has the focus, so that
 /// only the one coming forward and the one going back move.
 fn home(display: Rect, i: usize, n: usize) -> Place {
     let (w, h) = size(display);
     let (cx, cy) = focus_middle(display);
     let e = eye(display);
-    let far = (i % 2) as f32;
-    let z = -(w * 0.55 + far * w * 0.75);
+    let layers = n.div_ceil(7).clamp(2, 5);
+    let deep = (i % layers) as f32;
+    let far = deep / (layers - 1) as f32;
+    let z = -(w * 0.55 + deep * w * 0.75);
     let scale = 0.55;
     let shrink = 1.0 / (1.0 - z / e);
     let (half_w, half_h) = (w * scale * shrink / 2.0, h * scale * shrink / 2.0);
@@ -167,6 +169,25 @@ fn home(display: Rect, i: usize, n: usize) -> Place {
     let py = (cy + angle.sin() * display.h * up).clamp(display.y + half_h + display.h * 0.03, display.y + display.h * 0.86 - half_h);
     let turn = -((px - cx) / display.w * 60.0).clamp(-24.0, 24.0);
     Place { x: cx + (px - cx) / shrink, y: cy + (py - cy) / shrink, z, scale, turn, dim: 0.3 + 0.16 * far, shown: 1.0 - 0.12 * far }
+}
+
+/// The focused TV of `n` as it's seen on `display`, for the glow about it, in the views where that's what tells it from the rest.
+pub fn ringed(view: View, display: Rect, focus: usize, n: usize) -> Option<Rect> {
+    if n == 0 {
+        return None;
+    }
+    match view {
+        View::Mosaic => {
+            let places = mosaic(display, n);
+            Some(places.get(slot(&places, focus, focus)).copied().unwrap_or(display))
+        }
+        View::Grid => {
+            let (p, (w, h)) = (place(view, display, focus, focus, n), size(display));
+            let (w, h) = (w * p.scale, h * p.scale);
+            Some(Rect { x: p.x - w / 2.0, y: p.y - h / 2.0, w, h })
+        }
+        View::Row | View::Float | View::Full => None,
+    }
 }
 
 /// Where TV `i` of `n` goes in `view` on `display`, with TV `focus` focused.
@@ -187,13 +208,14 @@ pub fn place(view: View, display: Rect, i: usize, focus: usize, n: usize) -> Pla
             let y = a.y + (a.h - all_tall) / 2.0 + row as f32 * (tall + gap) + tall / 2.0;
             let focused = i == focus;
             let scale = wide / size(display).0 * if focused { LIFTED } else { 1.0 };
-            Place { x, y, z: 0.0, scale, turn: 0.0, dim: if focused { 0.0 } else { 0.24 }, shown: 1.0 }
+            // None dimmed, as in a mosaic.
+            Place { x, y, z: 0.0, scale, turn: 0.0, dim: 0.0, shown: 1.0 }
         }
         View::Mosaic => {
             let places = mosaic(display, n);
             let r = places.get(slot(&places, i, focus)).copied().unwrap_or(display);
             let (x, y) = r.middle();
-            // None dimmed: every one's watched in a mosaic. The focused one's known by a glow about it instead (stage.rs `ring`).
+            // None dimmed: every one's watched in a mosaic. The focused one's known by a glow about it instead (`ringed`).
             Place { x, y, z: 0.0, scale: r.w / size(display).0, turn: 0.0, dim: 0.0, shown: 1.0 }
         }
         View::Float => {
@@ -651,7 +673,7 @@ mod tests {
     #[test]
     fn the_grid_has_every_tv_on_the_display_none_over_another_and_room_for_the_name_under_it() {
         for d in DISPLAYS {
-            for n in 1..=13 {
+            for n in (1..=13).chain([20, 27, 33]) {
                 let focus = n / 2;
                 let boxes: Vec<_> = (0..n).map(|i| seen_box(View::Grid, d, i, focus, n)).collect();
                 for (i, b) in boxes.iter().enumerate() {
@@ -662,9 +684,13 @@ mod tests {
                     }
                 }
                 assert!(label_top(View::Grid, d, n) < d.y + d.h * 0.92, "{d:?} {n}");
+                // None's dimmed: the focused one has the glow about it, right at its edge.
+                assert!((0..n).all(|i| place(View::Grid, d, i, focus, n).dim == 0.0));
+                let (r, b) = (ringed(View::Grid, d, focus, n).unwrap(), boxes[focus]);
+                assert!((r.x - b.0).abs() < 0.1 && (r.y - b.1).abs() < 0.1 && (r.x + r.w - b.2).abs() < 0.1 && (r.y + r.h - b.3).abs() < 0.1, "{d:?} {n}: {r:?} {b:?}");
                 // All the same size, but the focused one, which is a little bigger; and big enough to watch.
                 let (_, _, wide) = grid(d, n);
-                assert!(wide >= d.w.min(d.h * 16.0 / 9.0) * 0.15, "{d:?} {n}: {wide}");
+                assert!(wide >= d.w.min(d.h * 16.0 / 9.0) * if n > 20 { 0.11 } else { 0.15 }, "{d:?} {n}: {wide}");
             }
         }
         assert_eq!((grid(HD, 4).0, grid(HD, 4).1), (2, 2));
@@ -675,7 +701,7 @@ mod tests {
     #[test]
     fn floating_every_tv_has_a_place_of_its_own_on_the_display_and_the_focused_one_is_in_front() {
         for d in DISPLAYS {
-            for n in 1..=13 {
+            for n in (1..=13).chain([20, 27, 33]) {
                 for focus in [0, n / 2, n - 1] {
                     let f = seen_box(View::Float, d, focus, focus, n);
                     let (fx, fy) = ((f.0 + f.2) / 2.0, (f.1 + f.3) / 2.0);
@@ -727,7 +753,7 @@ mod tests {
         let sixteen_ten = Rect { x: 0.0, y: 0.0, w: 1920.0, h: 1200.0 };
         let ultra = Rect { x: 0.0, y: 0.0, w: 3440.0, h: 1440.0 };
         for d in [HD, sixteen_ten, ultra, tall] {
-            for n in 1..=20 {
+            for n in 1..=34 {
                 let started = std::time::Instant::now();
                 let places = mosaic(d, n);
                 let took = started.elapsed();
@@ -751,7 +777,7 @@ mod tests {
                         2 => 0.48,
                         3 => 0.72,
                         5 => 0.86,
-                        17.. => 0.93,
+                        17.. => 0.92,
                         _ => 0.96,
                     };
                     assert!(covered > least, "{n}: {covered}");

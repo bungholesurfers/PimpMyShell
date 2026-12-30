@@ -440,6 +440,18 @@ mod tests {
     }
 
     #[test]
+    fn with_every_set_staying_put_a_newcomer_goes_only_to_a_new_one() {
+        // As the sets are while Twaterama has every live favorite: each pinned to who it's showing.
+        let stays = |h: &str| Slot { pinned: Some(h.into()), ..slot(Some(h)) };
+        let sets = [stays("c"), stays("d"), stays("e")];
+        let name = |h: &str| Some(h.to_string());
+        let live = names(&["a", "b", "c", "d", "e"]);
+        assert_eq!(assign(&sets, &live), [name("c"), name("d"), name("e")], "nobody's stream is asked for again for a better one");
+        let more: Vec<Slot> = sets.iter().cloned().chain([slot(None), slot(None)]).collect();
+        assert_eq!(assign(&more, &live), [name("c"), name("d"), name("e"), name("a"), name("b")]);
+    }
+
+    #[test]
     fn stepping_goes_round_the_live_favorites() {
         let live = names(&["a", "b", "c"]);
         assert_eq!(step(&live, Some("c"), 1).as_deref(), Some("a"));

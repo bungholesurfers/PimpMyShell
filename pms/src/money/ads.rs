@@ -471,7 +471,7 @@ fn tub(img: &mut Img, b: &Lay, ms: i64, seed: u32) {
             say_landed(img, b, &[t::AD_TUB_1.t()], &slams, t, b.h / 5, 2, [255, 250, 120]);
         }
         TubShot::Quit => {
-            stripes(img, 6 * u, (t / 66) as i32 * 2 * u, [214, 24, 20], [255, 200, 30], 0, b.h);
+            stripes(img, 6 * u, (super::show::steps(t) * (2 * u) as f32) as i32, [214, 24, 20], [255, 200, 30], 0, b.h);
             say_landed(img, b, &[t::AD_TUB_2.t(), t::AD_TUB_3.t()], &slams, t, b.h / 2, 2, WHITE);
         }
         TubShot::Tapes => {
@@ -839,7 +839,7 @@ fn pickotron(img: &mut Img, b: &Lay, ms: i64, _seed: u32) {
             computer(img, w * 0.06, h * 0.9, h * 0.4, 1.0);
             // It's been picking too hard: smoke.
             for i in 0..4 {
-                let k = ((t / 66 + i * 5) % 20) as f32 / 20.0;
+                let k = (super::show::steps(t) + i as f32 * 5.0) % 20.0 / 20.0;
                 oval(img, w * 0.15 + k * w * 0.05, h * 0.5 - k * h * 0.4, h * 0.05 * (1.0 + k), h * 0.04 * (1.0 + k), mix([90, 90, 90], [30, 30, 30], k));
             }
             say_landed(img, b, &[t::AD_CPU_LOGO.t()], &slams, t, b.h * 3 / 10, 2, [80, 255, 120]);
@@ -928,7 +928,7 @@ fn bucket_ad(img: &mut Img, b: &Lay, ms: i64, seed: u32) {
         BeansShot::Years => {
             let gold_now = slams.get(1).is_some_and(|a| t >= *a);
             if gold_now {
-                sunburst(img, w / 2.0, h * 0.6, 12.0, (t / 66) as f32 * 0.04, [255, 196, 40], [230, 120, 20], 0, b.h);
+                sunburst(img, w / 2.0, h * 0.6, 12.0, super::show::steps(t) * 0.04, [255, 196, 40], [230, 120, 20], 0, b.h);
             } else {
                 img.rect_v(0, 0, b.w, b.h, [60, 50, 40], [20, 16, 10]);
             }

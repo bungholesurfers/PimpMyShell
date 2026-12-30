@@ -1,0 +1,25 @@
+# The approval tool: the key a version that installs itself has to be approved with, and the approving (src/main.rs). It's run by
+# hand, and never shipped, nor built or run by GitHub.
+[package]
+name = "pms-approve"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+ed25519-dalek = { version = "=3.0.0", default-features = false, features = ["zeroize"] }
+sha2 = "=0.11.1"
+getrandom = "=0.4.3"
+serde_json = "1"
+# The passphrase's: what the key file is sealed with is made of it slowly (Argon2id), and seals it so that a wrong one, or a byte
+# changed, is noticed (ChaCha20-Poly1305).
+argon2 = { version = "=0.6.0", default-features = false, features = ["alloc", "zeroize"] }
+chacha20poly1305 = { version = "=0.11.0", default-features = false, features = ["alloc", "zeroize"] }
+zeroize = "1.9"
+# To look through the zip that's being approved: every file in it as its list says.
+zip = { version = "9.5", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[target.'cfg(windows)'.dependencies]
+# The passphrase is read from a console, unseen.
+windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_System_Console"] }

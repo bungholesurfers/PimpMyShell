@@ -35,6 +35,8 @@
 //!   never a picture for a set.
 //! - **A flush**, a drain from 30% or more reaching its bottom (plan.rs): FLUSH! under the number while it's still low, for up to a
 //!   quarter of an hour, a homage on a toilet, and a notification unless you've said not (`[iss] notify_flush`).
+//! - **Over your house** (passes.rs): when it can be seen from the place chosen for THC, worked out here from where it is; THC
+//!   forecasts it, he stops and waves, and there's a notification two minutes before unless you've said not (`[iss] notify_pass`).
 //! - **Global illumination** (skate/gi.rs, `[iss] gi`, on unless you say, and a key on the card): the skate park lit as a game
 //!   level of 2000 or so was by radiosity, its lightmaps baked on the processor in the background whenever the light's moved a
 //!   degree (the real Sun, every two hours or so; the lamps are never off); floodlights round the park, the street's
@@ -82,6 +84,7 @@ mod moon;
 mod standby;
 mod mograph;
 mod news;
+pub mod passes;
 pub mod plan;
 mod planets;
 mod reel;
@@ -239,6 +242,8 @@ pub struct Now {
     pub checked: Option<i64>,
     /// Checks in a row that got nothing.
     pub failures: u32,
+    /// The last look was answered, with none of the station's values in it (`NOTHING`): the feed's gone quiet, and nothing's wrong here.
+    pub silent: bool,
     /// Counts the tank's new values: one more, and the main program shows it's new.
     pub seq: u64,
     /// When it was last emptied, as seen here.
@@ -319,7 +324,7 @@ struct Real {
     moved: Option<(bool, i64)>,
 }
 
-static FEED: Mutex<Feed> = Mutex::new(Feed { now: Now { online: false, reading: None, checked: None, failures: 0, seq: 0, flushed: None, empty_at: None, live: false, flashes: Flashes { due: None, shown: None }, moved: None, unpretended: None }, plan: plan::Plan::new(), step: None, news: false, went: None, went_told: None, pretended: None });
+static FEED: Mutex<Feed> = Mutex::new(Feed { now: Now { online: false, reading: None, checked: None, failures: 0, silent: false, seq: 0, flushed: None, empty_at: None, live: false, flashes: Flashes { due: None, shown: None }, moved: None, unpretended: None }, plan: plan::Plan::new(), step: None, news: false, went: None, went_told: None, pretended: None });
 
 /// What the settings say, and whether it's on battery.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -333,19 +338,21 @@ struct Wanted {
     always: bool,
     /// A notification when somebody's gone (`[iss] notify_went`).
     notify_went: bool,
+    /// And when it's about to go over your house (`[iss] notify_pass`).
+    notify_pass: bool,
     /// Global illumination in the skate park (`[iss] gi`).
     gi: bool,
 }
 
 /// Before the settings are known: off, and quiet.
-const QUIET: Wanted = Wanted { bumps: 2, online: false, notify: false, battery: false, always: false, notify_went: false, gi: true };
+const QUIET: Wanted = Wanted { bumps: 2, online: false, notify: false, battery: false, always: false, notify_went: false, notify_pass: false, gi: true };
 static WANTED: Mutex<Wanted> = Mutex::new(QUIET);
 /// Whether the checker's running.
 static RUNNING: AtomicBool = AtomicBool::new(false);
 /// When the last check was begun, for a checker started again not to check again too soon.
 static LAST_TRY: Mutex<Option<Instant>> = Mutex::new(None);
 
-fn unix() -> i64 {
+pub(crate) fn unix() -> i64 {
     #[cfg(test)]
     if let Some(at) = TEST_UNIX.with(std::cell::Cell::get) {
         return at;
@@ -364,9 +371,10 @@ pub fn follow(config: &crate::config::Config, sets: usize, battery: bool) {
     if let Ok(mut w) = WANTED.lock() {
         // It's on unless the settings say, so it only goes online where there's a TV to show it on: with none on the taskbar,
         // nobody's asked for the station's numbers, and nobody's server is asked for them.
-        *w = Wanted { bumps: BUMPS.iter().position(|b| *b == iss.bumps).unwrap_or(0), online: iss.online && sets > 0, notify: iss.notify_flush, battery, always: iss.always_live, notify_went: iss.notify_went, gi: iss.gi };
+        *w = Wanted { bumps: BUMPS.iter().position(|b| *b == iss.bumps).unwrap_or(0), online: iss.online && sets > 0, notify: iss.notify_flush, battery, always: iss.always_live, notify_went: iss.notify_went, notify_pass: iss.notify_pass, gi: iss.gi };
     }
     presence();
+    passes::look_out();
     // Switched on, it looks in the background, whatever the TVs show.
     if switched_on() && !RUNNING.swap(true, Ordering::AcqRel) {
         // Started again should it panic, rather than left "running" with nothing looking.
@@ -565,7 +573,7 @@ fn took(feed: &mut Feed, r: Reading, now: i64, notify: bool) {
     }
     feed.now.reading = Some(r);
     feed.now.checked = Some(now);
-    feed.now.failures = 0;
+    (feed.now.failures, feed.now.silent) = (0, false);
 }
 
 /// A look, or a live poll, that got nothing: once for one that couldn't be reached, three times over for a server that
@@ -574,6 +582,7 @@ fn failed(why: &str) {
     if let Ok(mut feed) = FEED.lock() {
         let before = feed.now.failures;
         feed.now.failures = before.saturating_add(if why.starts_with(REFUSED) { 3 } else { 1 });
+        feed.now.silent = why.starts_with(NOTHING);
         if before == 0 || (before < 3 && feed.now.failures >= 3) {
             crate::log(format!("Number One: no telemetry ({} in a row): {why}", feed.now.failures));
         }
@@ -605,6 +614,9 @@ fn ask(url: &str, patience: Duration) -> Result<String, String> {
 /// alone for longer than when it only couldn't be reached (`failed`).
 const REFUSED: &str = "the server said no: ";
 
+/// What a failure begins with when the server answered and had nothing to say of the station.
+const NOTHING: &str = "an answer with nothing in it";
+
 /// What a session's answer says: its id, if it's a new one, and what it knows now. An error if the session's over or refused.
 fn read(answer: &str, subs: &[(u32, &'static [&'static str], &'static [&'static str])], known: &mut tlcp::Known) -> Result<(Option<String>, bool), String> {
     let (mut id, mut any) = (None, false);
@@ -627,9 +639,12 @@ fn read(answer: &str, subs: &[(u32, &'static [&'static str], &'static [&'static 
 fn check() {
     let subs = tlcp::subscriptions(false);
     let mut known = tlcp::Known::default();
-    match ask(&tlcp::snapshot(), Duration::from_secs(20)).and_then(|a| read(&a, &subs, &mut known)) {
+    let answer = ask(&tlcp::snapshot(), Duration::from_secs(20));
+    let kinds = answer.as_ref().map(|a| tlcp::kinds(a)).unwrap_or_default();
+    match answer.and_then(|a| read(&a, &subs, &mut known)) {
         Ok(_) if !known.is_empty() => answered(with_last(&known)),
-        Ok(_) => failed("an answer with nothing in it"),
+        // The server's there, and has none of the station's values: NASA isn't sending it any.
+        Ok(_) => failed(&format!("{NOTHING} ({kinds})")),
         Err(e) => failed(&e),
     }
 }
@@ -819,7 +834,12 @@ fn flushing(now: &Now, at: i64) -> bool {
 
 /// How full the tank is, 0 to 1, for the one he carries in the homages: as it was last heard, or as it was in the design.
 pub fn tank_of(now: &Now) -> f32 {
-    now.reading.as_ref().and_then(|r| r.urine).map_or(0.29, |v| (v / 100.0).clamp(0.0, 1.0))
+    tank_heard(now).map_or(0.29, |v| v / 100.0)
+}
+
+/// How full it is in percent, as it was last heard, for what gives the figure: None if it hasn't been.
+pub fn tank_heard(now: &Now) -> Option<f32> {
+    now.reading.as_ref().and_then(|r| r.urine).map(|v| v.clamp(0.0, 100.0))
 }
 
 /// A level, as the HUD says it.
@@ -1588,7 +1608,12 @@ static SHOWROOM: AtomicBool = AtomicBool::new(false);
 /// Bumps asked for by hand, in order.
 static ASKED: AtomicU64 = AtomicU64::new(0);
 
-/// How long since anybody touched the keyboard or mouse, in ms.
+/// How long since anybody touched the keyboard or mouse.
+pub fn idle() -> std::time::Duration {
+    std::time::Duration::from_millis(idle_ms())
+}
+
+/// The same, in ms.
 fn idle_ms() -> u64 {
     use windows::Win32::System::SystemInformation::GetTickCount;
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
@@ -1875,25 +1900,26 @@ impl NumberOne {
         self.straight = straight;
     }
 
-    /// How far apart the skater's picture steps now, in the sets' sixtieths, as he was when it last did: wide apart at rest at his
-    /// spot, and close the rest of the time.
-    fn skate_step(&self) -> i64 {
+    /// How far apart the skater's picture steps in the sets' `k`th sixtieth, in those, as he was when it last did: wide apart at rest at his
+    /// spot, and close the rest of the time, or while the camera's on something else that moves.
+    fn skate_step(&self, k: i64) -> i64 {
         let (moving, resting) = SKATE_STEPS[usize::from(self.straight)];
-        if self.skater.resting() { resting } else { moving }
+        // (By the resting steps, so that a set that rests and one that doesn't change over at the same one.)
+        if self.skater.resting() && !skate::elsewhere(sixtieth_ms(k - k.rem_euclid(resting))) { resting } else { moving }
     }
 
     /// The skater's moment as a set shows it at `at_ms` (ms since 1970): his last step's, and never one before what it's shown.
     fn skate_shown(&self, at_ms: i64) -> i64 {
         let k = (at_ms * 60).div_euclid(1000);
-        let ms = sixtieth_ms(k - k.rem_euclid(self.skate_step()));
+        let ms = sixtieth_ms(k - k.rem_euclid(self.skate_step(k)));
         if (0..1000).contains(&(self.skater.ms - ms)) { self.skater.ms } else { ms }
     }
 
     /// How long from `at_ms` until his next step, in ms: to that sixtieth's own moment, short of the whole ms a set's tick is rounded
     /// up to, so that a set resting this long wakes on that tick and not the one after (`pms_screen::tick`).
     fn skate_due(&self, at_ms: i64) -> i64 {
-        let step = self.skate_step();
         let k = (at_ms * 60).div_euclid(1000);
+        let step = self.skate_step(k);
         (((k - k.rem_euclid(step) + step) * 1000).div_euclid(60) - at_ms).max(1)
     }
 
@@ -1909,7 +1935,7 @@ impl NumberOne {
         let lately = |t: Option<i64>| t.filter(|t| (0..15_000).contains(&(ms - t)));
         // Left alone: eight minutes after the last thing PTV played on this set, his board's tapped.
         let bored = lately(self.ended.map(|e| e as i64 + BORED_MS));
-        let ask = skate::Ask { mood: skate::mood(scene), went: lately(self.dropped), flush: lately(self.flushed_at), bored, ..skate::Ask::default() };
+        let ask = skate::Ask { mood: skate::mood(scene), went: lately(self.dropped), flush: lately(self.flushed_at), bored, over: lately(passes::next().map(|p| p.begins * 1000)), ..skate::Ask::default() };
         self.skater = skate::Moment::live(ms, ask, self.flush_seen, ambient::season(when.day));
         if live { self.skater.clone() } else { self.skater.held() }
     }
@@ -2412,6 +2438,7 @@ impl NumberOne {
                 Some(empty) => Some(look::Flush::Empty((when.clock() + empty - at).div_euclid(60))),
                 None => now.flushed.map(|f| if at - f < FLUSH_SHOWN { look::Flush::Now } else { look::Flush::Ago(look::Span::of(at - f)) }),
             },
+            miles: crate::shop::your_miles().map(|n| n / 100 * 100),
             clock: Some(when.clock().div_euclid(60)),
             spot: None,
         };
@@ -2454,7 +2481,10 @@ impl NumberOne {
         if let Some((k, page)) = m.lower {
             // What's on next, but for the idents: a programme, not a station's own five seconds.
             let coming = when.next(3600, |due| !matches!(due, Due::Bump(kind) if !kind.is_homage())).map(|(until, due)| (when.clock() + until, due.title().to_string()));
-            let cards = ambient::cards(now, at, when.clock(), fresh, coming);
+            let mut cards = ambient::cards(now, at, when.clock(), fresh, coming);
+            if let Some(begins) = moon::eclipse_ahead(at).filter(|_| cards.len() > 2) {
+                cards.insert(1, (ambient::eclipse_card(when.clock() + begins - at), None));
+            }
             if !cards.is_empty() {
                 // And on the bottom line, where it's drawn, the reading it says is lit.
                 let (card, stat) = cards[(k as usize * 2 + page) % cards.len()].clone();
@@ -2463,10 +2493,16 @@ impl NumberOne {
                 return;
             }
         }
-        // The mystery ship's own lower third, and the mug's while he drinks it (as of the step of his that's shown): if the corner's
-        // free for it, as the bug's call has it.
-        let brewing = (lively && self.skater.brewing()).then_some((ambient::Caption::Brew, at_ms));
-        if let Some((caption, _)) = m.caption.filter(|(c, _)| *c == ambient::Caption::Ufo).or(brewing).filter(|(_, began)| self.corner_free(*began, at_ms, when, watched)) {
+        // The mystery ship's own lower third, and the mug's while he drinks it, and his wave's (as of the step of his that's shown): if
+        // the corner's free for it, as the bug's call has it.
+        let his = match () {
+            () if !lively => None,
+            () if let Some((into, all)) = moon::watching(at_ms) => (into > 5.0).then_some((ambient::Caption::Eclipse(all), at_ms)),
+            () if self.skater.waving() => Some((ambient::Caption::Wave, at_ms)),
+            () if self.skater.brewing() => Some((ambient::Caption::Brew, at_ms)),
+            () => None,
+        };
+        if let Some((caption, _)) = m.caption.filter(|(c, _)| *c == ambient::Caption::Ufo).or(his).filter(|(_, began)| self.corner_free(*began, at_ms, when, watched)) {
             s.lower = Some(Card { kicker: None, line: caption.line().into(), bug: false });
             return;
         }
@@ -2528,6 +2564,14 @@ fn ago(seconds: i64) -> String {
     if minutes < 90 { t::MINUTES.with(&[("n", &minutes.max(1))]) } else { t::HOURS.with(&[("n", &((minutes + 30) / 60))]) }
 }
 
+/// Why there's no newer reading, for the card: the feed's gone quiet, or it hasn't been reached for a while.
+fn why_nothing(now: &Now) -> Option<String> {
+    if now.silent && (now.reading.is_none() || now.failures >= 3) {
+        return Some(t::NO_FEED.t().into());
+    }
+    (now.failures >= 3).then(|| t::NO_ANSWER.with(&[("n", &now.failures)]))
+}
+
 /// What the TV's remote says of it, a line each: for its card beside the remote, in the screen's `info`, each line begun `iss\t`.
 pub fn remote_lines(touring: Option<Tank>) -> String {
     let now = now();
@@ -2568,9 +2612,7 @@ pub fn remote_lines(touring: Option<Tank>) -> String {
                 lines.push(t::WATER.with(&[("waste", &percent(r.waste)), ("drinking", &percent(r.drinking))]));
             }
         }
-        if now.failures >= 3 {
-            lines.push(t::NO_ANSWER.with(&[("n", &now.failures)]));
-        }
+        lines.extend(why_nothing(&now));
         if let Some(checked) = now.checked {
             lines.push(if at - checked < 45 { t::CHECKED_NOW.t().into() } else { t::CHECKED.with(&[("time", &ago(at - checked))]) });
         }
@@ -2594,7 +2636,7 @@ pub fn remote_lines(touring: Option<Tank>) -> String {
     }
     // How the skate park's seen, as the card's keys have it; and the fake Sun, while it's on.
     lines.push(skate::control::said());
-    if let Some((high, speed, frozen)) = moon::fake_said(pms_screen::now_ms() as i64, skate::EARTH) {
+    if let Some((high, speed, frozen)) = moon::fake_said(pms_screen::now_ms() as i64) {
         let speed = if frozen { t::FAKE_SUN_FROZEN.t().to_string() } else { t::FAKE_SUN_SPEED.with(&[("n", &(speed as u64))]) };
         lines.push(t::FAKE_SUN.with(&[("high", &format!("{high:.0}")), ("speed", &speed)]));
     }
@@ -2826,6 +2868,12 @@ mod tests {
         flushed.reading.as_mut().unwrap().urine = Some(4.0);
         assert_eq!(scene(&flushed, None, 10).small.as_deref(), Some(crate::lang::ptv::FLAG_FLUSH.t()));
         assert_eq!(scene(&flushed, None, 5 + FLUSH_SHOWN).small, None, "and then back to live");
+        // On the card: a feed that's quiet is said at once with nothing known, and after a few looks with something; one that can't be
+        // reached, after a few.
+        let quiet = |failures, reading| why_nothing(&Now { online: true, failures, silent: true, reading, ..Now::default() });
+        assert_eq!((quiet(1, None), quiet(1, Some(fixture())), quiet(3, Some(fixture()))), (Some(t::NO_FEED.t().into()), None, Some(t::NO_FEED.t().into())));
+        assert_eq!(why_nothing(&Now { online: true, failures: 2, ..Now::default() }), None);
+        assert_eq!(why_nothing(&Now { online: true, failures: 3, ..Now::default() }), Some(t::NO_ANSWER.with(&[("n", &3)])));
         let none = Now { online: true, failures: 3, reading: Some(fixture()), ..Now::default() };
         let s = scene(&none, None, 10);
         assert_eq!((s.words.as_str(), s.small.as_deref()), ("??", Some("29%")));
@@ -3524,8 +3572,10 @@ mod tests {
         let pass = a_pass();
         for (from, ms, playing, straight) in runs.iter().cloned() {
             let rise = pass + 30_000;
-            let (awake_woke, awake) = watched_for(from, ms, rise, playing, false, straight);
-            let (rested_woke, rested) = watched_for(from, ms, rise, playing, true, straight);
+            // (Side by side, each on a thread of its own, as a set is: some of what's on is kept by the thread.)
+            let [(awake_woke, awake), (rested_woke, rested)] = std::thread::scope(|s| {
+                [false, true].map(|resting| s.spawn(move || watched_for(from, ms, rise, playing, resting, straight))).map(|set| set.join().unwrap())
+            });
             let (awake, rested) = (changes(awake), changes(rested));
             assert!(awake.len() > 10, "something happens: {}", awake.len());
             assert_eq!(awake.len(), rested.len(), "the same pictures: {:?} against {:?}", awake.iter().map(|p| p.0).collect::<Vec<_>>(), rested.iter().map(|p| p.0).collect::<Vec<_>>());
@@ -3568,9 +3618,17 @@ mod tests {
         (sent, steps)
     }
 
-    /// Half an hour of PTV on a set, the clock and all, from `second` seconds into the day: every picture it sends, resting until it's
-    /// due as a set does, with somebody there to see it. The main program's pictures, and the bumps' and shows'.
+    /// Half an hour of PTV on a set, the clock and all, from `second` seconds into the day: the main program's pictures, and the bumps'
+    /// and shows'. Three sets have ten minutes of it each, side by side: one set's half hour is by far the longest of all the tests.
     fn half_an_hour_on_a_set(second: i64) -> (usize, usize) {
+        std::thread::scope(|s| {
+            let thirds = [0, 600, 1_200].map(|later| s.spawn(move || ten_minutes_on_a_set(second + later)));
+            thirds.map(|t| t.join().unwrap()).into_iter().fold((0, 0), |(main, bumped), (m, b)| (main + m, bumped + b))
+        })
+    }
+
+    /// Ten of them: every picture it sends, resting until it's due as a set does, with somebody there to see it.
+    fn ten_minutes_on_a_set(second: i64) -> (usize, usize) {
         let mut why = std::collections::BTreeMap::<&str, usize>::new();
         SHOWROOM.store(true, Ordering::Relaxed);
         let (w, h) = (85, 48);
@@ -3579,9 +3637,12 @@ mod tests {
         let mut now = Now { online: true, reading: Some(fixture()), checked: Some(1_000), seq: 1, ..Now::default() };
         let from = 1_795_000_000_000i64.div_euclid(3_600_000) * 3_600_000;
         let (mut at, mut last, mut main, mut bumped) = (from, from, 0, 0);
-        while at < from + 1_800_000 {
+        while at < from + 600_000 {
             let clock = second + (at - from) / 1000;
             let when = When { day: 20_000, hour: clock.div_euclid(3600), second: clock.rem_euclid(3600), often: 0, seen: true, back: (0, 0), now_ms: at as u64 };
+            // What's in the shows goes by this clock too, not by the hour the test's run at.
+            TEST_NOW.set(Some(when));
+            TEST_UNIX.set(Some(at / 1000));
             now.checked = Some(at / 1000 - 60);
             if one.frame_as(at - last, &mut Canvas { w, h, px: &mut px }, false, &now, at, &when, true) {
                 if one.shown.is_some() { main += 1 } else { bumped += 1 }
@@ -3593,6 +3654,8 @@ mod tests {
             last = at;
             at = pms_screen::tick(at as u64, 60, one.due().min(250) as u64) as i64;
         }
+        TEST_NOW.set(None);
+        TEST_UNIX.set(None);
         println!("{why:?}");
         (main, bumped)
     }
@@ -3906,7 +3969,7 @@ mod tests {
             Some(look::Stat::Waste) => assert!(said.contains("81")),
             Some(look::Stat::Drink) => assert!(said.contains("67")),
             Some(look::Stat::Processor | look::Stat::Flush) => assert!(!said.is_empty()),
-            Some(look::Stat::Signal) => panic!("{said}"),
+            Some(look::Stat::Signal | look::Stat::Miles) => panic!("{said}"),
             None => assert!(said == crate::lang::ptv::FROM_ORBIT.t() || said.is_empty(), "{said}"),
         }
     }

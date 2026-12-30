@@ -1643,7 +1643,7 @@ fn spacewalk(sc: &Sc, f: usize, tank: f32) -> Rows {
                 let k = ease((t - 5.9) / 0.3);
                 ([(0.3 + 0.1 * k, 0.6), (0.6 + 0.85 * k, -0.15 * k)], Prop::None)
             };
-            let walk = (t < 5.6).then(|| -(t - 3.2) * 6.0);
+            let walk = (t < 5.6).then_some(-(t - 3.2) * 6.0);
             (cam, astronaut(pos, &Pose { walk, arms, prop, shades, spin: (0.0, 0.2 * (t * 1.3).sin()), sway: 0.1 * (t * 6.0).sin(), ..Pose::default() }))
         } else {
             let s = ease((t - 7.0) / 2.8);

@@ -5,6 +5,7 @@
 //! A setting is known by its id, `table.key` as the config file has it (`meter.unit`, `hotmic.color`), or `key` for
 //! a top-level one; a few say different things for different meter styles (`meter.names.disks`).
 
+use pms::lang::shop;
 use pms::lang::settings::{self as s, Id};
 
 /// The title and description of setting `id`. An id with nothing written here shows itself.
@@ -33,10 +34,12 @@ pub fn setting(id: &str) -> (&str, &str) {
         "battery_fps" => (s::BATTERY_FPS.t(), s::BATTERY_FPS_HELP.t()),
         "value_font" => (s::VALUE_FONT.t(), s::VALUE_FONT_HELP.t()),
         "update_check" => (s::UPDATE_CHECK.t(), s::UPDATE_CHECK_HELP.t()),
+        "update_itself" => (s::UPDATE_ITSELF.t(), s::UPDATE_ITSELF_HELP.t()),
         "update_channel" => (s::UPDATE_CHANNEL.t(), s::UPDATE_CHANNEL_HELP.t()),
         "update_warn" => (s::UPDATE_WARN.t(), s::UPDATE_WARN_HELP.t()),
 
         "notify_explorer" => (s::NOTIFY_EXPLORER.t(), s::NOTIFY_EXPLORER_HELP.t()),
+        "restart_notification_service" => (s::RESTART_NOTIFICATION_SERVICE.t(), s::RESTART_NOTIFICATION_SERVICE_HELP.t()),
 
         // The PIMPBOX's own, and POOM's; each also by the name it had before 0.1.11, for what's said about a file that still has it.
         "pimpbox.video" | "console_video" => (s::CONSOLE_VIDEO.t(), s::CONSOLE_VIDEO_HELP.t()),
@@ -55,6 +58,10 @@ pub fn setting(id: &str) -> (&str, &str) {
         "poom.archive.fired_at_least" | "demos.fired_at_least" => (s::DEMOS_FIRED_AT_LEAST.t(), s::DEMOS_FIRED_AT_LEAST_HELP.t()),
 
         // TV and Twatch TV
+        "cable_guy" => (s::CABLE_GUY.t(), s::CABLE_GUY_HELP.t()),
+        "captain_midnight" => (s::CAPTAIN_MIDNIGHT.t(), s::CAPTAIN_MIDNIGHT_HELP.t()),
+        "crab_gets_out" => (s::CRAB_GETS_OUT.t(), s::CRAB_GETS_OUT_HELP.t()),
+        "ph1_listens" => (s::PH1_LISTENS.t(), s::PH1_LISTENS_HELP.t()),
         "tv_intro" => (s::TV_INTRO.t(), s::TV_INTRO_HELP.t()),
         "tv_intro_from" => (s::TV_INTRO_FROM.t(), s::TV_INTRO_FROM_HELP.t()),
         "tv_intro_to" => (s::TV_INTRO_TO.t(), s::TV_INTRO_TO_HELP.t()),
@@ -71,7 +78,30 @@ pub fn setting(id: &str) -> (&str, &str) {
         "iss.online" => (s::ISS_ONLINE.t(), s::ISS_ONLINE_HELP.t()),
         "iss.notify_flush" => (s::ISS_NOTIFY_FLUSH.t(), s::ISS_NOTIFY_FLUSH_HELP.t()),
         "iss.always_live" => (s::ISS_ALWAYS_LIVE.t(), s::ISS_ALWAYS_LIVE_HELP.t()),
+        "iss.notify_pass" => (s::ISS_NOTIFY_PASS.t(), s::ISS_NOTIFY_PASS_HELP.t()),
         "iss.notify_went" => (s::ISS_NOTIFY_WENT.t(), s::ISS_NOTIFY_WENT_HELP.t()),
+        "iss.bought" => (s::ISS_BOUGHT.t(), s::ISS_BOUGHT_HELP.t()),
+        "iss.bought.tube_man" => (shop::TUBE_MAN.t(), s::ISS_BOUGHT_HELP.t()),
+        "iss.bought.hot_tub" => (shop::HOT_TUB.t(), s::ISS_BOUGHT_HELP.t()),
+        "iss.bought.gold_crab" => (shop::GOLD_CRAB.t(), s::ISS_BOUGHT_HELP.t()),
+        "iss.bought.flamingos" => (shop::FLAMINGOS.t(), s::ISS_BOUGHT_HELP.t()),
+        "iss.bought.duck" => (shop::DUCK.t(), s::ISS_BOUGHT_HELP.t()),
+        "iss.bought.safety_sign" => (shop::SAFETY.t(), s::ISS_BOUGHT_HELP.t()),
+        "iss.bought.lawn_chair" => (shop::COVER.t(), s::ISS_BOUGHT_HELP.t()),
+        "shop.bought" => (s::BOUGHT.t(), s::BOUGHT_HELP.t()),
+        "shop.bought.on_hold" => (shop::ON_HOLD.t(), s::BOUGHT_HELP.t()),
+        "shop.bought.slow_cooker" => (shop::COOKER.t(), s::BOUGHT_HELP.t()),
+        "shop.bought.tour_shirts" => (shop::SHIRTS.t(), s::BOUGHT_HELP.t()),
+        "shop.bought.big_chain" => (shop::CHAIN.t(), s::BOUGHT_HELP.t()),
+        "shop.bought.one_bug" => (shop::BUG.t(), s::BOUGHT_HELP.t()),
+        "shop.bought.the_before" => (shop::GRAY.t(), s::BOUGHT_HELP.t()),
+        "shop.bought.more_ram" => (shop::MORE_RAM.t(), s::BOUGHT_HELP.t()),
+        "shop.bought.hydraulics" => (shop::HYDRAULICS.t(), s::BOUGHT_HELP.t()),
+        "shop.bought.tall_rat" => (shop::TALL_RAT.t(), s::BOUGHT_HELP.t()),
+        "shop.bought.factory_film" => (shop::FILM.t(), s::BOUGHT_HELP.t()),
+        "shop.bought.meter_reader" => (shop::READER.t(), s::BOUGHT_HELP.t()),
+        "shop.bought.tank_miles" => (shop::MILES.t(), s::BOUGHT_HELP.t()),
+        "shop.bought.stuck_pixel" => (shop::PIXEL.t(), s::BOUGHT_HELP.t()),
         "iss.bumps" => (s::ISS_BUMPS.t(), s::ISS_BUMPS_HELP.t()),
         "twatch.media_controls" => (s::TWATCH_MEDIA_CONTROLS.t(), s::TWATCH_MEDIA_CONTROLS_HELP.t()),
         "twatch.pictures" => (s::TWATCH_PICTURES.t(), s::TWATCH_PICTURES_HELP.t()),
@@ -85,6 +115,7 @@ pub fn setting(id: &str) -> (&str, &str) {
         "twatch.twaterama_key" => (s::TWATCH_TWATERAMA_KEY.t(), s::TWATCH_TWATERAMA_KEY_HELP.t()),
         "twatch.twaterama_view" => (s::TWATCH_TWATERAMA_VIEW.t(), s::TWATCH_TWATERAMA_VIEW_HELP.t()),
         "twatch.twaterama_favorites" => (s::TWATCH_TWATERAMA_FAVORITES.t(), s::TWATCH_TWATERAMA_FAVORITES_HELP.t()),
+        "twatch.twaterama_most" => (s::TWATCH_TWATERAMA_MOST.t(), s::TWATCH_TWATERAMA_MOST_HELP.t()),
         "twatch.more_sets" => (s::TWATCH_MORE_SETS.t(), s::TWATCH_MORE_SETS_HELP.t()),
         "twatch.more_sets_on" => (s::TWATCH_MORE_SETS_ON.t(), s::TWATCH_MORE_SETS_ON_HELP.t()),
         "twatch.higher_favorite" => (s::TWATCH_HIGHER_FAVORITE.t(), s::TWATCH_HIGHER_FAVORITE_HELP.t()),
@@ -180,6 +211,7 @@ pub fn setting(id: &str) -> (&str, &str) {
         "sandbox.novideo" => ("pms-novideo.exe", s::SANDBOX_NOVIDEO_HELP.t()),
         "sandbox.studio" => ("pms-studio.exe", s::SANDBOX_STUDIO_HELP.t()),
         "sandbox.twaterama" => ("pms-twaterama.exe", s::SANDBOX_TWATERAMA_HELP.t()),
+        "sandbox.ears" => ("pms-ears.exe", s::SANDBOX_EARS_HELP.t()),
         "efficiency.daemon" => (s::EFFICIENCY_DAEMON.t(), s::EFFICIENCY_DAEMON_HELP.t()),
         "efficiency.twatch" => (s::EFFICIENCY_TWATCH.t(), s::EFFICIENCY_TWATCH_HELP.t()),
         "efficiency.helpers" => (s::EFFICIENCY_HELPERS.t(), s::EFFICIENCY_HELPERS_HELP.t()),
@@ -237,7 +269,7 @@ pub const PRIVATE_FILES: Id = s::PRIVATE_FILES;
 /// and what each file can say about you. Kept to what the code logs: a new kind of line that says something about somebody goes here.
 pub const LOG_PRIVACY: (Id, Id) = (s::LOG_PRIVACY, s::LOG_PRIVACY_ABOUT);
 pub const LOG_CONTENTS: &[(Id, &[Id])] = &[
-    (s::LOG_DAEMON, &[s::LOG_DAEMON_1, s::LOG_DAEMON_2, s::LOG_DAEMON_3, s::LOG_DAEMON_4, s::LOG_DAEMON_5, s::LOG_DAEMON_6, s::LOG_DAEMON_7, s::LOG_DAEMON_8, s::LOG_DAEMON_9, s::LOG_DAEMON_10]),
+    (s::LOG_DAEMON, &[s::LOG_DAEMON_1, s::LOG_DAEMON_2, s::LOG_DAEMON_3, s::LOG_DAEMON_4, s::LOG_DAEMON_5, s::LOG_DAEMON_6, s::LOG_DAEMON_7, s::LOG_DAEMON_8, s::LOG_DAEMON_9, s::LOG_DAEMON_10, s::LOG_DAEMON_11, s::LOG_DAEMON_12, s::LOG_DAEMON_13]),
     (s::LOG_TAP, &[s::LOG_TAP_1, s::LOG_TAP_2]),
     (s::LOG_REPORT, &[s::LOG_REPORT_1, s::LOG_REPORT_2]),
 ];
@@ -630,7 +662,7 @@ pub const TWATCH_FRAME_RATES: [(&str, Id); 3] = [("0", s::TWATCH_FRAME_RATES_0),
 /// When the PIMPBOX is in efficiency mode.
 pub const EFFICIENCY_PIMPBOX: [(&str, Id); 3] = [("closed", s::EFFICIENCY_PIMPBOX_CLOSED), ("always", s::EFFICIENCY_PIMPBOX_ALWAYS), ("never", s::EFFICIENCY_PIMPBOX_NEVER)];
 /// The TV's channels, as the settings name them.
-pub const TV_CHANNELS: [(&str, Id); 8] = [("1295", s::TV_CHANNELS_1295), ("2", s::TV_CHANNELS_2), ("3", s::TV_CHANNELS_3), ("4", s::TV_CHANNELS_4), ("5", s::TV_CHANNELS_5), ("37", s::TV_CHANNELS_37), ("304", s::TV_CHANNELS_304), ("401", s::TV_CHANNELS_401)];
+pub const TV_CHANNELS: [(&str, Id); 10] = [("1295", s::TV_CHANNELS_1295), ("1", s::TV_CHANNELS_1), ("2", s::TV_CHANNELS_2), ("3", s::TV_CHANNELS_3), ("4", s::TV_CHANNELS_4), ("5", s::TV_CHANNELS_5), ("37", s::TV_CHANNELS_37), ("99", s::TV_CHANNELS_99), ("304", s::TV_CHANNELS_304), ("401", s::TV_CHANNELS_401)];
 /// How often PTV's bumps come (pms::iss::BUMPS).
 pub const ISS_BUMPS: [(&str, Id); 3] = [("often", s::ISS_BUMPS_OFTEN), ("quarterly", s::ISS_BUMPS_QUARTERLY), ("off", s::ISS_BUMPS_OFF)];
 /// The heading over Number One's settings, on the TV page.
@@ -686,6 +718,7 @@ pub const SAMPLE_CARDS: &[(pms::notices::Sample, Id)] = &[
     (pms::notices::Sample::Pimped, s::TOAST_STYLES_PIMPED),
     (pms::notices::Sample::Went, s::TOASTS_TEST_WENT),
     (pms::notices::Sample::Flushed, s::TOASTS_TEST_FLUSHED),
+    (pms::notices::Sample::Over, s::TOASTS_TEST_OVER),
 ];
 
 #[cfg(test)]
@@ -880,7 +913,7 @@ mod tests {
         assert_eq!(key("smart_o_matic.seconds.304"), "[smart_o_matic.seconds] 304");
         // A channel's own stay is called what the channel is, and one there isn't by its number.
         assert_eq!(setting("smart_o_matic.seconds.304"), (s::TV_CHANNELS_304.t(), s::SMART_O_MATIC_SECONDS_HELP.t()));
-        assert_eq!(setting("smart_o_matic.seconds.99").0, "99");
+        assert_eq!(setting("smart_o_matic.seconds.98").0, "98");
         for (new, old) in [("pimpbox.autostart", "console_autostart"), ("pimpbox.video", "console_video"), ("poom.demos", "console_demos"), ("poom.archive.when", "demos.when"), ("poom.archive.fired_at_least", "demos.fired_at_least")] {
             assert_eq!(setting(new), setting(old), "{new}");
         }
@@ -888,7 +921,7 @@ mod tests {
         assert_eq!(GAMES.map(|(id, _)| id), pms::config::PIMPBOX_GAMES);
         // Titles are sentence case without a period; descriptions don't end in one either (they're fragments, or
         // end with a fragment).
-        for id in ["theme", "update_check", "meter.show_when", "hotmic.broad_ms", "toasts.ignore", "look.tint", "pimpbox.attract", "pimpbox.attract_games", "pimpbox.attract_round.poom", "pimpbox.attract_round.rock", "poom.archive.when", "smart_o_matic.wait_for_the_end", "smart_o_matic.extra_percent", "smart_o_matic.seconds"] {
+        for id in ["theme", "update_check", "update_itself", "meter.show_when", "hotmic.broad_ms", "toasts.ignore", "look.tint", "pimpbox.attract", "pimpbox.attract_games", "pimpbox.attract_round.poom", "pimpbox.attract_round.rock", "poom.archive.when", "smart_o_matic.wait_for_the_end", "smart_o_matic.extra_percent", "smart_o_matic.seconds"] {
             let (title, desc) = setting(id);
             assert!(!title.ends_with('.') && !desc.ends_with('.'), "{id}");
             assert!(title.chars().next().is_some_and(char::is_uppercase), "{id}");

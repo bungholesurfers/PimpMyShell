@@ -9,21 +9,27 @@
 //!
 //! Between them, on the studio's stdin and stdout: messages, each a line, `<verb> <length> [<word> ...]`, and then that many bytes
 //! of what goes with it (none, mostly). Words have no spaces in them; anything that might goes in the bytes. Its log lines come on
-//! its stderr, and go into the daemon's log as they are.
+//! its stderr, and go into the daemon's log, each marked as the studio's.
+//!
+//! What it says is believed only as far as it has to be: it's sandboxed as something that may be taken over. So what it names is one of
+//! what there is (a set, a game, a demo, a page), what it says is only so long, and what it can have done is done only so often.
 //!
 //! `PMS_STUDIO=0` keeps the TVs in the daemon, as they were, for measuring the one against the other.
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
-/// The most a message's bytes may be: more is taken as something gone wrong. The biggest is a fetch's answer (`FETCH_MOST`); what
-/// the studio says is far less. Each side sets aside what a message says it is, so this is what a studio gone wrong could make the
-/// daemon hold.
+use crate::pipes::{Few, Mouth, Quota, clipped};
+
+/// The most a message's bytes may be: more is taken as something gone wrong. The biggest is a fetch's answer (`FETCH_MOST`).
 const MOST: usize = 16 << 20;
+/// And the most of what the studio says to the daemon, which is far less: PTV's sky is a few KB. The daemon sets aside what a message
+/// says it is, so this is what a studio gone wrong could make it hold.
+const SAID_MOST: usize = 256 << 10;
 
 /// One message: its verb, its words, and its bytes.
 #[derive(Debug, PartialEq)]
@@ -50,8 +56,9 @@ impl Said {
 /// Writes one message.
 fn say(out: &mut impl Write, verb: &str, words: &[&str], bytes: &[u8]) -> std::io::Result<()> {
     let mut line = format!("{verb} {}", bytes.len());
-    for w in words {
-        debug_assert!(!w.is_empty() && !w.contains([' ', '\n', '\r']), "{w:?}");
+    for (i, w) in words.iter().enumerate() {
+        // The last may have nothing to say: it's heard as not there.
+        debug_assert!((!w.is_empty() || i + 1 == words.len()) && !w.contains([' ', '\n', '\r']), "{w:?}");
         line.push(' ');
         line.push_str(w);
     }
@@ -61,19 +68,29 @@ fn say(out: &mut impl Write, verb: &str, words: &[&str], bytes: &[u8]) -> std::i
     out.flush()
 }
 
-/// Reads one message: none at the end, or at anything that isn't one.
-fn hear(input: &mut impl BufRead) -> Option<Said> {
+/// The longest a message's words may be, in bytes: they're a few numbers and names.
+const WORDS_MOST: u64 = 16 << 10;
+
+/// Reads one message, of `most` bytes at most: none at the end, or at anything that isn't one.
+fn hear(input: &mut impl BufRead, most: usize) -> Option<Said> {
     let mut line = String::new();
-    if input.read_line(&mut line).ok()? == 0 {
+    if input.by_ref().take(WORDS_MOST).read_line(&mut line).ok()? == 0 || !line.ends_with('\n') {
         return None;
     }
     let mut words = line.trim_end().split(' ');
     let verb = words.next().filter(|v| !v.is_empty())?.to_owned();
-    let len: usize = words.next()?.parse().ok().filter(|n| *n <= MOST)?;
+    let len: usize = words.next()?.parse().ok().filter(|n| *n <= most)?;
     let words = words.map(str::to_owned).collect();
     let mut bytes = vec![0; len];
     input.read_exact(&mut bytes).ok()?;
     Some(Said { verb, words, bytes })
+}
+
+/// One message, for a `Mouth`.
+fn message(verb: &str, words: &[&str], bytes: &[u8]) -> Vec<u8> {
+    let mut whole = Vec::with_capacity(bytes.len() + 64);
+    let _ = say(&mut whole, verb, words, bytes);
+    whole
 }
 
 fn flag(on: bool) -> &'static str {
@@ -82,12 +99,20 @@ fn flag(on: bool) -> &'static str {
 
 // --- What crosses -------------------------------------------------------------------------------------------------------------
 
-/// What the daemon fetches for the studio, each use with the kind it's fetched as: the station's position (iss/mod.rs), THC's
-/// weather, Earth's clouds, and POOM's speed demos (demos.rs), their list and each demo. Whatever else it asks for isn't fetched.
-const FETCHES: [(crate::net::Use, crate::fetch::Kind); 5] = {
+/// What the daemon fetches for the studio, each use with the kind it's fetched as and who it's fetched from: the station's position
+/// (iss/mod.rs), THC's weather, Earth's clouds, and POOM's speed demos (demos.rs), their list and each demo. Whatever else it asks
+/// for isn't fetched, nor from anybody else: it's told where the user is and what's playing, and has no other way to send that on.
+const FETCHES: [(crate::net::Use, crate::fetch::Kind, &[&str]); 5] = {
     use crate::fetch::Kind;
     use crate::net::Use;
-    [(Use::Iss, Kind::Post), (Use::Weather, Kind::Get), (Use::Clouds, Kind::Jpeg), (Use::Downloads, Kind::Get), (Use::Downloads, Kind::Lmp)]
+    const DEMOS: &[&str] = &["dsdarchive.com"];
+    [
+        (Use::Iss, Kind::Post, &["push.lightstreamer.com"]),
+        (Use::Weather, Kind::Get, &["api.open-meteo.com", "api.weather.gov"]),
+        (Use::Clouds, Kind::Jpeg, &["nowcoast.noaa.gov"]),
+        (Use::Downloads, Kind::Get, DEMOS),
+        (Use::Downloads, Kind::Lmp, DEMOS),
+    ]
 };
 
 /// The most bytes a fetch for the studio may bring, which the daemon holds whole: what it fetches is no more than 4 MB (a speed
@@ -96,9 +121,15 @@ const FETCH_MOST: usize = 8 << 20;
 const _: () = assert!(FETCH_MOST < MOST, "a fetch's answer goes in one message");
 
 /// One of `FETCHES`, by its use's name and its kind's on the pipe.
-fn fetch_named(what: &str, kind: &str) -> Option<(crate::net::Use, crate::fetch::Kind)> {
-    FETCHES.into_iter().find(|(u, k)| format!("{u:?}") == what && format!("{k:?}") == kind)
+fn fetch_named(what: &str, kind: &str) -> Option<(crate::net::Use, crate::fetch::Kind, &'static [&'static str])> {
+    FETCHES.into_iter().find(|(u, k, _)| format!("{u:?}") == what && format!("{k:?}") == kind)
 }
+
+/// How many of each may be under way for the studio at once: fetches, screens and consoles being made, and demos being checked. It
+/// asks for a few at most.
+const FETCHES_AT_ONCE: usize = 16;
+const CONSOLES_AT_ONCE: usize = 2;
+const CHECKS_AT_ONCE: usize = 4;
 
 /// A time as seconds since 1970, and back (1970 itself, for one that's past what a time can be).
 fn secs(t: std::time::SystemTime) -> String {
@@ -126,6 +157,16 @@ fn tell(verb: &str, words: &[&str], bytes: &[u8]) {
     if let Err(e) = say(&mut out, verb, words, bytes) {
         crate::log(format!("studio: the daemon couldn't be told {verb}: {e}"));
     }
+}
+
+/// One of channel 1's keys pressed on a set's remote, for the daemon to press on whatever's playing.
+pub(crate) fn deck(key: pms_screen::Deck) {
+    tell("deck", &[&key.tune().to_string()], &[]);
+}
+
+/// A thing on the shopping channel bought, or sent back, by its number: the daemon's to do, which has the settings.
+pub(crate) fn till(number: usize, bought: bool) {
+    tell("till", &[&number.to_string(), flag(bought)], &[]);
 }
 
 /// What waits for an answer from the daemon: what asked; or, once that's given up, what's to be done with the answer when it comes.
@@ -304,7 +345,7 @@ pub fn main() {
         .name("studio heard".into())
         .spawn(move || {
             let mut input = BufReader::new(std::io::stdin());
-            while let Some(said) = hear(&mut input) {
+            while let Some(said) = hear(&mut input, MOST) {
                 if said.verb == "answer" {
                     answered(said);
                 } else if tx.send(said).is_err() {
@@ -329,8 +370,8 @@ pub fn main() {
                     if config.as_ref().is_none_or(|was| was.language != c.language) {
                         crate::speak(&c.language);
                     }
+                    // (Its own efficiency mode is the daemon's to set, with its place among other programs: `efficiency::studio`.)
                     crate::efficiency::follow(&c);
-                    crate::efficiency::own(&c);
                     config = Some(c);
                 }
                 Err(e) => crate::log(format!("studio: the settings it was given don't read ({e}); it keeps the last")),
@@ -338,8 +379,9 @@ pub fn main() {
             "tick" => {
                 let Some(c) = &config else { continue };
                 let (active, battery) = (said.flag(0), said.flag(1));
-                let pressure = crate::pressure::Pressure { ram: said.flag(2), vram: said.flag(3), game: said.flag(4), hidden: said.flag(5) };
+                let pressure = crate::pressure::Pressure { ram: said.flag(2), vram: said.flag(3), game: said.flag(4), hidden: said.flag(5), way: crate::pressure::way() };
                 LOCKED.store(said.flag(7), Ordering::Relaxed);
+                crate::shop::stocked(crate::shop::Stock { has: said.word(8).parse().unwrap_or(0), out: said.word(9).parse().unwrap_or(0), when: std::array::from_fn(|i| said.word(10 + i).parse().unwrap_or(0)) });
                 screens.update(c, &path, active, battery, pressure);
                 let sets = if active { crate::tv::sets(c) } else { 0 };
                 crate::weather::follow(c, &path, sets, battery);
@@ -348,6 +390,31 @@ pub fn main() {
                 told.tell(&mut screens, said.flag(6));
             }
             "dark" => crate::daemon::DISPLAY_OFF.store(said.flag(0), Ordering::Relaxed),
+            // How far to make way for other programs.
+            "way" => crate::pressure::told(crate::others::Way::of(said.word(0).parse().unwrap_or(0))),
+            // The internet's out, since when and why, or it isn't: the cable guy's.
+            "outage" => crate::outage::set(said.word(0).parse().ok().map(|since| crate::outage::Out { since, why: crate::outage::Why::named(said.word(1)) })),
+            // Captain Midnight's breaking in, and what about.
+            // What the PC's own programs have been up to, for P&D.
+            "deals" => crate::money::deals::tell(crate::money::deals::heard(&said.text())),
+            "trouble" => {
+                if let Some(trouble) = crate::trouble::Trouble::heard(&said.text()) {
+                    crate::trouble::begin(trouble);
+                }
+            }
+            // The crab's out for a walk, or he isn't: which, by which side, since when, and when he's back; and out of which TV.
+            "crab" => crate::crab::set(said.word(0).parse().ok().map(|which| crate::crab::Outing {
+                which,
+                right: said.flag(1),
+                began: said.word(2).parse().unwrap_or(0),
+                back: said.word(3).parse().ok(),
+                set: said.text().into(),
+            })),
+            // What the PC's playing, or nothing; and the board its listener writes on, or that nobody listens: channel 1's.
+            "song" => crate::ph1::plays(song_of(&said)),
+            "board" => crate::ph1::hears(said.word(0).parse().ok().and_then(|n| {
+                pms_ears::Board::from_handle(n).map(Arc::new).inspect_err(|e| crate::log(format!("studio: {e}"))).ok()
+            })),
             "novideo" => crate::novideo::take_up_kept(),
             "state" => *STATE.lock().unwrap_or_else(PoisonError::into_inner) = said.text(),
             // PTV's files of yours, as the studio starts, before anything's drawn (they can't be taken once something's been).
@@ -369,6 +436,12 @@ pub fn main() {
 #[derive(Default)]
 struct Told {
     any: Option<bool>,
+    /// Whether somebody's playing the console.
+    played: bool,
+    /// Whether a set's showing one of channel 1's videos.
+    ph1: bool,
+    /// Whether a channel's bigger picture is up somewhere.
+    up: bool,
     sky: Option<(String, String)>,
     sky_at: Option<Instant>,
 }
@@ -386,6 +459,9 @@ impl Told {
         }
         if let Some(video) = asked.video {
             tell("video", &[video], &[]);
+        }
+        for name in screens.take_pinned() {
+            tell("pin", &[], name.as_bytes());
         }
         if screens.take_spared() {
             tell("spared", &[], &[]);
@@ -405,6 +481,10 @@ impl Told {
         if let Some((level, by)) = crate::iss::take_went() {
             tell("went", &[&level.to_string(), &by.to_string()], &[]);
         }
+        if let Some(p) = crate::iss::passes::take_due() {
+            let tank = crate::iss::now().reading.and_then(|r| r.urine);
+            tell("pass", &[&p.minutes().to_string(), &p.from.to_string(), &p.high.to_string(), &tank.map(|t| t.to_string()).unwrap_or_default()], &[]);
+        }
         if crate::iss::take_gi_asked() {
             tell("gi", &[], &[]);
         }
@@ -414,10 +494,25 @@ impl Told {
         if let Some(signal) = crate::feed::analog::take_asked() {
             tell("signal", &[signal], &[]);
         }
+        let ph1 = crate::ph1::watched();
+        if self.ph1 != ph1 {
+            self.ph1 = ph1;
+            tell("ph1", &[flag(ph1)], &[]);
+        }
+        let up = crate::feed::thread::up();
+        if self.up != up {
+            self.up = up;
+            tell("up", &[flag(up)], &[]);
+        }
         let any = screens.any();
         if self.any != Some(any) {
             self.any = Some(any);
             tell("any", &[flag(any)], &[]);
+        }
+        let played = screens.played();
+        if self.played != played {
+            self.played = played;
+            tell("played", &[flag(played)], &[]);
         }
         // The sky under the station, for PTV's cards: every 10 s, if it's changed.
         if self.sky_at.is_none_or(|at| at.elapsed() >= Duration::from_secs(10)) {
@@ -471,6 +566,7 @@ pub fn move_old() {
 struct Heard {
     add_tv: bool,
     nuked: Vec<String>,
+    pinned: Vec<String>,
     video: Option<&'static str>,
     spared: bool,
     rock_software: Option<crate::rock::Fallback>,
@@ -478,15 +574,114 @@ struct Heard {
     achievements: Option<Vec<&'static crate::achievements::Def>>,
     flushed: Option<f32>,
     went: Option<(f32, f32)>,
+    pass: Option<Over>,
     gi: bool,
     interview: bool,
     signal: Option<&'static str>,
     any: bool,
+    played: bool,
+    ph1: bool,
+    /// A channel's bigger picture is up somewhere: the Media Pimper's, or Twaterama's.
+    up: bool,
+    /// What's been bought on the shopping channel, or sent back: the last said of each.
+    till: Vec<(crate::shop::Item, bool)>,
+}
+
+/// The station's about to go over: for how many minutes, which way to look for it (degrees round from north through east), how high it
+/// gets (degrees), and how full its tank is, if that's known.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Over {
+    pub minutes: i64,
+    pub from: f32,
+    pub high: f32,
+    pub tank: Option<f32>,
 }
 
 static HEARD: Mutex<Option<Heard>> = Mutex::new(None);
+/// The studio that's running, to tell it what's playing the moment that changes.
+static PLAYS: Mutex<Option<std::sync::Weak<Mouth>>> = Mutex::new(None);
+
+/// What the PC's playing changed: the TVs are told, here or in the studio.
+pub(crate) fn on_now(song: Option<&crate::ph1::Song>) {
+    let to = PLAYS.lock().unwrap_or_else(PoisonError::into_inner).as_ref().and_then(std::sync::Weak::upgrade);
+    match to {
+        Some(to) => {
+            say_song(&to, song);
+        }
+        None => crate::ph1::plays(song.cloned()),
+    }
+}
+
+/// Tells the studio what's playing. Whether it was told.
+fn say_song(to: &Mouth, song: Option<&crate::ph1::Song>) -> bool {
+    to.say(match song {
+        // Its names have no line in them but between one and the next (playing.rs's `tidy`).
+        Some(s) => message("song", &[flag(s.playing), &s.began.to_string(), &s.long.to_string()], [&s.title, &s.artist, &s.album, &s.player].map(String::as_str).join("\n").as_bytes()),
+        None => message("song", &[], &[]),
+    })
+}
+
+/// What's playing, as `say_song` said it.
+fn song_of(said: &Said) -> Option<crate::ph1::Song> {
+    let text = said.text();
+    let mut names = text.split('\n').map(str::to_string);
+    let mut name = || names.next().unwrap_or_default();
+    Some(crate::ph1::Song { playing: said.flag(0), began: said.word(1).parse().ok()?, long: said.word(2).parse().ok()?, title: name(), artist: name(), album: name(), player: name() })
+}
 /// PTV's sky under the station and its stars, as the studio last said: for its cards (`sky_now`, `stars_now`).
 static SKY: Mutex<Option<(String, String)>> = Mutex::new(None);
+
+/// The most a sky has of planets, or of stars (there are 176, and seven planets), and the longest one of them's said in.
+const SKY_MOST: usize = 250;
+const SKY_LONGEST: usize = 40;
+
+/// The planets and the stars, as `sky` said them: Explorer makes something of each one for the card, so no more than a sky has, and
+/// nothing that isn't one.
+fn sky_said(text: &str) -> (String, String) {
+    let (planets, stars) = text.split_once('\n').unwrap_or((text, ""));
+    let some = |said: &str| said.split(',').map(str::trim).filter(|one| one.len() <= SKY_LONGEST && one.bytes().all(|b| b.is_ascii_graphic())).take(SKY_MOST).collect::<Vec<_>>().join(",");
+    (some(planets), some(stars))
+}
+
+/// The sets that are the studio's to draw, as the settings had them when it was last told those: said here first, so a set that's added,
+/// or has another name, is here by the time the studio asks for its screen. What it says of any other isn't taken.
+static SETS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Adds the set the studio named to `named`, once, if it's one of `sets`.
+fn of_a_set(named: &mut Vec<String>, name: String, sets: &[String]) {
+    if sets.contains(&name) && !named.contains(&name) {
+        named.push(name);
+    }
+}
+
+/// Adds the achievements in `said`, by their ids, to those `unlocked` that the daemon hasn't taken yet: each once.
+fn unlock(unlocked: &mut Vec<&'static crate::achievements::Def>, said: &str) {
+    for one in said.split(' ').filter_map(crate::achievements::by_id) {
+        if !unlocked.iter().any(|d| d.id == one.id) {
+            unlocked.push(one);
+        }
+    }
+}
+
+/// The most of what the studio may have the daemon do in a minute, each far over what the TVs ever ask: keep what they're showing (it's
+/// said at every change of channel, and written to the disk), open the settings, start the console, and add a TV to the taskbar.
+const MINUTE: Duration = Duration::from_secs(60);
+const KEEPS: u32 = 600;
+const PAGES_OPENED: u32 = 20;
+const TVS_ADDED: u32 = 20;
+const CONSOLES: u32 = 120;
+/// And the most lines of its own in the daemon's log, whose busiest minute has a few hundred of everybody's.
+const LINES: u32 = 1000;
+/// The longest what the TVs are showing may be, in bytes: a line for each set.
+const KEEP_MOST: usize = 64 << 10;
+
+/// Logs that the studio said or asked for what no studio does, but not however often it does it.
+fn strange(what: &str) {
+    static SO_FAR: Mutex<Quota> = Mutex::new(Quota::new("studio: what it asks for that there isn't", 20, Duration::from_secs(3600)));
+    if SO_FAR.lock().unwrap_or_else(PoisonError::into_inner).another() {
+        crate::log(format!("studio: {what}"));
+    }
+}
 
 fn heard<T>(f: impl FnOnce(&mut Heard) -> T) -> T {
     f(HEARD.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert_with(Heard::default))
@@ -531,6 +726,17 @@ pub struct Studio {
     config: String,
     dark: Option<bool>,
     novideo: u64,
+    /// The outage it was last told of.
+    outage: Option<crate::outage::Out>,
+    /// The last of Captain Midnight's visits it was told of.
+    trouble: u64,
+    /// The news of the PC's own programs it was last told of, for P&D.
+    deals: u64,
+    /// The crab's walk it was told of.
+    outing: Option<crate::crab::Outing>,
+    /// Whether it's been told what's playing since it started; and which board of the listener's it was last handed (0, none).
+    song: bool,
+    board: u64,
     /// Since when no TV's been on the taskbar; when it was started lately.
     none_since: Option<Instant>,
     starts: Vec<Instant>,
@@ -541,11 +747,14 @@ pub struct Studio {
     place_said: u64,
     /// The language the settings were in last time: PTV's files' defaults are said again in another.
     language: String,
+    /// How far it's been told to make way for other programs, and how it's been put among them (`efficiency::studio`).
+    way: crate::others::Way,
+    power: Option<u32>,
 }
 
 struct Running {
     child: pms_spawn::Child,
-    to: Arc<Mutex<std::fs::File>>,
+    to: Arc<Mouth>,
     /// Whether it was started in its sandbox.
     sandboxed: bool,
     /// What hears it (`listen`), and whether that's ended: then nothing it says is heard, and it's to be started again.
@@ -564,14 +773,15 @@ impl Drop for Unheard {
 
 impl Running {
     fn say(&self, verb: &str, words: &[&str], bytes: &[u8]) -> bool {
-        let mut to = self.to.lock().unwrap_or_else(PoisonError::into_inner);
-        say(&mut *to, verb, words, bytes).is_ok()
+        self.to.say(message(verb, words, bytes))
     }
 }
 
 impl Tvs {
     /// Every second or so: what the settings say, and how things are. `carded`: the card of achievements is yet to come on screen.
-    pub fn update(&mut self, config: &crate::config::Config, path: &Path, active: bool, battery: bool, pressure: crate::pressure::Pressure, carded: bool) {
+    /// `playing`: the listener for channel 1's videos.
+    #[allow(clippy::too_many_arguments, reason = "how everything is, once a second")]
+    pub(crate) fn update(&mut self, config: &crate::config::Config, path: &Path, active: bool, battery: bool, pressure: crate::pressure::Pressure, carded: bool, playing: &crate::playing::Playing) {
         match self {
             Tvs::Here(screens) => {
                 screens.update(config, path, active, battery, pressure);
@@ -579,8 +789,10 @@ impl Tvs {
                 crate::weather::follow(config, path, sets, battery);
                 crate::iss::clouds::follow(sets, battery);
                 crate::feed::analog::follow(config);
+                crate::ph1::hears(playing.board().1.cloned());
+                crate::shop::stocked(crate::shop::shelf::stock(config));
             }
-            Tvs::Apart(studio) => studio.update(config, path, active, battery, pressure, carded),
+            Tvs::Apart(studio) => studio.update(config, path, active, battery, pressure, carded, playing),
         }
     }
 
@@ -588,6 +800,13 @@ impl Tvs {
         match self {
             Tvs::Here(screens) => screens.take_asked(),
             Tvs::Apart(_) => heard(|h| crate::tv::Asked { add_tv: std::mem::take(&mut h.add_tv), nuked: std::mem::take(&mut h.nuked), video: h.video.take() }),
+        }
+    }
+
+    pub fn take_pinned(&mut self) -> Vec<String> {
+        match self {
+            Tvs::Here(screens) => screens.take_pinned(),
+            Tvs::Apart(_) => heard(|h| std::mem::take(&mut h.pinned)),
         }
     }
 
@@ -635,6 +854,13 @@ impl Tvs {
         }
     }
 
+    pub fn take_pass(&mut self) -> Option<Over> {
+        match self {
+            Tvs::Here(_) => crate::iss::passes::take_due().map(|p| Over { minutes: p.minutes(), from: p.from, high: p.high, tank: crate::iss::now().reading.and_then(|r| r.urine) }),
+            Tvs::Apart(_) => heard(|h| h.pass.take()),
+        }
+    }
+
     pub fn take_gi_asked(&mut self) -> bool {
         match self {
             Tvs::Here(_) => crate::iss::take_gi_asked(),
@@ -656,11 +882,35 @@ impl Tvs {
         }
     }
 
+    /// What's been bought on the shopping channel, and what's been sent back.
+    pub(crate) fn take_shopped(&mut self) -> Vec<(crate::shop::Item, bool)> {
+        match self {
+            Tvs::Here(_) => crate::shop::shelf::take_asked(),
+            Tvs::Apart(_) => heard(|h| std::mem::take(&mut h.till)),
+        }
+    }
+
+    /// Whether a set's showing one of channel 1's videos.
+    pub fn on_ph1(&self) -> bool {
+        match self {
+            Tvs::Here(_) => crate::ph1::watched(),
+            Tvs::Apart(_) => heard(|h| h.ph1),
+        }
+    }
+
     /// Whether any TV's on the taskbar.
     pub fn any(&self) -> bool {
         match self {
             Tvs::Here(screens) => screens.any(),
             Tvs::Apart(_) => heard(|h| h.any),
+        }
+    }
+
+    /// Whether somebody's playing the console.
+    pub fn played(&self) -> bool {
+        match self {
+            Tvs::Here(screens) => screens.played(),
+            Tvs::Apart(_) => heard(|h| h.played),
         }
     }
 
@@ -698,19 +948,25 @@ pub fn stars_now() -> Option<String> {
 }
 
 impl Studio {
-    fn update(&mut self, config: &crate::config::Config, path: &Path, active: bool, battery: bool, pressure: crate::pressure::Pressure, carded: bool) {
+    #[allow(clippy::too_many_arguments, reason = "how everything is, once a second")]
+    fn update(&mut self, config: &crate::config::Config, path: &Path, active: bool, battery: bool, pressure: crate::pressure::Pressure, carded: bool, playing: &crate::playing::Playing) {
         let now = Instant::now();
+        *SETS.lock().unwrap_or_else(PoisonError::into_inner) = crate::tv::set_names(config);
         if let Some(r) = &mut self.running
             && let Some(code) = r.child.try_wait()
         {
             crate::log(format!("studio: ended by itself (exit code {code:#x}); started again when it's wanted"));
             self.running = None;
-            heard(|h| h.any = false);
+            heard(|h| (h.any, h.played, h.ph1, h.up) = (false, false, false, false));
         }
         // Nothing it says is heard any more (it said something that isn't a message, or what heard it fell over): it'd go on deaf,
         // until what it says filled the pipe and it stopped. Ended, and started again as it would be.
         if self.running.as_ref().is_some_and(|r| r.unheard.load(Ordering::Acquire)) {
             self.end("what it says is no longer heard");
+        }
+        // Nor reads what it's told: it's hung.
+        if self.running.as_ref().is_some_and(|r| r.to.stuck()) {
+            self.end("it's stopped reading what it's told");
         }
         self.follow_sandbox();
         // Started while there's a TV on the taskbar, and kept a while after the last goes.
@@ -770,12 +1026,65 @@ impl Studio {
             said &= r.say("dark", &[flag(off)], &[]);
             self.dark = Some(off);
         }
+        let outage = crate::outage::now();
+        if self.outage != outage {
+            self.outage = outage;
+            said &= match outage {
+                Some(out) => r.say("outage", &[&out.since.to_string(), out.why.map_or("", crate::outage::Why::name)], &[]),
+                None => r.say("outage", &[], &[]),
+            };
+        }
+        if let Some((which, trouble, _)) = crate::trouble::now().filter(|(which, ..)| *which != self.trouble) {
+            self.trouble = which;
+            said &= r.say("trouble", &[], trouble.said().as_bytes());
+        }
+        let (which, deals) = crate::money::deals::told();
+        if self.deals != which {
+            self.deals = which;
+            said &= r.say("deals", &[], crate::money::deals::said(&deals).as_bytes());
+        }
+        let outing = crate::crab::now();
+        if self.outing != outing {
+            said &= match &outing {
+                Some(o) => r.say("crab", &[&o.which.to_string(), flag(o.right), &o.began.to_string(), &o.back.map(|b| b.to_string()).unwrap_or_default()], o.set.as_bytes()),
+                None => r.say("crab", &[], &[]),
+            };
+            self.outing = outing;
+        }
+        // What's playing is told as it changes (`on_now`): here, only the first time.
+        if !self.song {
+            self.song = true;
+            *PLAYS.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::downgrade(&r.to));
+            said &= crate::playing::with_song(|song| say_song(&r.to, song));
+        }
+        let (which, board) = playing.board();
+        if self.board != which {
+            self.board = which;
+            said &= match board.map(|b| pms_spawn::hand_to(r.child.handle(), b.handle())) {
+                Some(Ok(theirs)) => r.say("board", &[&theirs.to_string()], &[]),
+                _ => r.say("board", &[], &[]),
+            };
+        }
         if crate::novideo::handed() != self.novideo {
             self.novideo = crate::novideo::handed();
             said &= r.say("novideo", &[], &[]);
         }
+        if self.way != pressure.way {
+            self.way = pressure.way;
+            said &= r.say("way", &[&pressure.way.number().to_string()], &[]);
+        }
+        // Its place among other programs, and whether it's in efficiency mode: asked for again till all of it's been done, as it has
+        // nothing on the graphics card at first.
+        let power = crate::efficiency::studio(heard(|h| h.up));
+        if self.power != Some(power) && crate::efficiency::put(&r.child, power) {
+            self.power = Some(power);
+        }
         let p = pressure;
-        said &= r.say("tick", &[flag(active), flag(battery), flag(p.ram), flag(p.vram), flag(p.game), flag(p.hidden), flag(carded), flag(crate::money::locked())], &[]);
+        let stock = crate::shop::shelf::stock(config);
+        let shelf: Vec<String> = [i64::from(stock.has), i64::from(stock.out)].into_iter().chain(stock.when).map(|n| n.to_string()).collect();
+        let mut words = vec![flag(active), flag(battery), flag(p.ram), flag(p.vram), flag(p.game), flag(p.hidden), flag(carded), flag(crate::money::locked())];
+        words.extend(shelf.iter().map(String::as_str));
+        said &= r.say("tick", &words, &[]);
         if !said {
             crate::log("studio: it couldn't be told how things are: it's ended, and started again when it's wanted");
             self.end("it stopped listening");
@@ -819,7 +1128,7 @@ impl Studio {
             child.kill();
             return Err("no pipes".into());
         };
-        let to = Arc::new(Mutex::new(to));
+        let to = Arc::new(Mouth::new(to, "the studio")?);
         // Its own handle to the studio's process, for what it hands over while it hears it: the one the studio's Running has goes
         // when that's dropped.
         let process = Arc::new(pms_spawn::Shared::new(child.handle() as usize)?);
@@ -835,8 +1144,12 @@ impl Studio {
         std::thread::Builder::new()
             .name("studio's log".into())
             .spawn(move || {
-                for line in BufReader::new(log).lines().map_while(Result::ok) {
-                    crate::log_line(&line);
+                let (mut log, mut lines) = (BufReader::new(log), Quota::new("studio: its lines in the log", LINES, MINUTE));
+                while let Some(line) = crate::pipes::next_line(&mut log) {
+                    // (Tracing, it says some for every picture: they're what's wanted.)
+                    if crate::trace() || lines.another() {
+                        crate::log_line("studio", line.as_deref().unwrap_or("a line too long to log"));
+                    }
                 }
             })
             .map_err(|e| e.to_string())?;
@@ -852,7 +1165,9 @@ impl Studio {
         if !said {
             return Err("it didn't take where the settings are, nor what's beside them".into());
         }
-        (self.config, self.dark, self.novideo, self.yours, self.place) = (String::new(), None, crate::novideo::handed(), crate::iss::skate::yours::stamp(), None);
+        (self.config, self.dark, self.novideo, self.yours, self.place, self.outage) = (String::new(), None, crate::novideo::handed(), crate::iss::skate::yours::stamp(), None, None);
+        (self.song, self.board, self.deals, self.outing) = (false, 0, 0, None);
+        (self.way, self.power) = (crate::others::Way::Clear, None);
         *SKY.lock().unwrap_or_else(PoisonError::into_inner) = None;
         self.running = Some(r);
         Ok(())
@@ -879,7 +1194,7 @@ impl Studio {
                 crate::log(format!("studio: what it said last wasn't all heard {} s after it ended", HEARD_OUT.as_secs()));
             }
         }
-        heard(|h| h.any = false);
+        heard(|h| (h.any, h.played, h.ph1, h.up) = (false, false, false, false));
         *SKY.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 
@@ -911,7 +1226,7 @@ fn sandboxed_folders() -> Vec<(PathBuf, bool)> {
 }
 
 fn let_in() -> Vec<(PathBuf, bool)> {
-    let mut folders = vec![(own_dir(), true), (crate::novideo::dir(), false), (crate::wads::home(), true), (crate::wads::dir(), true), (crate::wads::shaders().parent().map_or_else(crate::wads::vidya, Path::to_path_buf), true), (crate::rock::home(), false)];
+    let mut folders = vec![(own_dir(), true), (crate::novideo::dir(), false), (crate::wads::home(), true), (crate::wads::dir(), true), (crate::wads::achievements().with_file_name(""), true), (crate::rock::home(), false)];
     folders.dedup_by(|a, b| a.0 == b.0);
     folders
 }
@@ -922,86 +1237,151 @@ pub(crate) fn shared_folders() -> Vec<PathBuf> {
 }
 
 /// What the studio says, as it says it, until it ends. `process`: the studio's, to hand it what it asks for.
-fn listen(from: std::fs::File, to: &Arc<Mutex<std::fs::File>>, path: &Path, process: &Arc<pms_spawn::Shared>) {
+fn listen(from: std::fs::File, to: &Arc<Mouth>, path: &Path, process: &Arc<pms_spawn::Shared>) {
     let mut from = BufReader::new(from);
-    while let Some(said) = hear(&mut from) {
+    let (fetches, consoles, checks) = (Few::new(FETCHES_AT_ONCE), Few::new(CONSOLES_AT_ONCE), Few::new(CHECKS_AT_ONCE));
+    let (mut keeps, mut pages, mut starts) = (Quota::new("studio: what the TVs are showing", KEEPS, MINUTE), Quota::new("studio: the settings opened", PAGES_OPENED, MINUTE), Quota::new("studio: the console asked for", CONSOLES, MINUTE));
+    let mut added = Quota::new("studio: TVs added", TVS_ADDED, MINUTE);
+    let too_many = |said: &Said| answer(to, said.word(0), &(vec!["err".into()], b"the studio asked for too many at once".to_vec()));
+    while let Some(said) = hear(&mut from, SAID_MOST) {
         match said.verb.as_str() {
             "fetch" => {
+                let Some(one) = fetches.another() else {
+                    too_many(&said);
+                    continue;
+                };
                 let to = to.clone();
-                let _ = std::thread::Builder::new().name("studio fetch".into()).spawn(move || fetch_for(&said, &to));
+                let _ = std::thread::Builder::new().name("studio fetch".into()).spawn(move || {
+                    let _one = one;
+                    fetch_for(&said, &to);
+                });
             }
             "screen" => {
                 let got = screen_for(&said.text(), process);
                 answer(to, said.word(0), &got);
             }
             "console" => {
+                let Some(one) = consoles.another().filter(|_| starts.another()) else {
+                    too_many(&said);
+                    continue;
+                };
                 let (to, process) = (to.clone(), process.clone());
                 let _ = std::thread::Builder::new().name("studio console".into()).spawn(move || {
+                    let _one = one;
                     let got = console_for(&said, &process);
-                    answer(to.as_ref(), said.word(0), &got);
+                    answer(&to, said.word(0), &got);
                 });
             }
             "poom" => {
+                let Some(one) = checks.another() else {
+                    too_many(&said);
+                    continue;
+                };
                 let to = to.clone();
                 let _ = std::thread::Builder::new().name("studio poom".into()).spawn(move || {
-                    let text = said.text();
-                    let args: Vec<&std::ffi::OsStr> = text.split('\n').map(std::ffi::OsStr::new).collect();
-                    let got = match crate::demos::poom_here(&args) {
+                    let _one = one;
+                    let ran = checked(&said.text(), &crate::cartridges::list(), &crate::demos::folder()).and_then(|args| crate::demos::poom_here(&args.iter().map(std::ffi::OsString::as_os_str).collect::<Vec<_>>()));
+                    let got = match ran {
                         Ok(Some(out)) => (vec!["ok".to_string()], out.into_bytes()),
                         Ok(None) => (vec!["late".to_string()], Vec::new()),
                         Err(e) => (vec!["err".to_string()], e.into_bytes()),
                     };
-                    answer(to.as_ref(), said.word(0), &got);
+                    answer(&to, said.word(0), &got);
                 });
             }
             "keep" => {
-                if let Err(e) = crate::config::write_whole(&crate::tv::state_file(), said.text()) {
+                if said.bytes.len() <= KEEP_MOST
+                    && keeps.another()
+                    && let Err(e) = crate::config::write_whole(&crate::tv::state_file(), said.text())
+                {
                     crate::log(format!("TV: couldn't keep what the TVs were showing: {e}"));
                 }
             }
             "page" => match PAGES.into_iter().find(|p| said.bytes == p.as_bytes()) {
-                Some(page) => crate::tv::open_settings(path, page),
-                None => crate::log("studio: it asked for a page of the settings there isn't"),
+                Some(page) if pages.another() => crate::tv::open_settings(path, page),
+                Some(_) => {}
+                None => strange("it asked for a page of the settings there isn't"),
             },
-            "add_tv" => heard(|h| h.add_tv = true),
-            "nuke" => heard(|h| h.nuked.push(said.text())),
+            "deck" => {
+                if let Some(key) = said.word(0).parse().ok().and_then(pms_screen::Deck::from_tune) {
+                    crate::playing::press(key);
+                }
+            }
+            "ph1" => heard(|h| h.ph1 = said.flag(0)),
+            "up" => heard(|h| h.up = said.flag(0)),
+            // Only what's sold there, whatever it says.
+            "till" => {
+                if let Some(item) = said.word(0).parse().ok().and_then(crate::shop::Item::of_number) {
+                    heard(|h| {
+                        h.till.retain(|(i, _)| *i != item);
+                        h.till.push((item, said.flag(1)));
+                    });
+                }
+            }
+            "add_tv" if added.another() => heard(|h| h.add_tv = true),
+            "add_tv" => {}
+            "nuke" => heard(|h| of_a_set(&mut h.nuked, said.text(), &SETS.lock().unwrap_or_else(PoisonError::into_inner))),
+            "pin" => heard(|h| of_a_set(&mut h.pinned, said.text(), &SETS.lock().unwrap_or_else(PoisonError::into_inner))),
             "video" => heard(|h| h.video = crate::config::CONSOLE_VIDEO.iter().copied().find(|v| *v == said.word(0))),
             "spared" => heard(|h| h.spared = true),
-            "rock_software" => heard(|h| h.rock_software = Some(crate::rock::Fallback { since: time(said.word(0)), until: time(said.word(1)), once: said.flag(2), sandboxed: said.flag(3), why: said.text() })),
-            "attract" => heard(|h| h.attract = Some((said.flag(0), said.text()))),
-            "achievements" => {
-                let unlocked: Vec<_> = said.text().split(' ').filter_map(crate::achievements::by_id).collect();
-                heard(|h| h.achievements.get_or_insert_with(Vec::new).extend(unlocked));
-            }
+            "rock_software" => heard(|h| h.rock_software = Some(crate::rock::Fallback { since: time(said.word(0)), until: time(said.word(1)), once: said.flag(2), sandboxed: said.flag(3), why: clipped(&said.text(), 300) })),
+            // The game's name is on the notice.
+            "attract" => heard(|h| h.attract = Some((said.flag(0), clipped(&said.text(), 100)))),
+            "achievements" => heard(|h| unlock(h.achievements.get_or_insert_with(Vec::new), &said.text())),
             "flushed" => heard(|h| h.flushed = said.word(0).parse().ok()),
             "went" => heard(|h| h.went = said.word(0).parse().ok().zip(said.word(1).parse().ok())),
+            "pass" => heard(|h| {
+                h.pass = match (said.word(0).parse(), said.word(1).parse(), said.word(2).parse()) {
+                    (Ok(minutes), Ok(from), Ok(high)) => Some(Over { minutes, from, high, tank: said.word(3).parse().ok() }),
+                    _ => None,
+                }
+            }),
             "gi" => heard(|h| h.gi = true),
             "interview" => heard(|h| h.interview = true),
             "signal" => heard(|h| h.signal = crate::config::PIMPER_SIGNALS.iter().copied().find(|s| *s == said.word(0))),
             "any" => heard(|h| h.any = said.flag(0)),
-            "sky" => {
-                let text = said.text();
-                let (planets, stars) = text.split_once('\n').unwrap_or((&text, ""));
-                *SKY.lock().unwrap_or_else(PoisonError::into_inner) = Some((planets.to_owned(), stars.to_owned()));
-            }
-            other => crate::log(format!("studio: it said `{other}`, which the daemon doesn't know")),
+            "played" => heard(|h| h.played = said.flag(0)),
+            "sky" => *SKY.lock().unwrap_or_else(PoisonError::into_inner) = Some(sky_said(&said.text())),
+            other => strange(&format!("it said `{}`, which the daemon doesn't know", clipped(other, 40))),
         }
     }
 }
 
 /// Answers what the studio asked (`ask`), by its number `id`: `got`'s words, and its bytes.
-fn answer(to: &Mutex<std::fs::File>, id: &str, got: &(Vec<String>, Vec<u8>)) {
+fn answer(to: &Mouth, id: &str, got: &(Vec<String>, Vec<u8>)) {
     let words: Vec<&str> = std::iter::once(id).chain(got.0.iter().map(String::as_str)).collect();
-    let mut to = to.lock().unwrap_or_else(PoisonError::into_inner);
-    let _ = say(&mut *to, "answer", &words, &got.1);
+    to.say_in_turn(message("answer", &words, &got.1));
+}
+
+/// What pms-poom.exe is run with, for what the studio asked of it (demos.rs), a line each: a game's maps, or a demo played on one.
+/// The game's one that's here (`all`), and the demo one in `demos`, as the daemon has them: by its name alone, as a path of the
+/// studio's choosing could have you signed in to a server of its choosing. Nothing else is asked of it.
+fn checked(asked: &str, all: &[crate::cartridges::Cartridge], demos: &Path) -> Result<Vec<std::ffi::OsString>, String> {
+    let here = |wad: &str| match known_cartridge(wad, all) {
+        Some(crate::cartridges::Cartridge::Poom(wad)) => Some(wad.into_os_string()),
+        _ => None,
+    };
+    // Its name's its number (demos.rs's `Demo::lmp`): nothing else, which could mean another folder.
+    let demo_here = |demo: &str| {
+        let name = Path::new(demo).file_name()?.to_str()?;
+        let number = name.strip_suffix(".lmp")?;
+        (!number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())).then(|| demos.join(name).into_os_string())
+    };
+    let args = match asked.split('\n').collect::<Vec<_>>()[..] {
+        ["--maps", wad] => here(wad).map(|wad| vec!["--maps".into(), wad]),
+        ["--check", wad, demo] => here(wad).zip(demo_here(demo)).map(|(wad, demo)| vec!["--check".into(), wad, demo]),
+        _ => None,
+    };
+    args.ok_or_else(|| "the studio asked for a game that isn't here, or for something else of it".into())
 }
 
 /// Fetches what the studio asked for, if it's what it fetches (`FETCHES`), and no more than `FETCH_MOST` of it; and says what came.
-fn fetch_for(said: &Said, to: &Arc<Mutex<std::fs::File>>) {
+fn fetch_for(said: &Said, to: &Mouth) {
     let most = said.word(5).parse().unwrap_or(0);
     let got = match fetch_named(said.word(1), said.word(2)) {
         Some(_) if most > FETCH_MOST => Err(format!("the studio asked for a fetch of up to {most} bytes, more than it may")),
-        Some((what, kind)) => {
+        Some((.., hosts)) if !crate::net::is_to(&said.text(), hosts) => Err("the studio asked for a fetch from somebody it isn't let ask".into()),
+        Some((what, kind, _)) => {
             let patience = Duration::from_millis(said.word(3).parse().unwrap_or(20_000));
             crate::fetch::fetch(what, kind, &said.text(), patience, said.word(4).parse().unwrap_or(0), most)
         }
@@ -1014,9 +1394,12 @@ fn fetch_for(said: &Said, to: &Arc<Mutex<std::fs::File>>) {
     answer(to, said.word(0), &got);
 }
 
-/// Makes the screen called `name` for one of the studio's sets, and hands it over: its memory, its event and the event that pokes
-/// it, by the numbers the studio has them by.
+/// Makes the screen called `name` for one of the studio's sets (`SETS`), and hands it over: its memory, its event and the event that
+/// pokes it, by the numbers the studio has them by. No other's: Twatch's sets, the console and the crab have screens too.
 fn screen_for(name: &str, process: &pms_spawn::Shared) -> (Vec<String>, Vec<u8>) {
+    if !SETS.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|set| set == name) {
+        return (vec!["err".into()], b"there's no set called that now".to_vec());
+    }
     let handed = pms_screen::Screen::create(name).and_then(|screen| {
         let (mapping, event) = screen.handles();
         let to = |h: usize| if h == 0 { Ok(0) } else { pms_spawn::hand_to(process.number() as _, h) };
@@ -1049,12 +1432,17 @@ fn console_for(said: &Said, process: &pms_spawn::Shared) -> (Vec<String>, Vec<u8
     let text = said.text();
     let (efficient, cartridge) = text.split_once('\n').unwrap_or((&text, ""));
     let Some(cartridge) = known_cartridge(cartridge, &crate::cartridges::list()) else {
-        crate::log("studio: it asked for the console with a game that isn't here: not started");
+        strange("it asked for the console with a game that isn't here: not started");
         return (vec!["ok".into(), "1".into(), "1".into(), "none".into()], Vec::new());
     };
+    // Only what the settings can say: both go on the console's command line.
+    let (video, efficient) = (said.word(1), efficient);
+    if !crate::config::CONSOLE_VIDEO.contains(&video) || !crate::config::PIMPBOX_EFFICIENT.contains(&efficient) {
+        return (vec!["err".into(), "1".into(), "1".into()], b"the studio asked for the console some way there isn't".to_vec());
+    }
     let asked = crate::tv::ConsoleAsk {
         cartridge,
-        video: said.word(1).to_string(),
+        video: video.to_string(),
         on: said.flag(2),
         efficient: efficient.to_string(),
         attract: said.flag(3),
@@ -1066,11 +1454,13 @@ fn console_for(said: &Said, process: &pms_spawn::Shared) -> (Vec<String>, Vec<u8
     let handed = started.console.and_then(|console| {
         let Some((mut child, screen)) = console else { return Ok(None) };
         let to = |h: usize| if h == 0 { Ok(0) } else { pms_spawn::hand_to(process.number() as _, h) };
+        // Its process and its job, to wait for and to end, and for nothing else: the console isn't in a sandbox, and the studio is.
+        let (its_process, its_job) = child.hand_to(process.number() as _)?;
         // Held until it's handed over: it's closed here after.
         let err = child.stderr.take();
         let stderr = err.as_ref().map_or(0, |e| std::os::windows::io::AsRawHandle::as_raw_handle(e) as usize);
         let (mapping, event) = screen.handles();
-        let handles = (|| Ok::<_, String>([to(child.handle() as usize)?, to(child.job() as usize)?, to(stderr)?, to(mapping)?, to(event)?, to(screen.poke_handle())?]))();
+        let handles = (|| Ok::<_, String>([its_process, its_job, to(stderr)?, to(mapping)?, to(event)?, to(screen.poke_handle())?]))();
         match handles {
             Ok(handles) => Ok(Some((child.id(), handles))),
             Err(e) => {
@@ -1096,23 +1486,69 @@ mod tests {
         say(&mut wire, "fetch", &["7", "Iss", "Post"], b"https://example.test/a b\nc").unwrap();
         say(&mut wire, "tick", &["1", "0"], &[]).unwrap();
         let mut input = std::io::Cursor::new(wire);
-        assert_eq!(hear(&mut input), Some(Said { verb: "fetch".into(), words: vec!["7".into(), "Iss".into(), "Post".into()], bytes: b"https://example.test/a b\nc".to_vec() }));
-        assert_eq!(hear(&mut input), Some(Said { verb: "tick".into(), words: vec!["1".into(), "0".into()], bytes: Vec::new() }));
-        assert_eq!(hear(&mut input), None);
+        assert_eq!(hear(&mut input, MOST), Some(Said { verb: "fetch".into(), words: vec!["7".into(), "Iss".into(), "Post".into()], bytes: b"https://example.test/a b\nc".to_vec() }));
+        assert_eq!(hear(&mut input, MOST), Some(Said { verb: "tick".into(), words: vec!["1".into(), "0".into()], bytes: Vec::new() }));
+        assert_eq!(hear(&mut input, MOST), None);
         // One that says more than there is, or more than may be, isn't one.
-        assert_eq!(hear(&mut std::io::Cursor::new(b"page 9\nshort".to_vec())), None);
-        assert_eq!(hear(&mut std::io::Cursor::new(format!("page {}\n", MOST + 1).into_bytes())), None);
+        assert_eq!(hear(&mut std::io::Cursor::new(b"page 9\nshort".to_vec()), MOST), None);
+        assert_eq!(hear(&mut std::io::Cursor::new(format!("page {}\n", MOST + 1).into_bytes()), MOST), None);
+        // The daemon hears no more than the studio has to say, though it's all there.
+        let sky = |n: usize| std::io::Cursor::new(message("sky", &[], &vec![b'x'; n]));
+        assert!(hear(&mut sky(SAID_MOST), SAID_MOST).is_some() && hear(&mut sky(SAID_MOST + 1), SAID_MOST).is_none());
+    }
+
+    #[test]
+    fn a_studio_that_makes_things_up_changes_little() {
+        // A set there is, once.
+        let sets = ["TV".to_string(), "TV 2".to_string()];
+        let mut named = Vec::new();
+        for name in ["TV 2", "TV 2", "TV 3", "clock", "", "TV 2"] {
+            of_a_set(&mut named, name.into(), &sets);
+        }
+        assert_eq!(named, ["TV 2"]);
+        // The sky as it is goes through as it is; one that's a flood doesn't.
+        let sky = "mars:0.500:0.250,moon:0.100:0.900\n*a+1.2:0.123:0.456,*b-0.1:0.001:0.999";
+        assert_eq!(sky_said(sky), ("mars:0.500:0.250,moon:0.100:0.900".into(), "*a+1.2:0.123:0.456,*b-0.1:0.001:0.999".into()));
+        assert_eq!(sky_said("\n"), (String::new(), String::new()));
+        assert_eq!(sky_said("moon:0.100:0.900"), ("moon:0.100:0.900".into(), String::new()));
+        let (planets, stars) = sky_said(&format!("{}\n{},x:0:0\tlink=calc.exe,moon:0.1:0.9\n", "*a+1.2:0.1:0.4,".repeat(9000), "x".repeat(9000)));
+        assert!(planets.split(',').count() == SKY_MOST && stars == "moon:0.1:0.9", "{} {stars}", planets.len());
+        // An achievement once, however often it's said.
+        let mut unlocked = Vec::new();
+        let first = crate::achievements::ALL[0].id;
+        unlock(&mut unlocked, &format!("{first} {first} no-such-thing"));
+        unlock(&mut unlocked, first);
+        assert_eq!(unlocked.len(), 1);
     }
 
     #[test]
     fn only_what_the_studio_fetches_goes_by_its_names() {
-        for (u, k) in FETCHES {
-            assert!(fetch_named(&format!("{u:?}"), &format!("{k:?}")).is_some_and(|(back, kind)| back == u && format!("{kind:?}") == format!("{k:?}")));
+        for (u, k, from) in FETCHES {
+            assert!(fetch_named(&format!("{u:?}"), &format!("{k:?}")).is_some_and(|(back, kind, hosts)| back == u && format!("{kind:?}") == format!("{k:?}") && hosts == from));
         }
         // Twitch's, the updates', a download to keep, and a use with a kind that isn't its own, aren't.
         for (u, k) in [("Live", "Picture"), ("Video", "Get"), ("Updates", "Head"), ("Downloads", "Stream"), ("Downloads", "Download"), ("Iss", "Get"), ("Elsewhere", "Get"), ("Weather", "Ftp")] {
             assert!(fetch_named(u, k).is_none(), "{u} {k}");
         }
+    }
+
+    #[test]
+    fn what_it_fetches_is_from_who_its_use_is_from() {
+        let from = |what: &str, kind: &str, url: &str| fetch_named(what, kind).is_some_and(|(.., hosts)| crate::net::is_to(url, hosts));
+        // Each address the TVs' own code makes.
+        assert!(from("Iss", "Post", crate::iss::tlcp::SERVER));
+        assert!(from("Weather", "Get", crate::weather::openmeteo::FORECAST) && from("Weather", "Get", crate::weather::nws::API));
+        assert!(from("Clouds", "Jpeg", crate::iss::clouds::URL));
+        assert!(crate::demos::ADDRESSES.iter().all(|a| from("Downloads", "Get", a) && from("Downloads", "Lmp", a)));
+        for elsewhere in ["https://example.com/?at=home", "http://api.weather.gov/", "https://api.weather.gov.example.com/", "https://api.weather.gov@example.com/", "https://api.weather.gov:8443/", "https://example.com\\api.weather.gov", "HTTPS://api.weather.gov/", ""] {
+            assert!(!from("Weather", "Get", elsewhere), "{elsewhere}");
+        }
+    }
+
+    #[test]
+    fn a_line_of_words_that_never_ends_isnt_waited_for() {
+        assert_eq!(hear(&mut BufReader::new(std::io::repeat(b'x')), MOST), None);
+        assert_eq!(hear(&mut std::io::Cursor::new(b"tick 0 1".to_vec()), MOST), None, "cut short");
     }
 
     #[test]
@@ -1136,6 +1572,20 @@ mod tests {
         // ROCK only when it's here.
         assert_eq!(known_cartridge("rock", &all), None);
         assert_eq!(known_cartridge("rock", &[Cartridge::Rock]), Some(Cartridge::Rock));
+        // And POOM's asked only what the TVs ask it, of one of those.
+        let demos = dir.join("demos");
+        assert_eq!(checked("--maps\nC:\\there\\wads\\doom2.wad", &all, &demos), Ok(vec!["--maps".into(), dir.join("DOOM2.WAD").into_os_string()]));
+        // On a demo that's among the demos here, wherever the studio says it is.
+        let check = |demo: &str| checked(&format!("--check\n{}\n{demo}", dir.join("freedoom1.wad").display()), &all, &demos);
+        for demo in [&*demos.join("12345.lmp").to_string_lossy(), r"\\example.test\share\12345.lmp", r"C:\elsewhere\12345.lmp", r"..\12345.lmp", "12345.lmp"] {
+            assert_eq!(check(demo), Ok(vec!["--check".into(), dir.join("freedoom1.wad").into_os_string(), demos.join("12345.lmp").into_os_string()]), "{demo}");
+        }
+        for not in ["--maps", "", "..", r"C:\here\wads\demos", "demos.toml", ".lmp", "a.lmp:b.lmp", r"C:\demos\c:a.lmp", "a.lmp ", "12345.lmp/.."] {
+            assert!(check(not).is_err(), "{not}");
+        }
+        for not in ["--maps\nC:\\there\\evil.wad", "--check\nC:\\there\\evil.wad\n12345.lmp", "--run\nfreedoom1.wad", "--maps", ""] {
+            assert!(checked(not, &all, &demos).is_err(), "{not}");
+        }
     }
 
     #[test]
@@ -1171,5 +1621,7 @@ mod tests {
             assert!(!folder.starts_with(&settings), "{}", folder.display());
         }
         assert!(let_in().iter().any(|(f, write)| *f == own_dir() && *write));
+        // Nor what the console loads: it's in no sandbox.
+        assert!(let_in().iter().all(|(f, _)| !crate::wads::shaders().starts_with(f)));
     }
 }

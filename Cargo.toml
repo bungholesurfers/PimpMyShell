@@ -2,7 +2,7 @@
 resolver = "3"
 # GPL, and a workspace of its own: see its Cargo.toml.
 exclude = ["pms-pimpbox"]
-members = ["pms-recon", "pms-tap", "pms-tap/dll", "pms-xaml", "pms-screen", "pms-twatch", "pms", "pms-gui", "pms-art", "pms-res", "pms-ui", "pms-lang", "pms-spawn", "pms-fetch", "pms-livinginabox", "pms-novideo", "pms-novideo-gpu", "pms-release", "pms-skate", "pms-draw", "pms-pgo", "pms-twaterama", "xtask"]
+members = ["pms-recon", "pms-tap", "pms-tap/dll", "pms-xaml", "pms-screen", "pms-twatch", "pms", "pms-gui", "pms-art", "pms-res", "pms-ui", "pms-lang", "pms-spawn", "pms-fetch", "pms-livinginabox", "pms-novideo", "pms-novideo-gpu", "pms-release", "pms-approve", "pms-skate", "pms-draw", "pms-pgo", "pms-twaterama", "pms-ears", "xtask"]
 
 # One version for every crate - PimpMyShell's, which each exe and the TAP carry in their version resource, the
 # installer is named for, and the release's tag must match (cargo xtask, release.yml).
@@ -14,9 +14,13 @@ license = "MIT"
 # Everyday release builds are for working on PimpMyShell: no LTO at all (not even Cargo's default thin-local one), as many
 # codegen units as there are and incremental compilation, for the quickest rebuilds: a change costs the units it's in, and in
 # the biggest crate one of 16 took three times as long as one of 256. Releases can take the PGO build (cargo xtask
-# pgo, pgo-build), which brings fat LTO over one unit and no incremental compilation along with it.
+# pgo, pgo-build), which brings fat LTO over one unit and no incremental compilation along with it. And of debug information only the
+# functions' names and their lines, which is what a crash's stack is read by: an eighth off a build from nothing and a third off
+# `target`. A debugger shows no variables then: for one, build with CARGO_PROFILE_RELEASE_DEBUG=true, as a release is.
 [profile.release]
-debug = true
+debug = "line-tables-only"
 lto = "off"
 codegen-units = 256
 incremental = true
+# The programs name where their code is ("./pms/src/tv.rs"), not the folders of the PC it was built on.
+trim-paths = "object"

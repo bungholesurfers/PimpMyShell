@@ -17,6 +17,18 @@ fn a_key_waits_for_the_one_before() {
     assert!((track(&keys, 3.0) - 2.0).abs() < 1e-4);
 }
 
+/// A hit swings through its beat and lands just after it: whatever comes next, soon or late, goes on from there without a hop.
+#[test]
+fn what_follows_a_hit_goes_on_from_where_it_lands() {
+    for (gap, next) in [(0.1, Ease::Hit), (0.3, Ease::Hit), (0.3, Ease::Glide), (1.0, Ease::Glide), (0.5, Ease::Over(2.0)), (2.0, Ease::Hit)] {
+        let keys = [(0.0, 0.0, Ease::Snap), (4.0, 1.0, Ease::Hit), (4.0 + gap, 2.0, next)];
+        // In a thousandth of a beat nothing moves far, however quick: the quickest, a hit cut to a tenth of a beat, a fiftieth or so.
+        let hop = (3500..6500).map(|n| (track(&keys, (n + 1) as f32 / 1000.0) - track(&keys, n as f32 / 1000.0)).abs()).fold(0.0, f32::max);
+        assert!(hop < 0.06, "a hop of {hop} with {next:?} {gap} after");
+        assert!((track(&keys, 7.0) - 2.0).abs() < 1e-4);
+    }
+}
+
 /// Every 50 ms over the whole video, in a picture and on a set: a camera that's somewhere and looks somewhere, the set's parts
 /// in range, the light's numbers finite, everybody built and above the floor they stand on, the mice where the plan puts them.
 #[test]

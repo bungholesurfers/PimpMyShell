@@ -15,7 +15,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use pms_screen::{Button, Screen, Status};
 use pms_xaml::{Border, Canvas, ElementCompositionPreview, Image, ImageSource, SolidColorBrush, UIElement, WriteableBitmap};
@@ -412,8 +412,8 @@ pub(crate) fn press(source: &str, button: Button) {
         let writer = screen.writer();
         may_come_forward(&screen, writer);
         // Twaterama's started by the daemon, which isn't the writer of a TV's screen (the studio, its child, is): it may come
-        // forward too, so that Twaterama has the keyboard as it opens.
-        if button == Button::Twaterama
+        // forward too, so that Twaterama has the keyboard as it opens. The Media Pimper's window the same.
+        if matches!(button, Button::Twaterama | Button::PimperWindow)
             && let Some(parent) = parent_of(writer)
             && is_ours(parent)
         {
@@ -421,6 +421,28 @@ pub(crate) fn press(source: &str, button: Button) {
         }
         screen.press(button);
     }
+}
+
+/// The Media Pimper of the screen called `source` is wanted in a window of its own: `at`, where its card is, from the taskbar's
+/// corner in its own units. The UI thread.
+pub(crate) fn pin(source: &str, root: &pms_xaml::XamlRoot, at: (f64, f64)) -> R<()> {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetWindowRect};
+    let scale = root.RasterizationScale().map_or(1.0, |s| s.max(0.5));
+    let mut bar = RECT::default();
+    unsafe { GetWindowRect(FindWindowW(windows_core::w!("Shell_TrayWnd"), windows_core::PCWSTR::null()).map_err(w)?, &mut bar) }.map_err(w)?;
+    let on = |v: f64, from: i32| from + (v * scale).round() as i32;
+    if let Some(screen) = screen(source) {
+        screen.set_card_at(on(at.0, bar.left), on(at.1, bar.top));
+    }
+    press(source, Button::PimperWindow);
+    Ok(())
+}
+
+/// Whether the Media Pimper of the screen called `source` is in a window of its own: whoever keeps the window says so several times
+/// a second.
+pub(crate) fn in_a_window(source: &str) -> bool {
+    screen(source).is_some_and(|s| s.windowed_within(3_000))
 }
 
 /// The Media Pimper's View menu asks the set called `source` for the signal `which` for its feed.
@@ -519,9 +541,49 @@ pub(crate) fn stop() {
 /// One set is looking after what goes beside the console's display.
 static DOCKING: AtomicBool = AtomicBool::new(false);
 
+/// How often what a screen says of itself, as it changes, may have the thread that draws the taskbar do something: its surface offered,
+/// a minute; the rest (put away, wide, what's beside it), a second. Whoever draws the screen writes that, a sandboxed helper it may be,
+/// and none that's well comes near.
+const OFFERS: (u32, Duration) = (60, Duration::from_secs(60));
+const CHANGES: (u32, Duration) = (20, Duration::from_secs(1));
+
+/// So many in a while, as those say. A change that's over them waits for the next while, and what's looked at then is how it is then.
+struct Turns {
+    most: u32,
+    per: Duration,
+    since: Instant,
+    had: u32,
+    logged: bool,
+}
+
+impl Turns {
+    fn new((most, per): (u32, Duration)) -> Turns {
+        Turns { most, per, since: Instant::now(), had: 0, logged: false }
+    }
+
+    /// Whether the screen called `source` may have another, now. That it had too many is in the log once.
+    fn another(&mut self, source: &str) -> bool {
+        let room = self.room(Instant::now());
+        if !room && !std::mem::replace(&mut self.logged, true) {
+            crate::log(format!("screen `{source}`: what it says of itself changed over {} times in {} s: it's followed only that often", self.most, self.per.as_secs()));
+        }
+        room
+    }
+
+    fn room(&mut self, now: Instant) -> bool {
+        if now.saturating_duration_since(self.since) >= self.per {
+            (self.since, self.had) = (now, 0);
+        }
+        let room = self.had < self.most;
+        self.had += u32::from(room);
+        room
+    }
+}
+
 fn pump(f: &Arc<Feed>) {
     let running = || !f.stop.load(Ordering::Relaxed);
     let mut looks_after = false;
+    let (mut offers, mut changes) = (Turns::new(OFFERS), Turns::new(CHANGES));
     while running() {
         let Ok(screen) = Screen::open(&f.source) else {
             std::thread::sleep(Duration::from_millis(500));
@@ -544,20 +606,20 @@ fn pump(f: &Arc<Feed>) {
         while running() {
             screen.want(f.size[0].load(Ordering::Relaxed), f.size[1].load(Ordering::Relaxed));
             let (n, from, handle, part) = screen.surface();
-            if n != offered {
+            if n != offered && offers.another(&f.source) {
                 offered = n;
                 let (source, screen) = (f.source.clone(), screen.clone());
                 crate::meters::on_ui(move || take_surface(&source, &screen, n, from, handle, part));
             }
             let fresh = screen.wait(250) | std::mem::replace(&mut first, false);
             let small = screen.status().collapsed;
-            if put_away != Some(small) {
+            if put_away != Some(small) && changes.another(&f.source) {
                 put_away = Some(small);
                 let source = f.source.clone();
                 crate::meters::on_ui(move || crate::meters::screen_small(&source, small));
             }
             let wide = screen.status().wide;
-            if widened != Some(wide) {
+            if widened != Some(wide) && changes.another(&f.source) {
                 widened = Some(wide);
                 let source = f.source.clone();
                 crate::meters::on_ui(move || crate::meters::screen_wide(&source, wide));
@@ -566,13 +628,18 @@ fn pump(f: &Arc<Feed>) {
             if !status.modern && !status.note && (looks_after || !DOCKING.swap(true, Ordering::AcqRel)) {
                 looks_after = true;
                 let now = (crate::remote::display_place(), screen.presses(pms_screen::Button::GamePower).wrapping_add(u32::from(status.game_on) << 31 | status.channel << 8), screen.info());
-                if beside.as_ref() != Some(&now) && (now.0.is_some() || beside.as_ref().is_some_and(|b| b.0.is_some())) {
-                    let (source, place) = (f.source.clone(), now.0);
-                    crate::meters::on_ui(move || crate::remote::dock(&source, place));
+                let changed = beside.as_ref() != Some(&now) && (now.0.is_some() || beside.as_ref().is_some_and(|b| b.0.is_some()));
+                // (The display dragged about the desktop takes them with it, however often it moves.)
+                let moved = beside.as_ref().map(|b| b.0) != Some(now.0);
+                if !changed || moved || changes.another(&f.source) {
+                    if changed {
+                        let (source, place) = (f.source.clone(), now.0);
+                        crate::meters::on_ui(move || crate::remote::dock(&source, place));
+                    }
+                    // Once more a moment after it's first there, when the tooltip can be seen: that's when it takes its colors.
+                    let settled = beside.as_ref().is_some_and(|b| b.0.is_some()) || now.0.is_none();
+                    beside = Some(if settled { now } else { (now.0, u32::MAX, String::new()) });
                 }
-                // Once more a moment after it's first there, when the tooltip can be seen: that's when it takes its colors.
-                let settled = beside.as_ref().is_some_and(|b| b.0.is_some()) || now.0.is_none();
-                beside = Some(if settled { now } else { (now.0, u32::MAX, String::new()) });
             }
             if fresh {
                 ask_paint(f);
@@ -640,6 +707,17 @@ fn copy(screen: &Screen, t: &mut Target) -> R<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_screen_that_never_stops_changing_is_followed_only_so_often() {
+        let mut turns = Turns::new((20, Duration::from_secs(1)));
+        let began = Instant::now();
+        // Ten seconds of a change every millisecond.
+        let had = (0..10_000).filter(|ms| turns.room(began + Duration::from_millis(*ms))).count();
+        assert!((200..=220).contains(&had), "{had}");
+        // One that changes now and then always is.
+        assert!((20..60).all(|s| turns.room(began + Duration::from_secs(s))));
+    }
 
     #[test]
     fn a_part_of_a_surface_is_stretched_and_moved_to_fill_the_screen() {

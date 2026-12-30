@@ -162,6 +162,65 @@ fn carried(fix: &Orbit, unix: f64) -> (V, V) {
     step(r, v, since - k * STEP)
 }
 
+/// The station's course from `from` till `until` (seconds since 1970), a step at a time: when, and where it is then (km, in the
+/// Earth's own frame, `of_earth`'s). Worked out beside what's kept for the drawing (`CARRIED`), which hours of it would throw out.
+pub(super) fn walk(fix: &Orbit, from: i64, until: i64, mut each: impl FnMut(i64, V)) {
+    let (mut at, mut r, mut v) = (fix.at, fix.r, fix.v);
+    while at > from {
+        (r, v) = step(r, v, -STEP);
+        at -= STEP as i64;
+    }
+    while at <= until {
+        if at >= from {
+            each(at, of_earth(r, at as f64));
+        }
+        (r, v) = step(r, v, STEP);
+        at += STEP as i64;
+    }
+}
+
+/// Somewhere on the ground, for looking up from: where it is (km from the Earth's middle, in the Earth's own frame), and which ways
+/// up, east and north are there.
+pub(super) struct Spot {
+    at: V,
+    up: V,
+    east: V,
+    north: V,
+}
+
+impl Spot {
+    pub(super) fn new(lat: f64, lon: f64) -> Spot {
+        let ((sin_lat, cos_lat), (sin_lon, cos_lon)) = (lat.to_radians().sin_cos(), lon.to_radians().sin_cos());
+        let curve = EQUATOR / (1.0 - FLAT * sin_lat * sin_lat).sqrt();
+        Spot {
+            at: [curve * cos_lat * cos_lon, curve * cos_lat * sin_lon, curve * (1.0 - FLAT) * sin_lat],
+            up: [cos_lat * cos_lon, cos_lat * sin_lon, sin_lat],
+            east: [-sin_lon, cos_lon, 0.0],
+            north: [-sin_lat * cos_lon, -sin_lat * sin_lon, cos_lat],
+        }
+    }
+
+    /// How high something at `r` is in the sky from there, and which way it is, round from north through east: degrees.
+    pub(super) fn look(&self, r: V) -> (f64, f64) {
+        let d = plus(r, 1.0, self.at, -1.0);
+        let up = dot3(d, self.up) / dot3(d, d).sqrt();
+        (up.clamp(-1.0, 1.0).asin().to_degrees(), dot3(d, self.east).atan2(dot3(d, self.north)).to_degrees().rem_euclid(360.0))
+    }
+
+    /// How high the Sun is in its sky at `unix`: degrees.
+    pub(super) fn sun(&self, unix: f64) -> f64 {
+        dot3(sun(unix), self.up).clamp(-1.0, 1.0).asin().to_degrees()
+    }
+}
+
+/// Whether what's at `r` (the Earth's own frame) is in sunlight at `unix`: not in the Earth's shadow, as deep as a cylinder of it is
+/// (the ten kilometres it narrows by, that far behind the Earth, are a second or two of the station's way).
+pub(super) fn sunlit(r: V, unix: f64) -> bool {
+    let s = sun(unix);
+    let along = dot3(r, s);
+    along > 0.0 || dot3(r, r) - along * along > EQUATOR * EQUATOR
+}
+
 /// A station that was never heard from, at `unix`: on a round orbit like the real one's (6795 km from the Earth's middle, tilted
 /// 51.64 degrees, its plane swinging round as the Earth's bulge swings the real one's), where on it by the clock alone.
 fn made_up(unix: f64) -> (V, V) {
@@ -183,6 +242,11 @@ fn fix() -> Option<Orbit> {
     return TEST_FIX.get();
     #[cfg(not(test))]
     super::FEED.lock().ok()?.now.reading.as_ref()?.orbit
+}
+
+/// The last that was heard of where the station is, if it's still good at `unix`: for its passes, which a made-up one has none of.
+pub(super) fn heard(unix: f64) -> Option<Orbit> {
+    fix().filter(|f| (unix - f.at as f64).abs() < GOOD_FOR)
 }
 
 #[cfg(test)]
@@ -736,6 +800,9 @@ impl Map {
 /// The Sun's light, the air's blue, a city's glow, and the night side with no lights on it.
 const SUNLIGHT: [f32; 3] = [255.0, 246.0, 226.0];
 const AIR: [f32; 3] = [104.0, 164.0, 255.0];
+/// The ring round Earth with the Sun behind it, all its sunrises and sunsets at once: at its limb, and at the top of its air.
+const SUNSETS_LOW: [f32; 3] = [255.0, 172.0, 96.0];
+const SUNSETS_HIGH: [f32; 3] = [196.0, 34.0, 10.0];
 const CITY: [f32; 3] = [255.0, 206.0, 132.0];
 const NIGHT: [f32; 3] = [2.0, 3.0, 8.0];
 /// How much brighter than the map's own colors the ground's drawn at noon: the map is a satellite's, dark for a TV picture.
@@ -862,7 +929,8 @@ impl Globe {
         let (sin, cos) = self.erad.sin_cos();
         // The air past the limb: a fiftieth of the Earth's radius of it, a little more than there is, so that it shows; three
         // pixels wide at the least.
-        let reach = (0.02 * self.erad.tan()).max(3.0 * px);
+        let behind = self.behind();
+        let reach = ((0.02 + 0.04 * behind) * self.erad.tan()).max(3.0 * px);
         let look = px * each;
         // A look that stands for `each` pixels across is taken from the map as if it spanned the square root of that: the
         // graphics card's `each` by `each` looks, each a pixel wide and averaged after, come to a little sharper than one look
@@ -878,7 +946,7 @@ impl Globe {
         let ring_cos = if gap > reach_ring * 1.01 { ((reach_ring / gap).asin() + 2.0 * look).min(std::f32::consts::PI).cos() } else { -2.0 };
         // And what can show anything at all: Earth and its air, or the ring.
         let least = if ring_cos < -1.0 { -1.0 } else { own.min((dot(ring_way, self.e).clamp(-1.0, 1.0).acos() + ring_cos.acos()).min(std::f32::consts::PI).cos()) };
-        Drawing { globe: *self, sin, cos, far, reach, least, own, eye, ring_way, ring_cos, look, span: px * each.sqrt(), quick: set, told, looks: Some(Looks::take()) }
+        Drawing { globe: *self, sin, cos, far, behind, reach, least, own, eye, ring_way, ring_cos, look, span: px * each.sqrt(), quick: set, told, looks: Some(Looks::take()) }
     }
 
     /// Earth showing `face`, its middle the way `e` from the camera and its limb `erad` from that, turned as `turn` has it (a
@@ -909,6 +977,11 @@ impl Globe {
         Some((way, day * (1.0 - is_land) * (1.0 - cloud)))
     }
 
+    /// How nearly the Sun's behind it, seen from as far off as the Moon: 0, but for an eclipse there; 1, once it's all gone.
+    fn behind(&self) -> f32 {
+        if self.erad > 0.1 { 0.0 } else { smooth(0.999_77, 0.999_925, dot(self.turned(self.e), self.sun)) }
+    }
+
     #[inline(always)]
     fn turned(&self, d: V3) -> V3 {
         [dot(self.turn[0], d), dot(self.turn[1], d), dot(self.turn[2], d)]
@@ -922,6 +995,8 @@ pub(crate) struct Drawing {
     cos: f32,
     /// How far its middle is, in its radii.
     far: f32,
+    /// How nearly the Sun's behind it (`Globe::behind`).
+    behind: f32,
     reach: f32,
     /// The cosine of how far from its middle anything shows: of it and its air (`own`), or of it, its air and Ringworld.
     least: f32,
@@ -996,8 +1071,26 @@ impl Drawing {
         ring_seen(self.eye, dd, self.globe.sun, self.look, limit)
     }
 
-    /// `through`, of Earth and its air alone.
+    /// `through`, of Earth and its air alone; and round it, with the Sun behind it, the ring that is: brightest where it's nearest the Sun.
     fn globe_through(&mut self, d: V3) -> (f32, [f32; 3]) {
+        let (keep, add) = self.globe_lit(d);
+        if self.behind <= 0.0 {
+            return (keep, add);
+        }
+        let along = dot(d, self.globe.e);
+        let past = (1.0 - along * along).max(0.0).sqrt() * self.cos - along * self.sin;
+        let thin = (1.0 - past.max(0.0) / self.reach).clamp(0.0, 1.0);
+        if along < self.own || thin <= 0.0 {
+            return (keep, add);
+        }
+        let near = (1.0 - (1.0 - dot(self.globe.turned(d), self.globe.sun)) / (2.0 * self.sin * self.sin)).clamp(0.0, 1.0);
+        let k = self.behind * thin * (0.25 + 0.75 * near) * (1.0 - (0.5 - past / self.look).clamp(0.0, 1.0));
+        let c = mixf(SUNSETS_HIGH, SUNSETS_LOW, thin * thin);
+        (keep * (1.0 - k), std::array::from_fn(|i| add[i] * (1.0 - k) + c[i] * k))
+    }
+
+    /// The same, but for the ring.
+    fn globe_lit(&mut self, d: V3) -> (f32, [f32; 3]) {
         let g = &self.globe;
         let along = dot(d, g.e);
         if along < self.own {

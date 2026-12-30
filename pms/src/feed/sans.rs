@@ -324,6 +324,7 @@ thread_local! {
 pub(crate) fn forget() {
     LAID.with(|l| l.borrow_mut().clear());
     fonts::forget();
+    super::motion::letters::forget();
 }
 
 /// Whether `c` (as `fold` has it) is one of the marks drawn in the stroke letters whatever face a run's cast in: the ticker's

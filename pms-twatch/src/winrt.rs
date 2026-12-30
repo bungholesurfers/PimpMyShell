@@ -10,13 +10,14 @@ use windows::Foundation::{IClosable, IClosable_Impl, IReference, PropertyValue, 
 use windows::Media::Core::MediaSource;
 use windows::Media::MediaPlaybackType;
 use windows::Media::Playback::{IMediaPlaybackSource, MediaPlaybackSession, MediaPlaybackState, MediaPlayer, MediaPlayerFailedEventArgs};
-use windows::Media::Streaming::Adaptive::{AdaptiveMediaSource, AdaptiveMediaSourceCreationStatus, AdaptiveMediaSourcePlaybackBitrateChangedEventArgs};
+use windows::Media::Streaming::Adaptive::{AdaptiveMediaSource, AdaptiveMediaSourceCreationStatus, AdaptiveMediaSourceDownloadCompletedEventArgs, AdaptiveMediaSourcePlaybackBitrateChangedEventArgs};
 use windows::Storage::Streams::DataWriter;
 use windows::Web::Http::Filters::{IHttpFilter, IHttpFilter_Impl};
 use windows::Web::Http::{HttpBufferContent, HttpClient, HttpMethod, HttpProgress, HttpRequestMessage, HttpResponseMessage, HttpStatusCode};
 use windows_core::{HRESULT, HSTRING, IInspectable, Interface, Ref, implement};
 use windows_future::IAsyncOperationWithProgress;
 
+use crate::fade::Fade;
 use crate::frames::{DIRECT, FPS, Frames};
 use crate::{R, say, w};
 
@@ -42,8 +43,36 @@ fn title(player: &MediaPlayer, words: &str) -> R<()> {
     shown.Update().map_err(w)
 }
 
+/// Its sound comes, once it's playing, or goes, and is off once it has (fade.rs).
+fn fades(player: &MediaPlayer, fade: &Arc<Fade>, on: bool) -> R<()> {
+    let _hands = fade.hands.lock();
+    let turn = fade.ask(on);
+    if on {
+        player.SetVolume(fade.loudness()).map_err(w)?;
+        player.SetIsMuted(false).map_err(w)?;
+    }
+    let (theirs, theirs_fade) = (player.clone(), fade.clone());
+    let work = move || {
+        let playing = || theirs.PlaybackSession().and_then(|s| s.PlaybackState()).is_ok_and(|s| s == MediaPlaybackState::Playing);
+        let done = theirs_fade.follow(
+            turn,
+            |v| {
+                let _ = theirs.SetVolume(v);
+            },
+            playing,
+            || false,
+        );
+        let _hands = theirs_fade.hands.lock();
+        if done && !on && !theirs_fade.is_past(turn) {
+            let _ = theirs.SetIsMuted(true);
+        }
+    };
+    std::thread::Builder::new().name("twatch-fade".into()).spawn(work).map(|_| ()).map_err(|e| e.to_string())
+}
+
 /// What comes in on stdin, until it closes.
 fn listen(player: &MediaPlayer, source: &AdaptiveMediaSource) {
+    let fade = Arc::new(Fade::new());
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { break };
         let (word, words) = line.split_once(' ').unwrap_or((line.as_str(), ""));
@@ -53,8 +82,12 @@ fn listen(player: &MediaPlayer, source: &AdaptiveMediaSource) {
             "title" => title(player, words.trim()),
             "cap" => bits(value).and_then(|v| source.SetDesiredMaxBitrate(v.as_ref()).map_err(w)),
             "floor" => bits(value).and_then(|v| source.SetDesiredMinBitrate(v.as_ref()).map_err(w)),
-            "mute" => player.SetIsMuted(value != 0).map_err(w),
-            "volume" => player.SetVolume(f64::from(value.min(100)) / 100.0).map_err(w),
+            "mute" if (value == 0) == fade.is_on() => Ok(()),
+            "mute" => fades(player, &fade, value == 0),
+            "volume" => {
+                fade.set_volume(value);
+                player.SetVolume(fade.loudness()).map_err(w)
+            }
             "video" => player.SetIsVideoFrameServerEnabled(value != 0).map_err(w),
             "fps" => {
                 FPS.store(value, Ordering::Relaxed);
@@ -119,7 +152,7 @@ fn answer(agent: &ureq::Agent, request: &HttpRequestMessage) -> R<HttpResponseMe
     let status = response.status().as_u16();
     let landed = ureq::ResponseExt::get_uri(&response).to_string();
     let headers: Vec<(String, String)> = response.headers().iter().filter_map(|(k, v)| Some((k.as_str().to_ascii_lowercase(), v.to_str().ok()?.to_string()))).collect();
-    let body = if method == "HEAD" { Vec::new() } else { response.into_body().with_config().limit(64 << 20).read_to_vec().map_err(|e| e.to_string())? };
+    let body = if method == "HEAD" { Vec::new() } else { crate::net::whole(response.into_body().with_config().limit(64 << 20).reader()).map_err(|e| e.to_string())? };
 
     let answer = HttpResponseMessage::Create(HttpStatusCode(i32::from(status))).map_err(w)?;
     let content = HttpBufferContent::CreateFromBuffer(&buffer(&body)?).map_err(w)?;
@@ -153,6 +186,7 @@ fn buffer(bytes: &[u8]) -> R<windows::Storage::Streams::IBuffer> {
 /// Plays `url` (through `proxy`, if there's one), between `cap` and `floor` bits a second, onto `frames`, until stdin closes.
 pub(crate) fn play(url: &str, proxy: Option<String>, cap: u32, floor: u32, frames: Arc<Mutex<Frames>>) -> R<()> {
     let uri = Uri::CreateUri(&HSTRING::from(url)).map_err(w)?;
+    let by_windows = proxy.is_none();
     let made = match proxy {
         Some(proxy) => {
             let filter: IHttpFilter = ByProxy(crate::net::proxied(&proxy)?).into();
@@ -185,6 +219,18 @@ pub(crate) fn play(url: &str, proxy: Option<String>, cap: u32, floor: u32, frame
             Ok(())
         }))
         .map_err(w)?;
+
+    // What Windows fetches itself is counted as it says; through the proxy, it's counted as it comes (`answer`).
+    if by_windows {
+        source
+            .DownloadCompleted(&TypedEventHandler::<AdaptiveMediaSource, AdaptiveMediaSourceDownloadCompletedEventArgs>::new(|_, args| {
+                if let Some(args) = args.as_ref() {
+                    crate::net::came(args.Statistics()?.ContentBytesReceivedCount()?);
+                }
+                Ok(())
+            }))
+            .map_err(w)?;
+    }
 
     let player = MediaPlayer::new().map_err(w)?;
     player.SetIsVideoFrameServerEnabled(true).map_err(w)?;

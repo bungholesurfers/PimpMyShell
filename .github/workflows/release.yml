@@ -4,13 +4,15 @@
 # artifact. The files are not code-signed (Windows' Authenticode); the updater's own signature is the manifest's,
 # below.
 #
-# Four jobs, so that what can write to the repository, or see the release key, runs nothing it builds:
+# Five jobs, so that what can write to the repository, see the release key, or have GitHub vouch for a file, runs nothing it builds:
 # - check: `cargo xtask check` on the very commit (CI runs it too, but on pushes to main, and a tag doesn't wait for that).
 # - build, beside it: the release, packaged. Read-only, and its checkout keeps no token.
 # - sign, for a tag: the updater's manifest, signed with the release key, which only this job is given. It builds its own
 #   signer, which is nothing but the updater's signing code and the crates it needs: none of the rest's build code runs
 #   where the key is.
-# - draft, for a tag, once all three have passed: the draft release, the one job that may write.
+# - attest, for a tag: GitHub's own word that this workflow built the installer and the portable zip, and of which commit.
+#   pms-approve looks for it, before a release is tried and before it's approved. It runs none of the project's code at all.
+# - draft, for a tag, once all four have passed: the draft release, the one job that may write.
 name: Release
 
 on:
@@ -37,7 +39,7 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -66,7 +68,7 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.value }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -95,12 +97,15 @@ jobs:
           cargo metadata --locked --format-version 1 --manifest-path pms-pimpbox/Cargo.toml | Out-Null
           if ($LASTEXITCODE -ne 0) { throw 'pms-pimpbox/Cargo.lock is not up to date with its Cargo.toml' }
 
-      # The runner's own if it has one, else Chocolatey's. The installer's script wants 6.7 or later, and says so if it's older.
+      # The runner's own if it has one, else 6.7.4 from its own releases, by its hash. The installer's script wants 6.7 or later, and says so if it's older.
       - name: Inno Setup
         run: |
           if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
-            choco install innosetup -y --no-progress
-            if ($LASTEXITCODE -ne 0) { throw 'Inno Setup could not be installed' }
+            $setup = Join-Path $env:RUNNER_TEMP 'innosetup.exe'
+            Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe' -OutFile $setup
+            if ((Get-FileHash $setup).Hash -ne 'a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c') { throw 'that is not the Inno Setup 6.7.4 this expects' }
+            $p = Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/ALLUSERS' -Wait -PassThru
+            if ($p.ExitCode -ne 0) { throw 'Inno Setup could not be installed' }
           }
 
       # Fat LTO over one codegen unit, optimised with the kept profile when there is one; no training here. ROCK is built with
@@ -111,7 +116,7 @@ jobs:
             cargo xtask pgo-build
           } else {
             Write-Warning 'no pgo\pms.profdata: built with fat LTO but no profile (cargo xtask pgo records one)'
-            $env:CARGO_PROFILE_RELEASE_LTO = 'fat'; $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = '1'; $env:CARGO_PROFILE_RELEASE_INCREMENTAL = 'false'
+            $env:CARGO_PROFILE_RELEASE_LTO = 'fat'; $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = '1'; $env:CARGO_PROFILE_RELEASE_INCREMENTAL = 'false'; $env:CARGO_PROFILE_RELEASE_DEBUG = 'true'
             cargo xtask build
           }
           if ($LASTEXITCODE -ne 0) { throw 'the build failed' }
@@ -128,27 +133,31 @@ jobs:
           New-Item -ItemType Directory -Force target\out | Out-Null
           Copy-Item "target\installer\pms-setup-$v.exe" target\out
           New-Item -ItemType Directory -Force target\portable | Out-Null
-          $files = 'target\release\pmsd.exe', 'target\release\pms.exe', 'target\release\pms-studio.exe', 'target\release\pms-gui.exe', 'target\release\pms_tap.dll', 'target\release\pms-pimpbox.exe', 'target\release\pms-poom.exe', 'target\release\pms-rock.exe', 'target\release\pms-twatch.exe', 'target\release\pms-fetch.exe', 'target\release\pms-novideo.exe', 'target\release\pms-novideo-gpu.exe', 'target\release\pms-twaterama.exe', 'pms.example.toml'
+          $files = 'target\release\pmsd.exe', 'target\release\pms.exe', 'target\release\pms-studio.exe', 'target\release\pms-gui.exe', 'target\release\pms_tap.dll', 'target\release\pms-pimpbox.exe', 'target\release\pms-poom.exe', 'target\release\pms-rock.exe', 'target\release\pms-twatch.exe', 'target\release\pms-fetch.exe', 'target\release\pms-novideo.exe', 'target\release\pms-novideo-gpu.exe', 'target\release\pms-twaterama.exe', 'target\release\pms-ears.exe', 'pms.example.toml'
           Copy-Item $files target\portable
           Copy-Item LICENSE target\portable\LICENSE.txt
           Copy-Item pms-pimpbox\COPYING target\portable\pms-pimpbox-COPYING.txt
           Copy-Item pms-pimpbox\engine\NOTICE.md target\portable\pms-pimpbox-NOTICE.md
           Copy-Item pms-pimpbox\rock\LICENSE.md target\portable\pms-rock-LICENSE.md
           Copy-Item pms-pimpbox\rock\NOTICE.md target\portable\pms-rock-NOTICE.md
+          Copy-Item pms-ears\NOTICE.md target\portable\pms-ears-NOTICE.md
           Copy-Item assets\fonts\OFL.txt target\portable\Shrikhand-OFL.txt
           Compress-Archive -Path target\portable\* -DestinationPath "target\out\pms-portable-$v.zip" -Force
+          # What's in the zip, for a version that installs itself (pms/src/package.rs): signed in the job below.
+          cargo run --release --locked -p pms-release -- list target\portable "target\out\pms-portable-$v.zip" $v target\out\pms-package.unsigned.json
+          if ($LASTEXITCODE -ne 0) { throw 'the zip could not be listed' }
           $sums = Get-ChildItem target\out | ForEach-Object { "{0}  {1}" -f (Get-FileHash $_.FullName).Hash.ToLower(), $_.Name }
           $sums | Set-Content target\out\SHA256SUMS.txt -Encoding ascii
           $sums
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pms-${{ steps.version.outputs.value }}
           path: target/out/*
           if-no-files-found: error
 
       # The debug symbols of what ships, kept for reading a crash from this build: ours, the PIMPBOX's and ROCK's.
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: symbols-${{ steps.version.outputs.value }}
           path: |
@@ -157,7 +166,9 @@ jobs:
           if-no-files-found: warn
           retention-days: 90
 
-  # The updater's manifest of the installer, signed with the release key (pms/src/signing.rs), for a tag alone. The key is
+  # The updater's manifest of the installer, and the list of what's in the portable zip, signed with the release key
+  # (pms/src/signing.rs, package.rs), for a tag alone. No version installs itself with that alone: it takes the approval key's
+  # signature too, which is made by hand once the release is out, with a key GitHub never has (pms-approve). This key is
   # the release environment's: on GitHub, Settings > Environments > release, deploying from v* tags only, with the secret
   # PMS_UPDATE_KEY in it, and only this job can see it. Without the secret the release has no manifest, and no copy of
   # PimpMyShell updates to it by itself.
@@ -168,7 +179,7 @@ jobs:
     timeout-minutes: 30
     environment: release
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -184,7 +195,7 @@ jobs:
           cargo build --release --locked -p pms-release
           if ($LASTEXITCODE -ne 0) { throw 'the signer did not build' }
 
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           name: pms-${{ needs.build.outputs.version }}
           path: target/out
@@ -198,34 +209,61 @@ jobs:
           if ($env:PMS_UPDATE_KEY) {
             .\target\release\pms-release.exe manifest "target\out\pms-setup-$v.exe" $v manifest
             if ($LASTEXITCODE -ne 0) { throw 'the update manifest failed' }
+            .\target\release\pms-release.exe package target\out\pms-package.unsigned.json "target\out\pms-portable-$v.zip" $v manifest
+            if ($LASTEXITCODE -ne 0) { throw 'the package list failed' }
           } else {
             Write-Warning 'PMS_UPDATE_KEY is not set: this release has no update manifest, so nothing updates to it by itself'
           }
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pms-${{ needs.build.outputs.version }}-manifest
           path: manifest/*
           if-no-files-found: ignore
 
-  # The draft release, once the check, the build and the signing have all passed: the only job that can write to the
+  # GitHub's attestations of the installer and the portable zip, for a tag alone: that these very files came out of this workflow,
+  # of the commit the tag is, on a machine of GitHub's. The release key says less: whoever got hold of it could sign what they
+  # built elsewhere. pms-approve wants both files' before a release is installed to be tried, and the zip's before it's approved
+  # to install itself, so a release without them can't be. Nothing of the project's runs here, not so much as a checkout, and the
+  # job can write nothing to the repository.
+  attest:
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: windows-2025
+    timeout-minutes: 15
+    permissions:
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: pms-${{ needs.build.outputs.version }}
+          path: target/out
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            target/out/pms-setup-${{ needs.build.outputs.version }}.exe
+            target/out/pms-portable-${{ needs.build.outputs.version }}.zip
+
+  # The draft release, once the check, the build, the signing and the attesting have all passed: the only job that can write to the
   # repository, and it runs nothing that was built. Its body is .github/release-notes.md, its placeholders filled in (the
   # download links up top), with GitHub's generated list of changes after it.
   draft:
-    needs: [check, build, sign]
+    needs: [check, build, sign, attest]
     if: github.ref_type == 'tag'
     runs-on: windows-2025
     timeout-minutes: 15
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           sparse-checkout: .github
 
       # The build's files and the manifest, if there is one, together.
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           pattern: pms-${{ needs.build.outputs.version }}*
           path: target/out
@@ -237,6 +275,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           $v = '${{ needs.build.outputs.version }}'
+          Remove-Item target\out\pms-package.unsigned.json
           $sums = Get-ChildItem target\out | Where-Object Name -ne 'SHA256SUMS.txt' | ForEach-Object { "{0}  {1}" -f (Get-FileHash $_.FullName).Hash.ToLower(), $_.Name }
           $sums | Set-Content target\out\SHA256SUMS.txt -Encoding ascii
           $sums

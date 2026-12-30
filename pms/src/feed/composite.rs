@@ -1205,8 +1205,8 @@ pub(crate) mod tests {
             for _ in 0..4 {
                 let began = cycles();
                 let mut sum = 0.0;
-                for y in 0..FEED_H {
-                    let [yl, ..] = c.scratch.lines[y].clone().unwrap();
+                for line in &c.scratch.lines[..FEED_H] {
+                    let [yl, ..] = line.clone().unwrap();
                     for j in 0..FEED_W {
                         let (base, taps) = (PLACES[j] - chip.scaler_from, &chip.scaler[j % 33]);
                         sum += taps.iter().zip(&yl[base..base + taps.len()]).fold(0.0, |acc, (w, v)| acc + w * v);

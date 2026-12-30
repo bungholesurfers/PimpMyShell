@@ -1279,6 +1279,7 @@ impl Settings {
             s::GENERAL_OTHER.t(),
             vec![
                 row("notify_explorer", !self.m.config.notify_explorer, Some(act(cx, |s| s.m.config.notify_explorer = true)), toggle(cx, self.m.config.notify_explorer, |s, v| s.m.config.notify_explorer = v)),
+                row("restart_notification_service", !self.m.config.restart_notification_service, Some(act(cx, |s| s.m.config.restart_notification_service = true)), toggle(cx, self.m.config.restart_notification_service, |s, v| s.m.config.restart_notification_service = v)),
                 settings_card(Some("\u{E72C}"), s::GENERAL_RESTART_EXPLORER.t(), s::GENERAL_GIVES_BACK_WHAT_EXPLORERS.t(), None, Button::new().on_click(act(cx, |s| s.m.restart_explorer())).content(s::GENERAL_RESTART_NOW.t())),
                 settings_card(
                     Some("\u{E789}"),
@@ -1459,6 +1460,8 @@ impl Settings {
                 let which = if latest { s::SOFTWARE_UPDATE_THE_LATEST_RELEASE.t() } else { s::SOFTWARE_UPDATE_THE_LATEST_STABLE_VERSION.t() };
                 found.push(bar(s::SOFTWARE_UPDATE_YOURE_UP_TO_DATE.t().into(), s::SOFTWARE_UPDATE_WHICH_IS.with(&[("which", &which), ("version", &stable)]), InfoBarSeverity::Success));
             }
+            // (Only the daemon gets one in place, and says so itself.)
+            Update::Done(Status::InPlace { .. } | Status::NotHere { .. }) => {}
             Update::Done(Status::Available { version }) => found.push(StackPanel::new().spacing(8.0).children((
                 bar(s::SOFTWARE_UPDATE_AVAILABLE.with(&[("version", &version)]), s::SOFTWARE_UPDATE_THIS_COPY_CANT_INSTALL.t().into(), InfoBarSeverity::Informational),
                 Button::new().on_click(act(cx, move |_| model::open_page(&pms::update::release_page(&version)))).content(s::SOFTWARE_UPDATE_GO_TO_THE_RELEASE.t()),
@@ -1493,7 +1496,7 @@ impl Settings {
         let check = Button::new()
             .style(ButtonStyle::Accent)
             .is_enabled(!busy)
-            .on_click(act(cx, move |s| s.m.start_check(pms::update::Ask { install: installed, automatic: false, force: false, latest })))
+            .on_click(act(cx, move |s| s.m.start_check(pms::update::Ask { install: installed, automatic: false, force: false, latest, itself: false, own: false })))
             .content(s::SOFTWARE_UPDATE_CHECK_FOR_UPDATES.t());
         let mut cards = vec![
             settings_card(Some("\u{E895}"), &s::GENERAL_VERSION.with(&[("version", &pms::version::CURRENT)]), &pms::update::addresses(), None, check),
@@ -1508,6 +1511,10 @@ impl Settings {
             controls.extend(reset_button(!on, Some(act(cx, |s| s.m.config.update_check = Some(true)))));
             children(StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0), controls)
         }));
+        if on && pms::update::can_itself() && installed {
+            // (A choice, not a setting: it has no default to go back to.)
+            cards.push(row("update_itself", false, None, toggle(cx, c.update_itself, |s, v| s.m.config.update_itself = v)));
+        }
         cards.push(row("update_channel", c.update_channel != self.m.baseline.update_channel, {
             let to = self.m.baseline.update_channel.clone();
             Some(act(cx, move |s| s.m.config.update_channel = to.clone()))
@@ -1516,7 +1523,7 @@ impl Settings {
         let reinstall = |label: &str, latest: bool| {
             Button::new()
                 .is_enabled(!busy && installed)
-                .on_click(act(cx, move |s| s.m.start_check(pms::update::Ask { install: true, automatic: false, force: true, latest })))
+                .on_click(act(cx, move |s| s.m.start_check(pms::update::Ask { install: true, automatic: false, force: true, latest, itself: false, own: false })))
                 .content(label)
                 .tooltip(if installed { s::SOFTWARE_UPDATE_DOWNLOAD_THIS_VERSION_EVEN.t() } else { s::SOFTWARE_UPDATE_ONLY_AN_INSTALLED_COPY.t() })
         };
@@ -1998,8 +2005,19 @@ impl Settings {
     }
 
     fn hotmic(&self, cx: &Cx) -> View {
-        let h = &self.m.config.hotmic;
-        let mut cards = vec![switch_card("\u{E720}", s::HOTMIC_ALERT_ME_WHEN_AN.t(), s::HOTMIC_SHOWS_ON_THE_TASKBAR.t(), h.is_some(), edit(cx, |s, on: bool| s.m.config.hotmic = on.then(Hotmic::default)))];
+        let h = self.m.config.hotmic();
+        // Off with its settings kept, as the toasts are.
+        let mut cards = vec![switch_card(
+            "\u{E720}",
+            s::HOTMIC_ALERT_ME_WHEN_AN.t(),
+            s::HOTMIC_SHOWS_ON_THE_TASKBAR.t(),
+            h.is_some(),
+            edit(cx, |s, on: bool| match (on, s.m.config.hotmic.as_mut()) {
+                (on, Some(h)) => h.enabled = on,
+                (true, None) => s.m.config.hotmic = Some(Hotmic::default()),
+                (false, None) => {}
+            }),
+        )];
         if let Some(h) = h {
             let d = self.m.baseline.hotmic.clone().unwrap_or_default();
             macro_rules! mic {
@@ -2140,7 +2158,15 @@ impl Settings {
         let note = |text: &str| TextBlock::new().text(text.to_string()).text_wrapping(TextWrapping::Wrap).font_size(12.0).opacity(0.7);
         let mut parts: Vec<View> = vec![heading(copy::WIDGETS)];
         parts.push(if rows.is_empty() { note(copy::WIDGETS_NONE.t()).into() } else { group(s::WIDGETS_LEFT_TO_RIGHT.t(), rows) });
-        if self.m.config.hotmic.is_none() {
+        // What isn't in the settings, as it comes and goes: put out from here, and away on its own card.
+        let (note_, bad) = &self.m.microwave_note;
+        let mut toys = vec![settings_card(Some("\u{E916}"), s::MICROWAVE.t(), s::MICROWAVE_HELP.t(), None, Button::new().is_enabled(self.m.daemon_running).on_click(act(cx, |s| s.m.put_microwave_out())).content(s::MICROWAVE_OUT.t()))];
+        if !note_.is_empty() {
+            let line = TextBlock::new().text(note_.clone()).text_wrapping(TextWrapping::Wrap).font_size(12.0).margin(Thickness::new(18.0, 0.0, 18.0, 6.0));
+            toys.push(if *bad { line.foreground(Brush::Theme(ThemeBrush::SystemCritical)).into() } else { line.opacity(0.8).into() });
+        }
+        parts.push(group(s::WIDGETS_TOYS.t(), toys));
+        if self.m.config.hotmic().is_none() {
             parts.push(note(copy::WIDGETS_NO_MIC.t()).into());
         }
         parts.push(note(copy::ORDER_NOTE.t()).into());
@@ -2165,7 +2191,38 @@ impl Settings {
         );
 
         let (intro, shipped) = (self.m.config.tv_intro, self.m.baseline.tv_intro);
-        let mut surf = vec![tvs, row("tv_intro", intro != shipped, Some(act(cx, move |s| s.m.config.tv_intro = shipped)), toggle(cx, intro, |s, v| s.m.config.tv_intro = v))];
+        let (guy, usual_guy) = (self.m.config.cable_guy, self.m.baseline.cable_guy);
+        let guy = row("cable_guy", guy != usual_guy, Some(act(cx, move |s| s.m.config.cable_guy = usual_guy)), StackPanel::new().orientation(Orientation::Horizontal).spacing(10.0).children((
+            Button::new().is_enabled(guy && self.m.daemon_running && sets > 0).on_click(act(cx, |s| s.m.try_cable_guy())).content(s::CABLE_GUY_TRY.t()),
+            toggle(cx, guy, |s, v| s.m.config.cable_guy = v),
+        )));
+        let (captain, usual_captain) = (self.m.config.captain_midnight, self.m.baseline.captain_midnight);
+        let captain = row("captain_midnight", captain != usual_captain, Some(act(cx, move |s| s.m.config.captain_midnight = usual_captain)), StackPanel::new().orientation(Orientation::Horizontal).spacing(10.0).children((
+            Button::new().is_enabled(captain && self.m.daemon_running && sets > 0).on_click(act(cx, |s| s.m.try_captain_midnight())).content(s::CABLE_GUY_TRY.t()),
+            toggle(cx, captain, |s, v| s.m.config.captain_midnight = v),
+        )));
+        let (crab, usual_crab) = (self.m.config.crab_gets_out, self.m.baseline.crab_gets_out);
+        let crab = row("crab_gets_out", crab != usual_crab, Some(act(cx, move |s| s.m.config.crab_gets_out = usual_crab)), StackPanel::new().orientation(Orientation::Horizontal).spacing(10.0).children((
+            Button::new().is_enabled(crab && self.m.daemon_running && sets > 0).on_click(act(cx, |s| s.m.try_crab())).content(s::CRAB_GETS_OUT_TRY.t()),
+            toggle(cx, crab, |s, v| s.m.config.crab_gets_out = v),
+        )));
+        let mut surf = vec![tvs];
+        for (visitor, said) in [(guy, &self.m.cable_guy_note), (captain, &self.m.captain_midnight_note), (crab, &self.m.crab_note)] {
+            surf.push(visitor);
+            let (note, bad) = said.lock().unwrap().clone();
+            if !note.is_empty() {
+                let line = TextBlock::new().text(note).text_wrapping(TextWrapping::Wrap).font_size(12.0).margin(Thickness::new(18.0, 0.0, 18.0, 6.0));
+                surf.push(if bad { line.foreground(Brush::Theme(ThemeBrush::SystemCritical)).into() } else { line.opacity(0.8).into() });
+            }
+        }
+        let (listens, usual_listens) = (self.m.config.ph1_listens, self.m.baseline.ph1_listens);
+        surf.push(row("ph1_listens", listens != usual_listens, Some(act(cx, move |s| s.m.config.ph1_listens = usual_listens)), toggle(cx, listens, |s, v| s.m.config.ph1_listens = v)));
+        // What's been bought on channel 99 that's no setting of its own: there's nothing to say of what hasn't.
+        for name in self.m.config.shop.clone().unwrap_or_default().bought {
+            let gone = name.clone();
+            surf.push(row(&format!("shop.bought.{name}"), false, None, toggle(cx, true, move |s, _| s.m.send_back(&gone))));
+        }
+        surf.push(row("tv_intro", intro != shipped, Some(act(cx, move |s| s.m.config.tv_intro = shipped)), toggle(cx, intro, |s, v| s.m.config.tv_intro = v)));
         if intro {
             let (from, to) = (self.m.config.tv_intro_from, self.m.config.tv_intro_to);
             let (usual_from, usual_to) = (self.m.baseline.tv_intro_from, self.m.baseline.tv_intro_to);
@@ -2284,7 +2341,13 @@ impl Settings {
             rows.push(row("iss.bumps", iss.bumps != usual.bumps, Some(act(cx, |s| s.m.iss().bumps = pms::config::Iss::default().bumps)), choice(cx, &iss.bumps, &copy::ISS_BUMPS, |s, v| s.m.iss().bumps = v)));
             rows.push(row("iss.notify_flush", iss.notify_flush != usual.notify_flush, Some(act(cx, |s| s.m.iss().notify_flush = pms::config::Iss::default().notify_flush)), toggle(cx, iss.notify_flush, |s, v| s.m.iss().notify_flush = v)));
             rows.push(row("iss.notify_went", iss.notify_went != usual.notify_went, Some(act(cx, |s| s.m.iss().notify_went = pms::config::Iss::default().notify_went)), toggle(cx, iss.notify_went, |s, v| s.m.iss().notify_went = v)));
+            rows.push(row("iss.notify_pass", iss.notify_pass != usual.notify_pass, Some(act(cx, |s| s.m.iss().notify_pass = pms::config::Iss::default().notify_pass)), toggle(cx, iss.notify_pass, |s, v| s.m.iss().notify_pass = v)));
             rows.push(row("iss.always_live", iss.always_live != usual.always_live, Some(act(cx, |s| s.m.iss().always_live = pms::config::Iss::default().always_live)), toggle(cx, iss.always_live, |s, v| s.m.iss().always_live = v)));
+            // What's been bought for the skate park: there's nothing to say of what hasn't.
+            for name in iss.bought.clone() {
+                let gone = name.clone();
+                rows.push(row(&format!("iss.bought.{name}"), false, None, toggle(cx, true, move |s, _| s.m.iss().bought.retain(|b| *b != gone))));
+            }
         }
         rows
     }
@@ -2695,7 +2758,7 @@ impl Settings {
         let (rama, reset_rama) = (d.twaterama_quality.clone(), d.twaterama_quality.clone());
         let (rama_key, reset_rama_key) = (d.twaterama_key.clone(), d.twaterama_key.clone());
         let (rama_view, reset_rama_view) = (d.twaterama_view.clone(), d.twaterama_view.clone());
-        let rama_favorites = d.twaterama_favorites;
+        let (rama_favorites, rama_most) = (d.twaterama_favorites, d.twaterama_most);
         let playing = vec![
             row("twatch.higher_favorite", t.higher_favorite != higher, Some(act(cx, move |s| s.m.twatch().higher_favorite = reset_higher.clone())), choice(cx, &t.higher_favorite, &copy::TWATCH_HIGHER, |s, v| s.m.twatch().higher_favorite = v)),
             row("twatch.check_seconds", t.check_seconds != check, Some(act(cx, move |s| s.m.twatch().check_seconds = check)), choice(cx, &t.check_seconds.to_string(), &copy::TWATCH_CHECKS, |s, v| s.m.twatch().check_seconds = v.parse().unwrap_or(pms::twatch::live::USUAL_CHECK))),
@@ -2708,6 +2771,7 @@ impl Settings {
             row("twatch.twaterama_quality", t.twaterama_quality != rama, Some(act(cx, move |s| s.m.twatch().twaterama_quality = reset_rama.clone())), choice(cx, &t.twaterama_quality, &copy::TWATCH_TWATERAMA_QUALITIES, |s, v| s.m.twatch().twaterama_quality = v)),
             row("twatch.twaterama_view", t.twaterama_view != rama_view, Some(act(cx, move |s| s.m.twatch().twaterama_view = reset_rama_view.clone())), choice(cx, &t.twaterama_view, &copy::TWATCH_TWATERAMA_VIEWS, |s, v| s.m.twatch().twaterama_view = v)),
             row("twatch.twaterama_favorites", t.twaterama_favorites != rama_favorites, Some(act(cx, move |s| s.m.twatch().twaterama_favorites = rama_favorites)), toggle(cx, t.twaterama_favorites, |s, v| s.m.twatch().twaterama_favorites = v)),
+            row("twatch.twaterama_most", t.twaterama_most != rama_most, Some(act(cx, move |s| s.m.twatch().twaterama_most = rama_most)), number(cx, f64::from(t.twaterama_most), 1.0, pms::twatch::MOST_IN_TWATERAMA as f64, "", |s, v| s.m.twatch().twaterama_most = v as u32)),
             row("twatch.twaterama_key", t.twaterama_key != rama_key, Some(act(cx, move |s| s.m.twatch().twaterama_key = reset_rama_key.clone())), text(cx, &t.twaterama_key, "Ctrl+Alt+T", 160.0, |s, v| s.m.twatch().twaterama_key = v)),
             row("twatch.media_controls", t.media_controls != media, Some(act(cx, move |s| s.m.twatch().media_controls = reset_media.clone())), choice(cx, &t.media_controls, &copy::TWATCH_MEDIA_CONTROLS, |s, v| s.m.twatch().media_controls = v)),
             row("twatch.more_sets_on", t.more_sets_on != more_on, Some(act(cx, move |s| s.m.twatch().more_sets_on = more_on)), toggle(cx, t.more_sets_on, |s, v| s.m.twatch().more_sets_on = v)),
@@ -2841,6 +2905,19 @@ impl Settings {
                 }
             }
         }
+        // What never leaves the house, which no proxy could carry: no switch and no login, but what it is and what does it.
+        uses.push(TextBlock::new().text(s::NET_HOUSE_PART.t()).font_size(13.0).opacity(0.8).margin(Thickness::new(1.0, 12.0, 0.0, 2.0)).into());
+        uses.push(settings_card(None, pms::net::HOUSE.0.t(), pms::net::HOUSE.1.t(), None, TextBlock::new().text(s::NET_HOUSE_NO_PROXY.t()).opacity(0.8).vertical_alignment(VerticalAlignment::Center)));
+        uses.push(children(
+            StackPanel::new().spacing(2.0).margin(Thickness::new(18.0, 0.0, 18.0, 8.0)),
+            vec![
+                TextBlock::new().text(s::NET_DONE_BY.t()).font_size(11.0).opacity(0.6).into(),
+                Grid::new()
+                    .columns([GridLength::Pixel(124.0), GridLength::STAR])
+                    .column_spacing(8.0)
+                    .children((Border::new().grid_column(0).content(fixed_width("pmsd.exe", 12.0)), TextBlock::new().grid_column(1).text(s::NET_HOUSE_ASKS.t()).font_size(12.0).opacity(0.8).text_wrapping(TextWrapping::Wrap))),
+            ],
+        ));
         let note = |text: &str| TextBlock::new().text(text.to_string()).text_wrapping(TextWrapping::Wrap).font_size(12.0).opacity(0.7);
         StackPanel::new().spacing(4.0).children((heading(copy::NETWORK), group(s::NETWORK_PROXY.t(), proxy), children(StackPanel::new().spacing(4.0), uses), note(copy::PROXY_STRICT.t()), note(copy::NETWORK_ELSE.t())))
     }
@@ -2875,7 +2952,8 @@ impl Settings {
             edit(cx, |s, on: bool| match (on, s.m.config.toasts.as_mut()) {
                 (true, Some(t)) => t.enabled = true,
                 (true, None) => s.m.config.toasts = Some(Toasts::default()),
-                (false, _) => s.m.config.toasts = None,
+                (false, Some(t)) => t.enabled = false,
+                (false, None) => {}
             }),
         )];
         if let Some(t) = t.as_ref().filter(|t| t.enabled) {
@@ -3415,6 +3493,8 @@ struct Welcome {
     startup: bool,
     autostart: bool,
     twatch: bool,
+    /// The language, once one's been picked here.
+    language: Option<String>,
     dollars: Layer,
     panel: ElementRef<SwapChainPanel>,
 }
@@ -3464,7 +3544,7 @@ impl Component for Welcome {
             (true, _) => &NEWS_SINCE_1,
         };
         let tv = !m.tvs().is_empty();
-        Welcome { m, pages, step: 0, tv, style: toasts.style, confirm, updates, startup, autostart, twatch, dollars: Layer::default(), panel: ElementRef::new() }
+        Welcome { m, pages, step: 0, tv, style: toasts.style, confirm, updates, startup, autostart, twatch, language: None, dollars: Layer::default(), panel: ElementRef::new() }
     }
 
     fn update(&mut self, msg: WelcomeMsg, context: &ComponentContext<Self>) {
@@ -3479,6 +3559,7 @@ impl Component for Welcome {
             // Said in it from here on, and kept with the rest at the end.
             WelcomeMsg::Language(chosen) => {
                 self.m.config.language = pms::language_setting(chosen);
+                self.language = Some(self.m.config.language.clone());
                 self.m.speak();
             }
             WelcomeMsg::Style(v) => self.style = v,
@@ -3558,7 +3639,7 @@ impl Component for Welcome {
                 children(
                     StackPanel::new().spacing(10.0),
                     vec![
-                        line(w::UPDATES.t(), w::UPDATES_HELP.t(), self.updates, WelcomeMsg::Updates),
+                        line(w::UPDATES.t(), if pms::update::itself_here(&self.m.config) { w::UPDATES_ITSELF_HELP } else { w::UPDATES_HELP }.t(), self.updates, WelcomeMsg::Updates),
                         line(w::STARTUP.t(), w::STARTUP_HELP.t(), self.startup, WelcomeMsg::Startup),
                     ],
                 )
@@ -3673,6 +3754,12 @@ impl Welcome {
     /// Keeps the choices, and that's that. What's new keeps only what it asked about. A Twatch TV with no channels has nothing to
     /// show, so that's where Settings opens next.
     fn finish(&mut self) {
+        // The settings as they are now, with these on top: they may have been changed while this was open (from a remote, a card),
+        // and a save lets what's in the file win.
+        self.m.take_in();
+        if let Some(language) = self.language.take() {
+            self.m.config.language = language;
+        }
         let asked = |stop: Stop| self.pages.contains(&stop);
         let (tv, pimpbox, twatch) = (asked(Stop::Tv), asked(Stop::Pimpbox), asked(Stop::Twatch));
         let next = twatch && self.twatch && self.no_channels();

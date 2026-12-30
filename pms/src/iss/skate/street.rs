@@ -13,7 +13,8 @@ use super::park;
 use super::rig::{Rig, Xf, other, put};
 
 /// Their suits (his own's white), and the undersides of the crew's boards.
-pub(super) const SUITS: [Rgb; 8] = [[236, 96, 168], [92, 196, 96], [70, 160, 230], [214, 46, 58], [244, 226, 186], [120, 140, 200], [246, 160, 60], [176, 132, 222]];
+/// (As many as aren't a whole number of the boards' colours, so that two of them in one color have different boards.)
+pub(super) const SUITS: [Rgb; 13] = [[236, 96, 168], [92, 196, 96], [70, 160, 230], [214, 46, 58], [244, 226, 186], [120, 140, 200], [246, 160, 60], [176, 132, 222], [62, 66, 80], [40, 178, 164], [198, 220, 66], [148, 98, 62], [44, 74, 158]];
 const BOARDS: [Rgb; 4] = [[46, 160, 214], [246, 210, 46], [214, 46, 58], [92, 206, 176]];
 
 /// How far from the camera somebody's drawn whole: further, a few pixels tall on a set, as a few boxes (`far_off`). The card's
@@ -33,7 +34,7 @@ pub(super) fn draw(f: &Figure, eye: V3, seen: &dyn Fn(V3, f32) -> bool, out: &mu
     one(&Rig::of(&f.pose).placed(&f.at), at, SUITS[who % SUITS.len()], f.board.then(|| BOARDS[who % BOARDS.len()]), eye, out);
 }
 
-fn one(rig: &Rig, at: V3, suit: Rgb, under: Option<Rgb>, eye: V3, out: &mut Mesh) {
+pub(super) fn one(rig: &Rig, at: V3, suit: Rgb, under: Option<Rgb>, eye: V3, out: &mut Mesh) {
     if (at[0] - eye[0]).hypot(at[2] - eye[2]) > whole() {
         far_off(rig, suit, under, out);
     } else {
@@ -46,17 +47,21 @@ fn unit(k: &[i64]) -> f32 {
     (super::super::hash(k) % 10_000) as f32 / 10_000.0
 }
 
-/// Past the park's railing: people walking along the road, on its near side and its far one, small and few.
-pub(super) fn walkers(t: f32, eye: V3, seen: &dyn Fn(V3, f32) -> bool, out: &mut Mesh) {
+/// Past the park's railing: people walking along the road, on its near side and its far one, small and few. Nobody sets off along the near
+/// one who'd meet a school trip there.
+pub(super) fn walkers(t: f32, ms: i64, eye: V3, seen: &dyn Fn(V3, f32) -> bool, out: &mut Mesh) {
     for k in 0..6i64 {
         let speed = 1.1 + 0.4 * unit(&[k, 84]);
         let span = 120.0;
         let side = if k % 2 == 0 { 1.0 } else { -1.0 };
         let along = t * speed + unit(&[k, 85]) * span;
         let x = (along.rem_euclid(span) - span / 2.0) * side;
-        // The far sidewalk, past the strip's shops, going one way and the other; and the near one.
-        let z = if k < 4 { park::ROAD_FAR + 1.4 + 1.1 * (k % 2) as f32 } else { park::ROAD_NEAR - 1.9 + 1.0 * (k % 2) as f32 };
-        if !seen([x, 0.9, z], 1.0) {
+        // The far sidewalk, past the strip's shops, going one way and the other; and the near one, along its kerb, past what's stood
+        // there (bought.rs).
+        let z = if k < 4 { park::ROAD_FAR + 1.4 + 1.1 * (k % 2) as f32 } else { park::ROAD_NEAR - 0.8 + 0.4 * (k % 2) as f32 };
+        // When they set off, from the end they come from, and when they're at the other: in this time and that, no trip's as long as both.
+        let end = |of: f32| ms + ((of - along.rem_euclid(span)) / speed * 1000.0) as i64;
+        if (k >= 4 && (super::trip::about(end(0.0)) || super::trip::about(end(span)))) || !seen([x, 0.9, z], 1.0) {
             continue;
         }
         let mut walk = Walk::at([x, z], 0.0);

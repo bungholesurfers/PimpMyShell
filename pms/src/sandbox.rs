@@ -52,10 +52,13 @@ pub enum Helper {
     /// Twaterama (pms-twaterama.exe): the TVs shown big over every display. It shows the players' surfaces, handed to it, and draws
     /// what the streams say they're playing (Twitch's words) with the graphics card, so its container isn't the stricter kind.
     Twaterama,
+    /// Channel 1's listener (pms-ears.exe): it hears what the PC plays, and says only its beat and how loud it is, on a board it's
+    /// handed. Windows' sound is COM's, so its container, of the stricter kind, is let use that, and the outputs; never a microphone.
+    Ears,
 }
 
 impl Helper {
-    pub const ALL: [Helper; 8] = [Helper::Fetch, Helper::Twatch, Helper::Streamlink, Helper::Poom, Helper::Rock, Helper::Novideo, Helper::Studio, Helper::Twaterama];
+    pub const ALL: [Helper; 9] = [Helper::Fetch, Helper::Twatch, Helper::Streamlink, Helper::Poom, Helper::Rock, Helper::Novideo, Helper::Studio, Helper::Twaterama, Helper::Ears];
 
     /// Its name in the settings, and in its container's.
     pub fn key(self) -> &'static str {
@@ -68,6 +71,7 @@ impl Helper {
             Helper::Novideo => "novideo",
             Helper::Studio => "studio",
             Helper::Twaterama => "twaterama",
+            Helper::Ears => "ears",
         }
     }
 
@@ -87,6 +91,7 @@ impl Helper {
             Helper::Novideo => "PimpMyShell: NOVIDEO's ray tracer",
             Helper::Studio => "PimpMyShell: the TVs' studio",
             Helper::Twaterama => "PimpMyShell: Twaterama",
+            Helper::Ears => "PimpMyShell: channel 1's listener",
         }
     }
 
@@ -96,7 +101,7 @@ impl Helper {
     /// but for its tracer on the graphics card (novideo.rs's `run`), which takes it as an AppContainer: in an LPAC, the card's
     /// Vulkan driver doesn't load either.
     fn lpac(self) -> bool {
-        matches!(self, Helper::Poom | Helper::Fetch | Helper::Novideo)
+        matches!(self, Helper::Poom | Helper::Fetch | Helper::Novideo | Helper::Ears)
     }
 
     /// Whether it fetches from the internet itself.
@@ -109,11 +114,12 @@ impl Helper {
 pub const INSTALL_FILES: &str = "pimpmyshellInstallFiles";
 
 /// The capabilities a helper can hold, by name, for saying what it's been given. Windows works their SIDs out from these.
-const CAPABILITIES: [&str; 6] = ["internetClient", "internetClientServer", "privateNetworkClientServer", "registryRead", "lpacCom", INSTALL_FILES];
+const CAPABILITIES: [&str; 8] = ["internetClient", "internetClientServer", "privateNetworkClientServer", "registryRead", "lpacCom", "lpacMedia", "microphone", INSTALL_FILES];
 
-/// A short mark of where PimpMyShell is: 8 hex digits of its folder's path, so that each copy has containers of its own.
+/// A short mark of where PimpMyShell is: 8 hex digits of its folder's path, so that each copy has containers of its own. The installed
+/// folder's, whichever version runs (versions.rs): a new version has the containers the one before it had.
 fn install_mark() -> String {
-    let dir = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_default();
+    let dir = crate::versions::Place::here().map(|p| p.base).unwrap_or_default();
     let hash = dir.to_string_lossy().to_lowercase().bytes().fold(0x811c_9dc5u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193));
     format!("{hash:08x}")
 }
@@ -136,7 +142,7 @@ pub fn container(helper: Helper, folders: &[(&Path, bool)], online: bool) -> Res
     grant(dir, &install, READ_RUN, false)?;
     let (sid, folder) = profile(&name(helper), helper.display())?;
     // Each time, not only when it's made: one made before there were records gets one, and so can be swept once this copy's gone.
-    if let Err(e) = write_record(&record_of(&folder), dir) {
+    if let Err(e) = write_record(&record_of(&folder), &crate::versions::Place::of(dir).base) {
         crate::log(format!("sandbox: {}'s container couldn't say which copy it's for: {e}", helper.key()));
     }
     for (path, write) in folders {
@@ -149,6 +155,11 @@ pub fn container(helper: Helper, folders: &[(&Path, bool)], online: bool) -> Res
     if helper.lpac() {
         // Without it, an LPAC can't so much as start Winsock or Direct3D: they read the registry as they load.
         capabilities.extend(capability("registryRead"));
+    }
+    if helper == Helper::Ears {
+        // Without COM there's no asking for the PC's sound, and without this of its media there's no output to be found.
+        capabilities.extend(capability("lpacCom"));
+        capabilities.extend(capability("lpacMedia"));
     }
     Ok(pms_spawn::Container { sid, capabilities, lpac: helper.lpac(), folder })
 }
@@ -245,7 +256,7 @@ fn take_away(name: &str, folders: &[&Path]) -> Result<(), String> {
 /// an old one's, takes back. (Its own copy's program folder is given to the capability, not to it.)
 fn shared_folders(helper: Helper) -> Vec<PathBuf> {
     match helper {
-        Helper::Twatch | Helper::Fetch | Helper::Novideo | Helper::Twaterama => Vec::new(),
+        Helper::Twatch | Helper::Fetch | Helper::Novideo | Helper::Twaterama | Helper::Ears => Vec::new(),
         Helper::Streamlink => vec![crate::streamlink::home()],
         Helper::Poom => vec![crate::wads::dir(), crate::wads::saves()],
         Helper::Rock => vec![crate::rock::home(), crate::rock::saves()],

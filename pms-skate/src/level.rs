@@ -455,6 +455,8 @@ pub struct Level {
     /// Squares of the ground, `CELL` across, and the pieces near enough each to matter there; and the rails.
     cells: Vec<Vec<u16>>,
     bars: Vec<Vec<u16>>,
+    /// How high the highest of a square's pieces is: over that, there's nothing to meet till past them.
+    roofs: Vec<f32>,
     across: usize,
 }
 
@@ -581,6 +583,7 @@ impl Level {
                     .collect()
             })
             .collect();
+        self.roofs = self.cells.iter().map(|c| c.iter().map(|i| self.pieces[usize::from(*i)].hi[1]).fold(0.0, f32::max)).collect();
         self.bars = (0..self.across * down)
             .map(|c| {
                 let (cx, cz) = (x0 + (c % self.across) as f32 * CELL, z0 + (c / self.across) as f32 * CELL);
@@ -651,6 +654,21 @@ impl Level {
         best
     }
 
+    /// How far on from `p`, going `u`, there's certainly nothing to meet: over everything there is about there, till it's down to the
+    /// highest of it or out past where that's known. Nothing, where that can't be said.
+    fn open(&self, p: V3, u: V3) -> f32 {
+        let q = [p[0] - self.bounds[0], p[2] - self.bounds[2]];
+        if q[0] < 0.0 || q[1] < 0.0 || self.across == 0 {
+            return 0.0;
+        }
+        let c = q.map(|v| (v / CELL) as usize);
+        let Some(roof) = self.roofs.get(c[1] * self.across + c[0]).filter(|r| c[0] < self.across && p[1] > **r) else { return 0.0 };
+        let down = if u[1] < 0.0 { (p[1] - roof) / -u[1] } else { f32::MAX };
+        // (The square's pieces are all those within `NEAR` of it.)
+        let out = |k: usize, u: f32| if u > 1e-6 { ((c[k] + 1) as f32 * CELL + NEAR - q[k]) / u } else if u < -1e-6 { (q[k] - c[k] as f32 * CELL + NEAR) / -u } else { f32::MAX };
+        down.min(out(0, u[0])).min(out(1, u[2])) - TOUCH
+    }
+
     /// What's first met going from `from` toward `to`: nothing, if nothing's in the way. Only what's come at from outside counts:
     /// going out of something isn't meeting it.
     pub fn look(&self, from: V3, to: V3) -> Option<Hit> {
@@ -660,6 +678,14 @@ impl Level {
         let mut s = 0.0f32;
         for _ in 0..96 {
             let p = on(from, u, s);
+            let open = self.open(p, u);
+            if open > NEAR {
+                s += open;
+                if s >= long {
+                    return None;
+                }
+                continue;
+            }
             let (d, n, piece) = self.apart(p);
             if d < TOUCH {
                 if dot(u, n) < 0.0 {
@@ -735,6 +761,33 @@ mod tests {
             assert!(e.abs() < 0.03 || l.apart(on(p, n, -d * 0.5)).0 < d * 0.75, "{p:?}: {d} off, facing {n:?}, and {e} from there");
         }
         assert!(tried > 300, "{tried}");
+    }
+
+    /// Going over open ground and over the top of things all at once (`open`), a long look meets what's there: as a walk along it a
+    /// centimetre at a time does.
+    #[test]
+    fn a_long_look_misses_nothing() {
+        let l = &*crate::park::PARK;
+        let mut luck = crate::luck::Luck::new(7);
+        let [x0, x1, z0, z1] = l.bounds;
+        let (mut met, mut off) = (0, 0);
+        for _ in 0..2000 {
+            let mut at = |high: f32| [luck.between(x0, x1), luck.between(0.05, high), luck.between(z0, z1)];
+            let (a, b) = (at(6.0), at(20.0));
+            if l.apart(a).0 < 0.05 {
+                continue;
+            }
+            let (long, way) = (len(sub(b, a)), norm_or(sub(b, a), [1.0, 0.0, 0.0]));
+            let walked = (0..(long * 100.0) as usize).map(|k| on(a, way, k as f32 * 0.01)).find(|p| l.apart(*p).0 < 0.0);
+            met += usize::from(walked.is_some());
+            off += usize::from(match (l.look(a, b), walked) {
+                (Some(x), Some(y)) => len(sub(x.at, y)) > 0.1,
+                (None, None) => false,
+                _ => true,
+            });
+        }
+        // (One that only brushes something is met or not by where the steps fall.)
+        assert!(met > 400 && off < 6, "{met} met something, {off} not the same");
     }
 
     /// A look down finds the ground, a bank's slope and a ramp's deck, each facing as it should.

@@ -1,4 +1,4 @@
-//! PTV's own notification cards (toast.rs, `style=ptv-fill` and `style=ptv-drain`): the card is a window on space, black, with
+//! PTV's own notification cards (toast.rs, `style=ptv-fill`, `style=ptv-drain` and `style=ptv-over`): the card is a window on space, black, with
 //! the stars and the planets that are in the sky just now (the daemon says which, and where: those somebody under the station
 //! would see, the stars as bright as they are and of their own colors, twinkling; Saturn's ring glints), an eight ball that
 //! goes round every two minutes by the clock, and it's a tank.
@@ -10,6 +10,9 @@
 //! more slowly, up and out of the top of the card if it comes to that. Over a sea that's draining it has weight: it drops
 //! onto it from above, with a splash, rides it down, and when there's no longer sea enough to float it, it's aground, weight
 //! is gone again, and it bounces off the floor and floats on. The card's floor stops it; nothing else does.
+//!
+//! When the station's about to go over your house there's no sea, and no ball: the station crosses the card in its place, up from
+//! one side of it and down to the other, as it's about to cross the sky.
 //!
 //! None of it is drawn from here as it goes: it's all the compositor's, set going as the card's made and as its countdown
 //! starts (keyframes and expressions), so Explorer's UI thread does nothing for it afterwards. What moves by rule is worked
@@ -57,10 +60,12 @@ const ODDITY: (&str, f32) = ("ptv-eight.png", 16.0);
 /// How many pictures the ball's turning is in (`ptv-ball-00.png` on); and the one it is if those aren't there.
 const BALL_FRAMES: usize = 16;
 const BALL_STILL: &str = "ptv-ball.png";
+/// The space station's picture: as big as the ball.
+const STATION: &str = "ptv-station.png";
 
 /// Every picture, by its file's name in PimpMyShell's data folder: the daemon puts them there (its tray.rs has the same
 /// names), from what pms-art's space.rs drew.
-pub const ART: [&str; 25] = [
+pub const ART: [&str; 26] = [
     "ptv-mercury.png",
     "ptv-venus.png",
     "ptv-mars.png",
@@ -86,6 +91,7 @@ pub const ART: [&str; 25] = [
     "ptv-ball-13.png",
     "ptv-ball-14.png",
     "ptv-ball-15.png",
+    "ptv-station.png",
 ];
 
 /// Which way the sea goes.
@@ -95,6 +101,8 @@ pub(crate) enum Kind {
     Fill,
     /// The tank's been flushed: it drains.
     Drain,
+    /// The station's about to go over: no sea.
+    Over,
 }
 
 impl Kind {
@@ -103,6 +111,7 @@ impl Kind {
         match style {
             "ptv-fill" => Some(Kind::Fill),
             "ptv-drain" => Some(Kind::Drain),
+            "ptv-over" => Some(Kind::Over),
             _ => None,
         }
     }
@@ -112,6 +121,7 @@ impl Kind {
         match self {
             Kind::Fill => (0.10, 1.0),
             Kind::Drain => (0.92, 0.0),
+            Kind::Over => (0.0, 0.0),
         }
     }
 }
@@ -226,6 +236,7 @@ pub(crate) fn flight(kind: Kind, total: f32) -> Flight {
     let (mut x, mut y, mut vx, mut vy) = match kind {
         Kind::Fill => (-0.06, 0.36 * TALL, own, 0.0),
         Kind::Drain => (-0.02, -half - 18.0, own, 0.0),
+        Kind::Over => (-0.06, TALL, own, 0.0),
     };
     let (mut weight, mut freed, mut met, mut turns) = (kind == Kind::Drain, false, None, 0.0f32);
     // Handed over 20 times a second, or as often as comes to 400 times in all, if the card stays long.
@@ -234,10 +245,18 @@ pub(crate) fn flight(kind: Kind, total: f32) -> Flight {
     let mut f = Flight { hz: STEPS_A_SECOND / every as f32, across: Vec::new(), down: Vec::new(), turned: Vec::new(), met: None };
     for step in 0..=steps {
         let t = step as f32 * dt;
+        if kind == Kind::Over {
+            // Up from the ground on the left, to its highest half way, and down to it on the right.
+            let across = t / total;
+            (x, y) = (-0.06 + 1.12 * across, TALL * (0.92 - 0.7 * (std::f32::consts::PI * across).sin()));
+        }
         if step % every == 0 {
             f.across.push(x);
             f.down.push(y / TALL);
             f.turned.push(turns);
+        }
+        if kind == Kind::Over {
+            continue;
         }
         let surface = TALL * (1.0 - level(t));
         // How much of its height is under the sea.
@@ -381,9 +400,9 @@ pub(crate) fn parts(kind: Kind, px: f64, sky: Option<&[(String, f32, f32)]>) -> 
         planets_layer.Children().map_err(w)?.Append(o).map_err(w)?;
     }
     // The ball: every turn of it, one on another, in a holder that goes where it goes. Without those, the one picture.
-    let mut frames: Vec<UIElement> = (0..BALL_FRAMES).filter_map(|i| picture(&format!("ptv-ball-{i:02}.png"), BALL, BALL, false)).collect();
+    let mut frames: Vec<UIElement> = if kind == Kind::Over { Vec::new() } else { (0..BALL_FRAMES).filter_map(|i| picture(&format!("ptv-ball-{i:02}.png"), BALL, BALL, false)).collect() };
     if frames.len() != BALL_FRAMES {
-        frames = picture(BALL_STILL, BALL, BALL, true).into_iter().collect();
+        frames = picture(if kind == Kind::Over { STATION } else { BALL_STILL }, BALL, BALL, true).into_iter().collect();
     }
     let ball = if frames.is_empty() {
         None
@@ -872,7 +891,7 @@ mod tests {
     /// flight lasts the card's time, to within one of its samples (the sea's `Level` runs over the whole of it by itself).
     #[test]
     fn the_flight_lasts_as_long_as_the_card_does() {
-        for kind in [Kind::Fill, Kind::Drain] {
+        for kind in [Kind::Fill, Kind::Drain, Kind::Over] {
             for total in [1.0, 4.0, 7.0, 25.0, 50.0, 120.0, 300.0] {
                 let f = flight(kind, total);
                 let flown = (f.across.len() - 1) as f32 / f.hz;
@@ -910,8 +929,19 @@ mod tests {
     }
 
     #[test]
+    fn the_station_comes_up_on_one_side_of_the_card_and_goes_down_on_the_other_with_no_sea_to_meet() {
+        let f = flight(Kind::Over, 50.0);
+        let last = f.across.len() - 1;
+        assert!(f.met.is_none() && f.across[0] < 0.0 && f.across[last] > 1.0 && f.across.windows(2).all(|w| w[1] > w[0]));
+        // Highest half way over, and never out of the top of the card.
+        let highest = (0..=last).min_by(|a, b| f.down[*a].total_cmp(&f.down[*b])).unwrap();
+        assert!(highest.abs_diff(last / 2) <= 1 && (0.1..0.3).contains(&f.down[highest]), "{highest} of {last}, {}", f.down[highest]);
+        assert!(f.down[0] > 0.85 && f.down[last] > 0.85);
+    }
+
+    #[test]
     fn a_card_that_stays_long_has_no_more_of_the_flight_handed_over_and_a_short_one_no_less() {
-        for (total, kind) in [(1.3, Kind::Fill), (7.0, Kind::Drain), (60.0, Kind::Fill), (600.0, Kind::Drain), (0.0, Kind::Fill)] {
+        for (total, kind) in [(1.3, Kind::Fill), (7.0, Kind::Drain), (60.0, Kind::Fill), (600.0, Kind::Drain), (0.0, Kind::Fill), (50.0, Kind::Over)] {
             let f = flight(kind, total);
             assert!((2..=402).contains(&f.across.len()), "{total} s: {}", f.across.len());
             assert!(f.across.len() == f.down.len() && f.down.len() == f.turned.len());
@@ -926,13 +956,13 @@ mod tests {
         assert!(once.iter().all(|v| (0.0..=1.0).contains(v)));
         let (low, high) = (once.iter().filter(|v| **v < 0.5).count(), once.iter().filter(|v| **v >= 0.5).count());
         assert!(low > 100 && high > 100, "{low} low, {high} high");
-        assert_eq!((Kind::of("ptv-fill"), Kind::of("ptv-drain"), Kind::of("pimped")), (Some(Kind::Fill), Some(Kind::Drain), None));
+        assert_eq!((Kind::of("ptv-fill"), Kind::of("ptv-drain"), Kind::of("ptv-over"), Kind::of("pimped")), (Some(Kind::Fill), Some(Kind::Drain), Some(Kind::Over), None));
         assert!(Kind::Fill.levels().0 < Kind::Fill.levels().1 && Kind::Drain.levels().0 > Kind::Drain.levels().1);
         // Every picture the scene shows is one the daemon's told to put there.
-        for file in PLANETS.iter().map(|p| p.1.to_string()).chain([ODDITY.0.to_string(), BALL_STILL.to_string()]).chain((0..BALL_FRAMES).map(|i| format!("ptv-ball-{i:02}.png"))) {
+        for file in PLANETS.iter().map(|p| p.1.to_string()).chain([ODDITY.0.to_string(), BALL_STILL.to_string(), STATION.to_string()]).chain((0..BALL_FRAMES).map(|i| format!("ptv-ball-{i:02}.png"))) {
             assert!(ART.contains(&file.as_str()), "{file}");
         }
-        assert_eq!(ART.len(), PLANETS.len() + 2 + BALL_FRAMES);
+        assert_eq!(ART.len(), PLANETS.len() + 3 + BALL_FRAMES);
     }
 
     #[test]

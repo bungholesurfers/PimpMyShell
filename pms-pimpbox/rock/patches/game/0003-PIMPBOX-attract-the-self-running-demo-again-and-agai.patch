@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: PimpMyShell <pimpmyshell@invalid>
-Date: Sun, 29 Nov 2026 19:40:12 -0800
+Date: Mon, 30 Nov 2026 03:40:12 +0000
 Subject: [PATCH 3/5] PIMPBOX: --attract, the self-running demo again and again
 
 With --attract (which ROCK's start, PimpBox/Boot.cpp, takes), the game goes straight from loading into the self-running

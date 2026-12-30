@@ -4,7 +4,8 @@
 //!
 //! What it takes is only ever Cargo's: in each profile's folder of each target folder (one with Cargo's CACHEDIR.TAG: the
 //! workspace's, wherever CARGO_TARGET_DIR puts it, and those xtask builds in inside it, the PIMPBOX's and PGO's), the units named
-//! with a hash in .fingerprint, deps, build and examples, and rustc's incremental caches. What Cargo copies up to the profile's
+//! with a hash (a folder each in build/<package> since Cargo 1.100; before, and still where an older one builds, their parts in
+//! .fingerprint, deps, build and examples), and rustc's incremental caches. What Cargo copies up to the profile's
 //! own folder (target/release/pmsd.exe, which may be running) is left alone, and so is anything else.
 //!
 //! A unit goes, its fingerprint first (so that if the sweep's interrupted Cargo builds it again, rather than trusting what's half
@@ -186,7 +187,12 @@ fn unquote(s: &str) -> Option<(String, &str)> {
 fn hash_of(name: &str) -> Option<&str> {
     let stem = name.split('.').next()?;
     let (crate_name, hash) = stem.rsplit_once('-')?;
-    (!crate_name.is_empty() && hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))).then_some(hash)
+    (!crate_name.is_empty() && is_hash(hash)).then_some(hash)
+}
+
+/// Whether a name is a unit's hash and nothing else, as its folder's is since Cargo 1.100: `build/pms/0123456789abcdef`.
+fn is_hash(name: &str) -> bool {
+    name.len() == 16 && name.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// The profile folder and the unit's hash of something Cargo made in deps, build or examples.
@@ -194,7 +200,11 @@ fn unit_of(path: &Path) -> Option<(PathBuf, String)> {
     let parts: Vec<&std::ffi::OsStr> = path.iter().collect();
     (1..parts.len()).rev().find_map(|at| {
         let place = parts[at - 1].to_str()?;
-        let hash = hash_of(parts[at].to_str()?)?;
+        let name = parts[at].to_str()?;
+        if at >= 2 && is_hash(name) && parts[at - 2] == "build" {
+            return Some((parts[..at - 2].iter().collect(), name.to_string()));
+        }
+        let hash = hash_of(name)?;
         matches!(place, "deps" | "build" | "examples").then(|| (parts[..at - 1].iter().collect(), hash.to_string()))
     })
 }
@@ -258,7 +268,7 @@ fn target_dirs() -> Vec<PathBuf> {
         for (n, dir) in std::iter::once(top).chain(inner).enumerate() {
             // Cargo tags only a folder it makes: one that another tool made first (rust-analyzer's check, after a clean) is
             // still Cargo's when a profile's folder is in it.
-            let theirs = cargos(&dir) || (n == 0 && entries(&dir).any(|e| e.dir && e.path.join(".fingerprint").is_dir()));
+            let theirs = cargos(&dir) || (n == 0 && entries(&dir).any(|e| e.dir && a_profiles(&e.path)));
             if theirs && !dirs.iter().any(|d| key(d) == key(&dir)) {
                 dirs.push(dir);
             }
@@ -272,14 +282,19 @@ fn cargos(dir: &Path) -> bool {
     fs::read(dir.join("CACHEDIR.TAG")).is_ok_and(|tag| tag.starts_with(b"Signature: 8a477f597d28d172789f06886806bc55"))
 }
 
-/// The profiles' folders in a target folder (`release`, `debug`, or under a target triple's), by their .fingerprint.
+/// Whether `dir` is a profile's folder: it has Cargo's fingerprints in it, or the lock it builds under.
+fn a_profiles(dir: &Path) -> bool {
+    dir.join(".fingerprint").is_dir() || LOCKS.iter().any(|l| dir.join(l).is_file())
+}
+
+/// The profiles' folders in a target folder (`release`, `debug`, or under a target triple's).
 fn profile_dirs(target: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
     for child in entries(target).filter(|e| e.dir) {
-        if child.path.join(".fingerprint").is_dir() {
+        if a_profiles(&child.path) {
             found.push(child.path);
         } else if !cargos(&child.path) {
-            found.extend(entries(&child.path).filter(|e| e.dir && e.path.join(".fingerprint").is_dir()).map(|e| e.path));
+            found.extend(entries(&child.path).filter(|e| e.dir && a_profiles(&e.path)).map(|e| e.path));
         }
     }
     found
@@ -346,6 +361,8 @@ struct Unit {
     fingerprint: Option<PathBuf>,
     /// Its files in deps and examples, and its folders in build.
     rest: Vec<PathBuf>,
+    /// The folder of its own that all of it is in, since Cargo 1.100: gone once it's empty, and its package's after its last.
+    folder: Option<PathBuf>,
     /// When it was last used, as its files tell.
     touched: u64,
     /// When its fingerprint was made: when it was first built.
@@ -355,7 +372,7 @@ struct Unit {
 fn units(profile: usize, dir: &Path, atime: bool) -> Vec<Unit> {
     let mut by: HashMap<String, Unit> = HashMap::new();
     fn unit<'a>(by: &'a mut HashMap<String, Unit>, profile: usize, hash: &str, name: &str) -> &'a mut Unit {
-        by.entry(hash.to_string()).or_insert_with(|| Unit { profile, hash: hash.to_string(), name: name.to_string(), fingerprint: None, rest: Vec::new(), touched: 0, created: 0 })
+        by.entry(hash.to_string()).or_insert_with(|| Unit { profile, hash: hash.to_string(), name: name.to_string(), fingerprint: None, rest: Vec::new(), folder: None, touched: 0, created: 0 })
     }
     for e in entries(&dir.join(".fingerprint")).filter(|e| e.dir) {
         let Some(hash) = hash_of(&e.name) else { continue };
@@ -379,7 +396,28 @@ fn units(profile: usize, dir: &Path, atime: bool) -> Vec<Unit> {
         }
     }
     for e in entries(&dir.join("build")).filter(|e| e.dir) {
-        let Some(hash) = hash_of(&e.name) else { continue };
+        let Some(hash) = hash_of(&e.name) else {
+            // A package's, then, with a folder for each of its units: its fingerprint, what it made (out) and what its script said (run).
+            for own in entries(&e.path).filter(|o| o.dir && is_hash(&o.name)) {
+                let u = unit(&mut by, profile, &own.name, &format!("{}-{}", e.name, own.name));
+                u.touched = u.touched.max(own.modified);
+                for part in entries(&own.path) {
+                    let prints = part.dir && part.name == "fingerprint";
+                    u.touched = u.touched.max(used_at(&part, atime));
+                    for f in entries(&part.path) {
+                        u.touched = u.touched.max(used_at(&f, atime && !(prints && f.name.ends_with(".json"))));
+                    }
+                    if prints {
+                        u.created = part.created;
+                        u.fingerprint = Some(part.path);
+                    } else {
+                        u.rest.push(part.path);
+                    }
+                }
+                u.folder = Some(own.path);
+            }
+            continue;
+        };
         let u = unit(&mut by, profile, hash, &e.name);
         u.touched = u.touched.max(e.modified);
         for f in entries(&e.path) {
@@ -502,6 +540,8 @@ struct Doomed {
     name: String,
     /// The order it goes in: a unit's fingerprint first.
     paths: Vec<PathBuf>,
+    /// A folder that held only those, to go once it's empty.
+    folder: Option<PathBuf>,
     why: Why,
     last: u64,
 }
@@ -577,9 +617,9 @@ fn sweep(o: &Options) -> Result {
 
     let unit_doomed = |i: usize, why: Why| {
         let u = &units[i];
-        Doomed { unit: Some(i), profile: u.profile, name: u.name.clone(), paths: u.fingerprint.iter().chain(&u.rest).cloned().collect(), why, last: last(u) }
+        Doomed { unit: Some(i), profile: u.profile, name: u.name.clone(), paths: u.fingerprint.iter().chain(&u.rest).cloned().collect(), folder: u.folder.clone(), why, last: last(u) }
     };
-    let cache_doomed = |c: &Cache, why: Why| Doomed { unit: None, profile: c.profile, name: format!("incremental\\{}", c.name), paths: vec![c.dir.clone()], why, last: c.touched };
+    let cache_doomed = |c: &Cache, why: Why| Doomed { unit: None, profile: c.profile, name: format!("incremental\\{}", c.name), paths: vec![c.dir.clone()], folder: None, why, last: c.touched };
     let mut doomed = Vec::new();
     let mut kept_units = Vec::new();
     for (i, u) in units.iter().enumerate() {
@@ -717,6 +757,13 @@ fn go(d: &Doomed, dry_run: bool, profiles: &[PathBuf], home: &Path, tally: &mut 
         if gone < d.paths.len() {
             tally.failed += 1;
         }
+        // Only ever an empty one goes so: the unit's, then its package's.
+        if let Some(folder) = &d.folder
+            && fs::remove_dir(folder).is_ok()
+            && let Some(package) = folder.parent()
+        {
+            let _ = fs::remove_dir(package);
+        }
         if gone == 0 {
             return false;
         }
@@ -736,11 +783,14 @@ fn go(d: &Doomed, dry_run: bool, profiles: &[PathBuf], home: &Path, tally: &mut 
     true
 }
 
+/// The locks Cargo builds in a profile's folder under: older ones' first, then those for what's built and for what's copied up from it.
+const LOCKS: [&str; 3] = [".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"];
+
 /// Holds a profile's folder as Cargo does while it builds there, so that it waits while it's swept: its lock files, those there
 /// are. None if Cargo holds one now.
 fn hold(profile: &Path) -> Option<Vec<fs::File>> {
     let mut held = Vec::new();
-    for name in [".cargo-lock", ".cargo-build-lock"] {
+    for name in LOCKS {
         let path = profile.join(name);
         if path.exists() {
             let file = fs::OpenOptions::new().read(true).write(true).open(&path).ok()?;
@@ -867,6 +917,71 @@ mod tests {
         assert_eq!(used(r#"{"reason":"build-finished","success":true}"#), vec![]);
         assert_eq!(strings(r#"{"a":["x\"y","\u0041\\b"],"b":null}"#, "a"), vec!["x\"y".to_string(), "A\\b".to_string()]);
         assert_eq!(strings(r#"{"a":["x"],"b":null}"#, "b"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn units_with_a_folder_each_are_known_by_it() {
+        let profile = PathBuf::from(r"C:\W\target\release");
+        // As Cargo says them, a slash and all.
+        let lib = r#"{"reason":"compiler-artifact","filenames":["C:\\W\\target\\release\\libpms_spawn.rlib","C:\\W\\target\\release\\build\\pms-spawn/5ee58df759a6af6f\\out\\libpms_spawn-5ee58df759a6af6f.rmeta"],"executable":null,"fresh":true}"#;
+        assert_eq!(used(lib), vec![(profile.clone(), "5ee58df759a6af6f".to_string())]);
+        let ran = r#"{"reason":"build-script-executed","out_dir":"C:\\W\\target\\release\\build\\pms/44b45fe54a33b363\\out"}"#;
+        assert_eq!(used(ran), vec![(profile, "44b45fe54a33b363".to_string())]);
+        assert!(is_hash("0123456789abcdef"));
+        assert!(!is_hash("0123456789abcde") && !is_hash("0123456789ABCDEF") && !is_hash("windows-core-0.62"));
+    }
+
+    #[test]
+    fn a_unit_goes_whole_however_cargo_lays_it_out() {
+        let top = std::env::temp_dir().join(format!("xtask-sweep-units-{}", std::process::id()));
+        let dir = top.join("release");
+        let files = [
+            // Two of one package's, a folder each, and another package's one.
+            "build/pms/0123456789abcdef/fingerprint/lib-pms",
+            "build/pms/0123456789abcdef/fingerprint/lib-pms.json",
+            "build/pms/0123456789abcdef/out/libpms-0123456789abcdef.rlib",
+            "build/pms/fedcba9876543210/fingerprint/lib-pms.json",
+            "build/adler2/00000000000000aa/fingerprint/lib-adler2.json",
+            "build/adler2/00000000000000aa/run/output",
+            // One as an older Cargo leaves it.
+            ".fingerprint/syn-00000000000000bb/lib-syn.json",
+            "deps/libsyn-00000000000000bb.rlib",
+            "build/syn-00000000000000bb/output",
+            // And none of Cargo's units.
+            "build/notes/kept.txt",
+            "pmsd.exe",
+        ];
+        for f in files {
+            let path = dir.join(f);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, r#"{"rustc":7,"features":"[]"}"#).unwrap();
+        }
+        assert_eq!(profile_dirs(&top), vec![dir.clone()]);
+        let mut found = units(0, &dir, false);
+        found.sort_by(|a, b| a.hash.cmp(&b.hash));
+        let hashes: Vec<&str> = found.iter().map(|u| u.hash.as_str()).collect();
+        assert_eq!(hashes, ["00000000000000aa", "00000000000000bb", "0123456789abcdef", "fedcba9876543210"]);
+        assert!(found.iter().all(|u| u.touched > 0 && u.created > 0 && unit_compiler(u.fingerprint.as_ref().unwrap()) == Some(7)));
+        assert_eq!((found[1].rest.len(), found[1].folder.is_some()), (2, false));
+        assert_eq!((found[2].rest.len(), found[2].name.as_str()), (1, "pms-0123456789abcdef"));
+        // All but one of pms's go: its package's folder stays for the other, and adler2's, empty, doesn't.
+        let mut tally = Tally::default();
+        for u in &found[..3] {
+            let d = Doomed { unit: Some(0), profile: 0, name: u.name.clone(), paths: u.fingerprint.iter().chain(&u.rest).cloned().collect(), folder: u.folder.clone(), why: Why::Cap, last: 0 };
+            assert!(go(&d, false, std::slice::from_ref(&dir), &top, &mut tally, &mut Vec::new()));
+        }
+        assert_eq!((tally.units, tally.failed), (3, 0));
+        let there = |f: &str| dir.join(f).exists();
+        assert!(!there("build/adler2") && !there("build/pms/0123456789abcdef") && !there("deps/libsyn-00000000000000bb.rlib") && !there(".fingerprint/syn-00000000000000bb"));
+        assert!(there("build/pms/fedcba9876543210/fingerprint/lib-pms.json") && there("build/notes/kept.txt") && there("pmsd.exe"));
+        // Taken away by exact names.
+        for f in ["build/pms/fedcba9876543210/fingerprint/lib-pms.json", "build/notes/kept.txt", "pmsd.exe"] {
+            fs::remove_file(dir.join(f)).unwrap();
+        }
+        for d in ["build/pms/fedcba9876543210/fingerprint", "build/pms/fedcba9876543210", "build/pms", "build/notes", "build", "deps", ".fingerprint", "."] {
+            fs::remove_dir(dir.join(d)).unwrap();
+        }
+        fs::remove_dir(&top).unwrap();
     }
 
     #[test]

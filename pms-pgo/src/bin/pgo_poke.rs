@@ -12,13 +12,14 @@
 //!   pgo_poke pimper <screen> <seconds> the Media Pimper's picture asked of a set for that long, as its card does while it's up
 //!   pgo_poke novideo                   NOVIDEO's window, as the settings' P&D page asks the daemon for it
 //!   pgo_poke close-novideo             closes NOVIDEO's window, as its close button does
+//!   pgo_poke close-twaterama           leaves Twaterama, as Alt+F4 does
 
 use std::time::Duration;
 
 use pms_screen::{Button, Screen};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW, WM_CLOSE, WM_KEYDOWN, WM_KEYUP};
-use windows_core::w;
+use windows_core::{PCWSTR, w};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -46,10 +47,9 @@ fn main() {
             _ => Err("pimper <screen> <seconds>".into()),
         },
         Some("novideo") => pms::novideo::ask_daemon(),
-        Some("close-novideo") => unsafe { FindWindowW(w!("PimpMyShellNovideo"), None) }
-            .map_err(|_| "NOVIDEO's window isn't open".to_string())
-            .map(|h| drop(unsafe { PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0)) })),
-        _ => Err("pgo_poke wad | press <screen> <button> | tune <screen> <channel> | click <screen> | keys <key[:ms]>.. | close | pimper <screen> <seconds> | novideo | close-novideo".into()),
+        Some("close-novideo") => close(w!("PimpMyShellNovideo"), "NOVIDEO's window"),
+        Some("close-twaterama") => close(w!("PimpMyShellTwaterama"), "Twaterama"),
+        _ => Err("pgo_poke wad | press <screen> <button> | tune <screen> <channel> | click <screen> | keys <key[:ms]>.. | close | pimper <screen> <seconds> | novideo | close-novideo | close-twaterama".into()),
     };
     if let Err(e) = result {
         eprintln!("pgo_poke: {e}");
@@ -97,6 +97,12 @@ fn button(name: &str) -> Option<Button> {
         "game" => Button::GameChannel,
         _ => return None,
     })
+}
+
+/// Asks the window of `class` to close: `what` it is.
+fn close(class: PCWSTR, what: &str) -> Result<(), String> {
+    let window = unsafe { FindWindowW(class, None) }.map_err(|_| format!("{what} isn't open"))?;
+    unsafe { PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)) }.map_err(|e| e.to_string())
 }
 
 fn pimpbox() -> Result<HWND, String> {

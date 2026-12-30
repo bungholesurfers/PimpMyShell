@@ -46,7 +46,16 @@ const NAME_WIDTH: f32 = 230.0;
 fn main() -> eframe::Result {
     // The daemon's questions (winui.rs): answered by the exit code; 255 where there's no WinUI 3 (the daemon then asks
     // with a task dialog of its own).
+    pms::rehearsal::if_asked();
     let raw: Vec<String> = std::env::args().skip(1).collect();
+    // The version that runs may be in a folder of its own (pms's versions.rs), and shortcuts name this one: its settings are the ones.
+    // (It's started by hand, so it's let come to the front.)
+    if let Some(theirs) = pms::versions::in_place_of_ours("pms-gui.exe")
+        && let Ok(gui) = std::process::Command::new(theirs).args(std::env::args_os().skip(1)).spawn()
+    {
+        let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(gui.id()) };
+        return Ok(());
+    }
     if raw.first().is_some_and(|a| a == "--ask") {
         // What to ask comes down stdin (pms::question_lines), or, run by hand, after `--ask`.
         let args = if raw.len() > 1 {
@@ -800,6 +809,7 @@ impl Gui {
                     self.restart_explorer();
                 }
                 ui.checkbox(&mut self.config.notify_explorer, copy::setting("notify_explorer").0).on_hover_text(copy::setting("notify_explorer").1);
+                ui.checkbox(&mut self.config.restart_notification_service, copy::setting("restart_notification_service").0).on_hover_text(copy::setting("restart_notification_service").1);
             });
             ui.label("");
             ui.end_row();
@@ -1019,6 +1029,13 @@ impl Gui {
             if on != (c.update_check != Some(false)) {
                 c.update_check = Some(on);
             }
+            if on && pms::update::can_itself() && pms::update::installed() {
+                // (A choice, not a setting: it has no default to go back to.)
+                let chosen = c.update_itself;
+                row(ui, "update_itself", &mut c.update_itself, chosen, |ui, v| {
+                    ui.checkbox(v, "");
+                });
+            }
             row(ui, "update_channel", &mut c.update_channel, "stable".into(), |ui, v| {
                 choice(ui, "update_channel", v, copy::CHANNELS)
             });
@@ -1035,14 +1052,14 @@ impl Gui {
         ui.horizontal(|ui| {
             ui.label(s::GENERAL_VERSION.with(&[("version", &pms::version::CURRENT)]));
             if ui.add_enabled(!busy, egui::Button::new(s::SOFTWARE_UPDATE_CHECK_FOR_UPDATES.t())).clicked() {
-                self.start_check(pms::update::Ask { install: installed, automatic: false, force: false, latest });
+                self.start_check(pms::update::Ask { install: installed, automatic: false, force: false, latest, itself: false, own: false });
             }
             ui.separator();
             ui.label(s::CLASSIC_SOFTWARE_UPDATE_REINSTALL.t());
             for (label, latest) in [(s::SOFTWARE_UPDATE_STABLE_VERSION.t(), false), (s::SOFTWARE_UPDATE_LATEST_VERSION.t(), true)] {
                 let button = ui.add_enabled(!busy && installed, egui::Button::new(label));
                 if button.on_hover_text(reinstall_help).on_disabled_hover_text(not_installed).clicked() {
-                    self.start_check(pms::update::Ask { install: true, automatic: false, force: true, latest });
+                    self.start_check(pms::update::Ask { install: true, automatic: false, force: true, latest, itself: false, own: false });
                 }
             }
         });
@@ -1063,6 +1080,8 @@ impl Gui {
                 let which = if latest { s::SOFTWARE_UPDATE_THE_LATEST_RELEASE.t() } else { s::SOFTWARE_UPDATE_THE_LATEST_STABLE_VERSION.t() };
                 ui.label(RichText::new(s::CLASSIC_UP_TO_DATE.with(&[("which", &which), ("version", &stable)])).color(OK));
             }
+            // (Only the daemon gets one in place, and says so itself.)
+            Update::Done(Status::InPlace { .. } | Status::NotHere { .. }) => {}
             Update::Done(Status::Available { version }) => {
                 ui.horizontal(|ui| {
                     ui.label(s::CLASSIC_AVAILABLE.with(&[("version", &version)]));
@@ -1248,7 +1267,15 @@ impl Gui {
             self.m.move_widget(at, left);
         }
         ui.add_space(6.0);
-        if self.m.config.hotmic.is_none() {
+        ui.horizontal(|ui| {
+            ui.label(s::MICROWAVE.t()).on_hover_text(s::MICROWAVE_HELP.t());
+            if ui.add_enabled(self.m.daemon_running, egui::Button::new(s::MICROWAVE_OUT.t())).clicked() {
+                self.m.put_microwave_out();
+            }
+            ui.small(&self.m.microwave_note.0);
+        });
+        ui.add_space(6.0);
+        if self.m.config.hotmic().is_none() {
             ui.small(copy::WIDGETS_NO_MIC.t());
         }
         ui.small(copy::ORDER_NOTE.t());
@@ -1650,7 +1677,7 @@ fn twatch(ui: &mut egui::Ui, m: &mut model::Model) {
     let mut swap = None;
     let count = if as_text { 0 } else { t.favorites.len() };
     let pictured = t.faces;
-    for i in 0..count {
+    for (i, favorite) in t.favorites.iter().enumerate().take(count) {
         ui.horizontal(|ui| {
             if ui.add_enabled(i > 0, egui::Button::new(s::CLASSIC_TWATCH_UP.t())).clicked() {
                 swap = Some((i, i - 1));
@@ -1660,9 +1687,9 @@ fn twatch(ui: &mut egui::Ui, m: &mut model::Model) {
             }
             ui.label(format!("{}.", i + 1));
             if pictured {
-                face(ui, &t.favorites[i]);
+                face(ui, favorite);
             }
-            ui.label(t.favorites[i].as_str());
+            ui.label(favorite.as_str());
         });
     }
     if let Some((a, b)) = swap {
@@ -1755,6 +1782,11 @@ fn twatch(ui: &mut egui::Ui, m: &mut model::Model) {
     let (name, help) = copy::setting("twatch.twaterama_favorites");
     ui.checkbox(&mut t.twaterama_favorites, name).on_hover_text(help);
     ui.horizontal(|ui| {
+        let (name, help) = copy::setting("twatch.twaterama_most");
+        ui.label(name).on_hover_text(help);
+        ui.add(egui::DragValue::new(&mut t.twaterama_most).range(1..=pms::twatch::MOST_IN_TWATERAMA as u32));
+    });
+    ui.horizontal(|ui| {
         let (name, help) = copy::setting("twatch.twaterama_key");
         ui.label(name).on_hover_text(help);
         ui.add(egui::TextEdit::singleline(&mut t.twaterama_key).hint_text("Ctrl+Alt+T").desired_width(160.0));
@@ -1820,7 +1852,7 @@ fn network(ui: &mut egui::Ui, m: &mut model::Model) {
     }
     ui.checkbox(&mut m.network().isolate, copy::PROXY_ISOLATE.0.t()).on_hover_text(copy::PROXY_ISOLATE.1.t());
     ui.add_space(8.0);
-    let all_on = { let n = m.network(); n.live_checks && n.iss && n.weather && n.streams && n.updates && n.downloads };
+    let all_on = m.network().sends_everything();
     ui.horizontal(|ui| {
         ui.strong(s::NETWORK_WHAT_PIMPMYSHELL_USES_THE.t());
         if ui.button(if all_on { s::NETWORK_TURN_OFF_ALL.t() } else { s::NETWORK_TURN_ON_ALL.t() }).clicked() {
@@ -1909,6 +1941,16 @@ fn network(ui: &mut egui::Ui, m: &mut model::Model) {
     }
     ui.add_space(8.0);
     ui.small(copy::PROXY_STRICT.t());
+    // What never leaves the house, which no proxy could carry.
+    ui.add_space(4.0);
+    ui.label(pms::net::HOUSE.0.t());
+    ui.small(pms::net::HOUSE.1.t());
+    ui.indent("done-by-house", |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("pmsd.exe").monospace().size(12.0));
+            ui.small(s::NET_HOUSE_ASKS.t());
+        });
+    });
     ui.small(copy::NETWORK_ELSE.t());
 }
 
@@ -1927,6 +1969,37 @@ fn tv(ui: &mut egui::Ui, m: &mut model::Model) {
     });
     if sets == 1 && pms::tv::console_running() {
         ui.label(s::CLASSIC_TV_REMOVING_YOUR_LAST_TV.t());
+    }
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut m.config.cable_guy, copy::setting("cable_guy").0).on_hover_text(copy::setting("cable_guy").1);
+        if ui.add_enabled(m.config.cable_guy && m.daemon_running && sets > 0, egui::Button::new(s::CABLE_GUY_TRY.t())).clicked() {
+            m.try_cable_guy();
+        }
+        ui.small(&m.cable_guy_note.lock().unwrap().0);
+    });
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut m.config.captain_midnight, copy::setting("captain_midnight").0).on_hover_text(copy::setting("captain_midnight").1);
+        if ui.add_enabled(m.config.captain_midnight && m.daemon_running && sets > 0, egui::Button::new(s::CABLE_GUY_TRY.t())).clicked() {
+            m.try_captain_midnight();
+        }
+        ui.small(&m.captain_midnight_note.lock().unwrap().0);
+    });
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut m.config.crab_gets_out, copy::setting("crab_gets_out").0).on_hover_text(copy::setting("crab_gets_out").1);
+        if ui.add_enabled(m.config.crab_gets_out && m.daemon_running && sets > 0, egui::Button::new(s::CRAB_GETS_OUT_TRY.t())).clicked() {
+            m.try_crab();
+        }
+        ui.small(&m.crab_note.lock().unwrap().0);
+    });
+    ui.checkbox(&mut m.config.ph1_listens, copy::setting("ph1_listens").0).on_hover_text(copy::setting("ph1_listens").1);
+    // What's been bought on channel 99 that's no setting of its own: there's nothing to say of what hasn't.
+    for name in m.config.shop.clone().unwrap_or_default().bought {
+        let id = format!("shop.bought.{name}");
+        let (title, help) = copy::setting(&id);
+        let mut there = true;
+        if ui.checkbox(&mut there, title).on_hover_text(help).changed() {
+            m.send_back(&name);
+        }
     }
     ui.checkbox(&mut m.config.tv_intro, copy::setting("tv_intro").0).on_hover_text(copy::setting("tv_intro").1);
     if m.config.tv_intro {
@@ -2069,7 +2142,15 @@ fn number_one(ui: &mut egui::Ui, m: &mut model::Model) {
         });
         ui.checkbox(&mut iss.notify_flush, copy::setting("iss.notify_flush").0).on_hover_text(copy::setting("iss.notify_flush").1);
         ui.checkbox(&mut iss.notify_went, copy::setting("iss.notify_went").0).on_hover_text(copy::setting("iss.notify_went").1);
+        ui.checkbox(&mut iss.notify_pass, copy::setting("iss.notify_pass").0).on_hover_text(copy::setting("iss.notify_pass").1);
         ui.checkbox(&mut iss.always_live, copy::setting("iss.always_live").0).on_hover_text(copy::setting("iss.always_live").1);
+        iss.bought.retain(|name| {
+            let id = format!("iss.bought.{name}");
+            let (title, help) = copy::setting(&id);
+            let mut there = true;
+            ui.checkbox(&mut there, title).on_hover_text(help);
+            there
+        });
     }
 }
 
@@ -2393,8 +2474,17 @@ fn pimpbox(ui: &mut egui::Ui, m: &mut model::Model, ask_clear: &mut bool) {
 
 fn hotmic(ui: &mut egui::Ui, h: &mut Option<Hotmic>) {
     heading(ui, copy::HOTMIC.0.t(), copy::HOTMIC.1.t());
-    switch(ui, s::HOTMIC_ALERT_ME_WHEN_AN.t(), h, Hotmic::default);
-    let Some(h) = h else { return };
+    // Off with its settings kept, as the toasts are.
+    let mut on = h.as_ref().is_some_and(|h| h.enabled);
+    if ui.checkbox(&mut on, RichText::new(s::HOTMIC_ALERT_ME_WHEN_AN.t()).size(14.0)).changed() {
+        if let Some(h) = h.as_mut() {
+            h.enabled = on;
+        } else if on {
+            *h = Some(Hotmic::default());
+        }
+    }
+    ui.add_space(4.0);
+    let Some(h) = h.as_mut().filter(|h| h.enabled) else { return };
     let d = Hotmic::default();
     section(ui, s::HOTMIC_ALERT.t(), |ui| {
         row(ui, "hotmic.color", &mut h.color, d.color.clone(), color);
@@ -2424,7 +2514,8 @@ fn toasts(ui: &mut egui::Ui, m: &mut Model) {
         match (on, t.as_mut()) {
             (true, Some(t)) => t.enabled = true,
             (true, None) => *t = Some(Toasts::default()),
-            (false, _) => *t = None,
+            (false, Some(t)) => t.enabled = false,
+            (false, None) => {}
         }
     }
     ui.add_space(4.0);

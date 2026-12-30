@@ -17,6 +17,11 @@
 //! they're made (`Feeder`). It costs only while the card's open, and only as often as the set's picture changes: the part's picture
 //! as often as its pace (60 a second while something slams or slides, the studio 30 at most), the ticker every frame it moves; a
 //! moment it's too late for, it never draws, as it draws the set's latest. What changes is only the rows that did (`dirty`).
+//! With the studio on the graphics card, what moves at all moves at 60 a second (show.rs's `sixty`). Drawn by the processor, or for a while
+//! after too many 60ths are missed (`Keeps`: some of every picture is the processor's work), it keeps to the set's pace: an even 20 or 30
+//! looks better than a 60 with holes in it.
+
+use std::time::{Duration, Instant};
 
 use super::draw::{Img, fine_letters};
 #[cfg(test)]
@@ -48,11 +53,63 @@ pub(super) struct Feed {
     drawn: Option<(i64, Lay)>,
     /// How far along its lap the ticker's main band was, as it was last drawn, if it was: for measuring how evenly it goes.
     ticker_at: Option<i64>,
+    /// Whether its pictures are done in time to move at 60.
+    keeps: Keeps,
+    /// For trying it without a graphics card: at 60 all the same.
+    #[cfg(test)]
+    always_smooth: bool,
+}
+
+/// Whether pictures are done in time for there to be 60 a second.
+struct Keeps {
+    /// The last 60th of a second one was drawn for; and how many are missed for each that's drawn, going by the last hundred or so.
+    last: Option<i64>,
+    missed: f32,
+    /// They weren't: not at 60 again before then, and how long that is the next time.
+    till: Option<Instant>,
+    wait: Duration,
+}
+
+impl Keeps {
+    /// How many missed is too many: with one in six, it shows.
+    const MOST: f32 = 0.2;
+
+    fn new() -> Keeps {
+        Keeps { last: None, missed: 0.0, till: None, wait: Duration::from_secs(30) }
+    }
+
+    /// (And there aren't while something else wants all of the PC.)
+    fn up(&self, now: Instant) -> bool {
+        crate::pressure::way() < crate::others::Way::Small && self.till.is_none_or(|till| now >= till)
+    }
+
+    /// One's drawn for the `tick`th 60th of a second, all that moves moving at that. A lot missed at once is the set's doing (it's
+    /// been still, or put on by hand), and a few now and then are nothing.
+    fn drew(&mut self, tick: i64, now: Instant) {
+        let missed = self.last.replace(tick).map_or(0, |last| tick - last - 1);
+        if (0..=6).contains(&missed) {
+            self.missed += (missed as f32 - self.missed) / 100.0;
+        }
+        if self.missed > Self::MOST {
+            (self.last, self.missed, self.till) = (None, 0.0, Some(now + self.wait));
+            self.wait = (self.wait * 2).min(Duration::from_secs(300));
+        }
+    }
 }
 
 impl Feed {
     pub fn new(w: usize, h: usize) -> Feed {
-        Feed { w, h, plates: Plates::on_gpu(), upper: Img::default(), upper_for: None, ticker: None, out: Img::default(), shown: Img::new(w, h), dirty: Vec::new(), drawn: None, ticker_at: None }
+        Feed { w, h, plates: Plates::on_gpu(), upper: Img::default(), upper_for: None, ticker: None, out: Img::default(), shown: Img::new(w, h), dirty: Vec::new(), drawn: None, ticker_at: None, keeps: Keeps::new(), #[cfg(test)] always_smooth: false }
+    }
+
+    /// Whether what moves moves at 60 a second: while the graphics card draws the studio, in time. What it needs for that is seen to
+    /// if it isn't there yet, whatever's on: a part with no studio in it moves at 60 too.
+    fn smooth(&mut self) -> bool {
+        #[cfg(test)]
+        if self.always_smooth {
+            return true;
+        }
+        self.plates.gpu_now() && self.keeps.up(Instant::now())
     }
 
     pub fn pixels(&self) -> &[u8] {
@@ -66,8 +123,9 @@ impl Feed {
 
     /// The feed at the set's moment, `tick` (its 60th of a second since 1970), in `ep`, its loop: the set laid out as `set`, its
     /// ticker `set_ticker` (if it's up), its pictures at most `most` a second (the set's: 60 where they go straight, 20 where
-    /// they go through Explorer). Whether anything changed: what did is in `dirty`.
-    pub fn draw(&mut self, tick: i64, ep: &Episode, set: &Lay, set_ticker: Option<&Ticker>, most: i64) -> bool {
+    /// they go through Explorer), all that moves at 60 a second if it's `smooth`. Whether anything changed: what did is in
+    /// `dirty`.
+    pub fn draw(&mut self, tick: i64, ep: &Episode, set: &Lay, set_ticker: Option<&Ticker>, most: i64, smooth: bool) -> bool {
         self.dirty.clear();
         if self.drawn == Some((tick, *set)) {
             return false;
@@ -77,6 +135,7 @@ impl Feed {
         self.drawn = Some((tick, *set));
         self.ticker_at = None;
         let _fine = fine_letters();
+        let _sixty = show::sixty(smooth);
         let (n, f) = (tick.div_euclid(LOOP_TICKS), tick.rem_euclid(LOOP_TICKS));
         let lay = Lay::feed(self.w, self.h, set.two);
         // The part's own picture, for the set's moment of it, as often as it changes; what's up round it, as the set has it.
@@ -174,13 +233,18 @@ impl Feeder {
 
     /// The screen at the set's moment `m`, if anything in it changed: the parts that did.
     pub fn draw(&mut self, m: Moment) -> Option<&[Rect]> {
+        #[cfg(test)]
+        let m = m.at(m.tick + super::shots::MOVED.load(std::sync::atomic::Ordering::Relaxed));
         let n = m.tick.div_euclid(LOOP_TICKS);
         if self.episode.as_ref().is_none_or(|e| e.n != n) {
             self.episode = Some(Episode::new(n));
         }
         let ep = self.episode.as_ref()?;
+        let smooth = self.feed.smooth();
+        let _sixty = show::sixty(smooth);
         let set = Lay::new(m.w, m.h);
-        let most = if m.straight { TICKS } else { SLOW_FPS };
+        // The set's pictures may be going through Explorer, which takes fewer: the card's don't.
+        let most = if m.straight || smooth { TICKS } else { SLOW_FPS };
         // The set's ticker, as the set lays it out (in its dots: this isn't the feed's drawing), while it's up there.
         let (seg, at, _, _) = moment(m.tick.rem_euclid(LOOP_TICKS), ep, most);
         if show::look(seg, at, ep, &set).ticker && self.set_ticker.as_ref().is_none_or(|(tn, tl, _)| *tn != n || *tl != set) {
@@ -188,7 +252,10 @@ impl Feeder {
             self.set_ticker = Some((n, set, t));
         }
         let set_ticker = self.set_ticker.as_ref().filter(|(tn, tl, _)| *tn == n && *tl == set).map(|(.., t)| t);
-        if self.feed.draw(m.tick, ep, &set, set_ticker, most) { Some(self.feed.dirty()) } else { None }
+        if smooth {
+            self.feed.keeps.drew(m.tick, Instant::now());
+        }
+        if self.feed.draw(m.tick, ep, &set, set_ticker, most, smooth) { Some(self.feed.dirty()) } else { None }
     }
 
     /// The screen as it was last drawn, BGRA.
@@ -214,6 +281,12 @@ impl Feeder {
 impl Feeder {
     pub(super) fn feed(&self) -> &Feed {
         &self.feed
+    }
+
+    /// At 60 a second from here on, as with a graphics card, without one.
+    pub(super) fn smooth(mut self) -> Feeder {
+        self.feed.always_smooth = true;
+        self
     }
 
     /// Whether its studio's drawn on the graphics card now.
@@ -249,6 +322,7 @@ pub(super) fn clip(n: i64, ms: i64) -> String {
         Seg::Mail => [t::MAIL_1, t::MAIL_2],
         Seg::Charts => [t::CHARTS_1, t::CHARTS_2],
         Seg::Darts => [t::DARTS_1, t::DARTS_2],
+        Seg::Takeovers => [t::TAKEOVER_1, t::TAKEOVER_2],
         Seg::Stampede => return t::STAMPEDE.t().to_string(),
         Seg::Fright => [t::FRIGHT_1, t::FRIGHT_2],
         Seg::Diversifried => [t::DIV_1, t::DIV_2],
@@ -263,6 +337,32 @@ pub(super) fn clip(n: i64, ms: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pictures_too_slow_for_60_a_second_go_back_to_the_set_s_pace_for_a_while() {
+        let (mut keeps, now) = (Keeps::new(), Instant::now());
+        // Nearly every one, with a few missed now and then, and the set still for a minute.
+        let mut tick = 0;
+        for i in 0..600 {
+            tick += if i == 300 { 3600 } else if i % 50 == 0 { 5 } else { 1 };
+            keeps.drew(tick, now);
+        }
+        assert!(keeps.up(now), "{}", keeps.missed);
+        // Every other one missed: not for half a minute, then again, and then for twice as long.
+        for wait in [30, 60, 120, 240, 300, 300] {
+            let from = now + Duration::from_secs(10_000);
+            keeps.till = None;
+            let n = (0..200)
+                .take_while(|_| {
+                    tick += 2;
+                    keeps.drew(tick, from);
+                    keeps.up(from)
+                })
+                .count();
+            assert!((10..60).contains(&n), "{n} pictures to tell");
+            assert!(!keeps.up(from + Duration::from_secs(wait - 1)) && keeps.up(from + Duration::from_secs(wait)), "{wait}");
+        }
+    }
 
     #[test]
     fn only_the_rows_that_changed_are_sent() {

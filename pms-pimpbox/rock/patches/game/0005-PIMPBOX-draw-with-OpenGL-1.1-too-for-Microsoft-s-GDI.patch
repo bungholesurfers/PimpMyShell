@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: PimpMyShell <pimpmyshell@invalid>
-Date: Sun, 29 Nov 2026 19:41:50 -0800
+Date: Mon, 30 Nov 2026 03:41:50 +0000
 Subject: [PATCH 5/5] PIMPBOX: draw with OpenGL 1.1 too, for Microsoft's GDI
  Generic
 

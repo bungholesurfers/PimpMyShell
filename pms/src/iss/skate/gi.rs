@@ -149,6 +149,18 @@ fn encode(x: f32) -> f32 {
     x.max(0.0).powf(1.0 / GAMMA)
 }
 
+/// How much of the Sun's light a bake has, for as low as it always is over the park: a camera set for the ground in it, whose walls
+/// square to it would be past white but for `film`.
+pub(super) const EXPOSED: f32 = 1.35;
+
+/// A texel's light as it's drawn, a picture's numbers: what's near white and past it brought in under it little by little, as film
+/// would have it, rather than cut off there.
+fn film(x: f32) -> f32 {
+    if x <= SHOULDER.0 { x } else { SHOULDER.0 + SHOULDER.1 * (1.0 - (-(x - SHOULDER.0) / SHOULDER.1).exp()) }
+}
+/// Where `film` begins to, and how much more there is past that.
+const SHOULDER: (f32, f32) = (0.8, 0.3);
+
 /// What a bake's for: the light as it'd show, to a degree and a step. A bake's done again when this changes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub(crate) struct Key {
@@ -160,18 +172,27 @@ pub(crate) struct Key {
 
 impl Key {
     pub(crate) fn of(l: &Light) -> Key {
-        let q = |v: V3| v.map(|c| (c * 57.3).round() as i16);
-        Key { sun: q(l.sun.0), earth: q(l.earth.0), day: (l.sun.1 * 40.0).round() as i16, full: (l.earth.1 * 40.0).round() as i16 }
+        let (day, full) = ((l.sun.1 * 40.0).round() as i16, (l.earth.1 * 40.0).round() as i16);
+        // Which way one is that gives no light doesn't matter: the Sun going round under the horizon all night, Earth by day.
+        let q = |v: V3, much: i16| if much == 0 { [0; 3] } else { v.map(|c| (c * 57.3).round() as i16) };
+        Key { sun: q(l.sun.0, day), earth: q(l.earth.0, full), day, full }
     }
 }
 
-/// How much of the lamps' light shows with the Sun up: they're on day and night, but a camera stops down by day, or the two lights
-/// together would have the park white.
-const BY_DAY: f32 = 0.2;
+/// How bright a face looks in the Sun's light or Earth's, a picture's numbers, whose way is `c` of square on to it: it gets that much
+/// of the light (`encode`). Over the park they're always low (moon.rs), and the ground in them is a good deal brighter than `c`.
+pub(super) fn slant(c: f32) -> f32 {
+    encode(c)
+}
 
-/// How much of the lamps' light shows, in `l`: all of it at night.
+/// How much of the lamps' light shows with the Sun right overhead: they're on day and night, but a camera stops down by day, or the
+/// two lights together would have the park white. And how bright the Sun has the ground when it's stopped down all the way.
+const BY_DAY: f32 = 0.6;
+const BRIGHT: f32 = 0.75;
+
+/// How much of the lamps' light shows, in `l`: all of it at night, and less by day, by how much the Sun lights the ground.
 pub(crate) fn lamplight(l: &Light) -> f32 {
-    1.0 - (1.0 - BY_DAY) * l.sun.1
+    1.0 - (1.0 - BY_DAY) * l.sun.1 * (slant(l.sun.0[1]) / BRIGHT).min(1.0)
 }
 
 /// A lamp: where its light comes from, the way it's aimed, the cosines of the spot's edge and of its full middle, and its light
@@ -424,7 +445,7 @@ static ATLAS: LazyLock<Atlas> = LazyLock::new(|| {
 impl Lightmaps {
     /// `light` as a bake leaves it, as light, for `key`, numbered `number`: made a picture's numbers, for drawing.
     fn of(number: u32, key: Key, light: Vec<[f32; 3]>, mut probes: Vec<[[f32; 3]; 6]>) -> Lightmaps {
-        let light = light.iter().map(|c| pack(c.map(encode))).collect();
+        let light = light.iter().map(|c| pack(c.map(|x| film(encode(x))))).collect();
         probes.iter_mut().flatten().flatten().for_each(|x| *x = encode(*x));
         Lightmaps::made(number, key, light, probes)
     }
@@ -754,7 +775,8 @@ fn load(at: &std::path::Path, number: u32) -> Option<Lightmaps> {
     }
     let light: Vec<u32> = take(texels * 4)?.as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c)).collect();
     let floats: Vec<f32> = take(probes * 72)?.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect();
-    if !r.is_empty() {
+    // One that isn't a number would be in everything it lights.
+    if !r.is_empty() || floats.iter().any(|f| !f.is_finite()) {
         return None;
     }
     let probes = floats.as_chunks::<18>().0.iter().map(|p| std::array::from_fn(|a| std::array::from_fn(|c| p[a * 3 + c]))).collect();
@@ -1538,7 +1560,7 @@ struct Over {
 impl Over {
     fn of(l: &Light) -> Over {
         let sky = SKY.0 * l.sun.1 + SKY.1 * (1.0 - l.sun.1);
-        Over { sun: (l.sun.0, SUN * l.sun.1), earth: (l.earth.0, EARTH * l.earth.1), lamps: lamplight(l), sky: decode(sky), no_map: decode(sky + SUN * l.sun.1 * 0.5 + EARTH * l.earth.1 * 0.5) }
+        Over { sun: (l.sun.0, EXPOSED * SUN * l.sun.1), earth: (l.earth.0, EARTH * l.earth.1), lamps: lamplight(l), sky: decode(sky), no_map: decode(sky + SUN * l.sun.1 * 0.5 + EARTH * l.earth.1 * 0.5) }
     }
 }
 
@@ -1556,8 +1578,9 @@ fn direct<'a>(p: &Prep, over: &Over, lamps: impl IntoIterator<Item = (u32, &'a L
             let way = norm(add(way, add(mul(t, out * a.cos()), mul(s, out * a.sin()))));
             let c = dot(n, way);
             if c > 0.0 && meet(p, at, way, 5000.0, true).is_none() {
+                let on = much * slant(c);
                 for s in &mut sum {
-                    *s += much * c;
+                    *s += on;
                 }
             }
         }
@@ -1758,7 +1781,7 @@ impl Showing {
             return;
         }
         // As it's drawn: the new as a picture's numbers, as the old are.
-        light.iter_mut().flatten().for_each(|x| *x = encode(*x));
+        light.iter_mut().flatten().for_each(|x| *x = film(encode(*x)));
         if let Some(old) = &self.old {
             let k = self.blend(done);
             light.iter_mut().zip(&old.light).for_each(|(a, b)| for (x, y) in a.iter_mut().zip(unpack(*b)) { *x = y + (*x - y) * k });
@@ -2279,7 +2302,7 @@ pub(crate) mod tests {
         assert!(lm.probes.iter().zip(&back.probes).all(|(a, b)| a == b));
         assert!(back.atlas().1 == lm.atlas().1, "the atlas as it was");
         let whole = std::fs::read(&at).unwrap();
-        for (name, bytes) in [("cut", whole[..whole.len() - 1].to_vec()), ("long", [whole.as_slice(), &[0]].concat()), ("other park", [&whole[..8], &[0u8; 8][..], &whole[16..]].concat()), ("not one", b"hello".to_vec())] {
+        for (name, bytes) in [("cut", whole[..whole.len() - 1].to_vec()), ("long", [whole.as_slice(), &[0]].concat()), ("other park", [&whole[..8], &[0u8; 8][..], &whole[16..]].concat()), ("not a number", [&whole[..whole.len() - 4], &f32::NAN.to_le_bytes()].concat()), ("not one", b"hello".to_vec())] {
             std::fs::write(&at, bytes).unwrap();
             assert!(load(&at, 9).is_none(), "{name}");
         }

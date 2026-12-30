@@ -97,12 +97,12 @@ const KERB_LAMPS: f32 = 1.8;
 // --- What it's made of ----------------------------------------------------------------------------------------------------------
 
 /// A face with these corners, of one color, facing `n`.
-pub(super) fn quad(pts: [V3; 4], n: V3, c: Rgb) -> Face {
+pub(crate) fn quad(pts: [V3; 4], n: V3, c: Rgb) -> Face {
     Face { pts, n: norm(n), mat: color(c), obj: pts, id: 0 }
 }
 
 /// A face of these corners, made of `m`, facing `n`.
-pub(super) fn face(pts: [V3; 4], n: V3, m: pms_draw::solid::Mat) -> Face {
+pub(crate) fn face(pts: [V3; 4], n: V3, m: pms_draw::solid::Mat) -> Face {
     Face { pts, n: norm(n), mat: m, obj: pts, id: 0 }
 }
 

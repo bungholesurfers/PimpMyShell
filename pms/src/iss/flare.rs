@@ -63,7 +63,7 @@ pub(crate) fn shown(rows: &Rows, cam: &Cam, dir: V3, r: f32, col: [u8; 3]) -> Op
         inside += 1;
         lit += usize::from(near(rows.px[y as usize * rows.w as usize + x as usize]));
     }
-    (inside > 0).then(|| lit as f32 / inside as f32)
+    (inside > 0).then_some(lit as f32 / inside as f32)
 }
 
 /// How much of the Sun's way `at` is in the picture, by how far past its edge it is: 1 in it, nothing `POUR` past.

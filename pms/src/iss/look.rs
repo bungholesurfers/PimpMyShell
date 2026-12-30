@@ -379,6 +379,8 @@ pub enum Stat {
     Drink,
     Processor,
     Flush,
+    /// Not the station's own: how many of its tank's miles are down to whoever's watching (shop/).
+    Miles,
     Signal,
 }
 
@@ -402,6 +404,8 @@ pub struct Stats {
     pub processor: Option<(u32, Span)>,
     pub signal: Option<bool>,
     pub flush: Option<Flush>,
+    /// To the last hundred.
+    pub miles: Option<i64>,
     /// The time of day here, in minutes.
     pub clock: Option<i64>,
     pub spot: Option<Stat>,
@@ -1351,6 +1355,10 @@ pub(super) fn chips(st: &Stats, language: usize) -> Vec<Chip> {
         };
         out.push(chip(Stat::Flush, Some(&ICON_LOO), full, short, WHITE));
     }
+    if let Some(n) = st.miles {
+        let said = crate::shop::grouped(n);
+        out.push(chip(Stat::Miles, None, format!("{} {said}", crate::lang::shop::MILES_YOURS_ARE.of(language)), None, crate::shop::tier(n).2));
+    }
     // The time, after the signal's bars: lit, AOS; grey, LOS, which the box over the sky says too.
     if let Some(minute) = st.clock {
         let signal = st.signal.map(|on| if on { t::AOS.of(language) } else { t::LOS.of(language) });
@@ -1384,13 +1392,15 @@ pub(super) fn chip_width(chip: &Chip, words: &str, d: i64) -> i64 {
 pub(super) const ICON_ROOM: i64 = 13;
 pub(super) const BETWEEN: i64 = 8;
 
+/// What's tried, in turn, for the line to fit: whether it's said short, with anybody's miles, and with the time.
+pub(super) const TRIES: [(bool, bool, bool); 4] = [(false, true, true), (true, true, true), (true, false, true), (true, false, false)];
+
 /// Where each chip goes, `d` pixels a dot, across `room` pixels: which, said how, and how far in. All in full if they fit; else
-/// short where they can be; else without the time and the signal (the box over the sky says that); else None, no line at all. The
+/// short where they can be; else without anybody's miles; else without the time and the signal (the box over the sky says that); else None, no line at all. The
 /// time's at the right end, the rest from the left, with room for a divider between each.
 pub(super) fn line_up(chips: &[Chip], d: i64, room: i64) -> Option<Vec<(usize, String, i64)>> {
-    let tries = [(false, true), (true, true), (true, false)];
-    tries.into_iter().find_map(|(short, time)| {
-        let said: Vec<(usize, String)> = chips.iter().enumerate().filter(|(_, c)| time || c.stat != Stat::Signal).map(|(i, c)| (i, if short { c.short.clone().unwrap_or_else(|| c.full.clone()) } else { c.full.clone() })).collect();
+    TRIES.into_iter().find_map(|(short, miles, time)| {
+        let said: Vec<(usize, String)> = chips.iter().enumerate().filter(|(_, c)| (time || c.stat != Stat::Signal) && (miles || c.stat != Stat::Miles)).map(|(i, c)| (i, if short { c.short.clone().unwrap_or_else(|| c.full.clone()) } else { c.full.clone() })).collect();
         let gap = BETWEEN * d / 2;
         let wide: i64 = said.iter().map(|(i, w)| chip_width(&chips[*i], w, d)).sum::<i64>() + gap * (said.len() as i64 - 1).max(0) + 2 * d;
         (wide <= room && !said.is_empty()).then(|| {
@@ -1961,7 +1971,7 @@ pub(crate) mod tests {
 
     /// The bottom line, filled in as long as it can be said.
     fn longest_stats() -> Stats {
-        Stats { waste: Some(100), drink: Some(100), processor: Some((8, Span::Hours(99))), signal: Some(false), flush: Some(Flush::Ago(Span::Hours(99))), clock: Some(23 * 60 + 59), spot: Some(Stat::Processor) }
+        Stats { waste: Some(100), drink: Some(100), processor: Some((8, Span::Hours(99))), signal: Some(false), flush: Some(Flush::Ago(Span::Hours(99))), miles: None, clock: Some(23 * 60 + 59), spot: Some(Stat::Processor) }
     }
 
     /// `s` as the Media Pimper's card draws it, its graphics in title safe.
@@ -1991,7 +2001,7 @@ pub(crate) mod tests {
         // In every language, said as long as it can be, it fits title safe, the other tanks', the processor's and the flush's at
         // least; as it's usually said, all five, the time and the signal at the right end.
         let d = 4;
-        let usual = Stats { waste: Some(81), drink: Some(67), processor: Some((16, Span::Hours(5))), signal: Some(true), flush: Some(Flush::Ago(Span::Hours(3))), clock: Some(16 * 60 + 40), spot: None };
+        let usual = Stats { waste: Some(81), drink: Some(67), processor: Some((16, Span::Hours(5))), signal: Some(true), flush: Some(Flush::Ago(Span::Hours(3))), miles: None, clock: Some(16 * 60 + 40), spot: None };
         super::super::fine::drawing(None, || {
             for language in 0..crate::lang::LANGUAGES.len() {
                 for (stats, least) in [(longest_stats(), 4), (usual.clone(), 5)] {

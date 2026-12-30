@@ -11,6 +11,7 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use windows::Win32::Media::MediaFoundation::{
     IMFAsyncCallback, IMFAsyncResult, IMFByteStream, IMFByteStream_Impl, MFBYTESTREAM_IS_READABLE, MFBYTESTREAM_SEEK_ORIGIN, MFCreateAsyncResult, MFInvokeCallback, msoBegin,
@@ -21,6 +22,8 @@ use windows_core::{BOOL, Error, HRESULT, IUnknown, Ref, implement};
 const KEEP_BEHIND: usize = 4 << 20;
 /// A TS packet.
 const PACKET: usize = 188;
+/// How far back what's lately come is remembered (`longest_wait`).
+const LATELY: Duration = Duration::from_secs(45);
 
 #[derive(Default)]
 pub(crate) struct Feed {
@@ -36,8 +39,14 @@ struct Inner {
     /// Where the next read reads from.
     cursor: u64,
     ended: bool,
-    /// Where each segment that's come ends, and how long it lasts: for how far behind the newest it's reading.
+    /// Where each segment that's come ends, and how long it lasts, from the one that's being read on; and where that one
+    /// starts: for how far behind the newest it's reading.
     segments: std::collections::VecDeque<(u64, f32)>,
+    begun: u64,
+    /// How many seconds of the stream have come in all.
+    came: f32,
+    /// When each segment came, as far back as `LATELY`, and the last before that.
+    arrivals: std::collections::VecDeque<Instant>,
 }
 
 impl Feed {
@@ -47,8 +56,21 @@ impl Feed {
             i.data.extend_from_slice(bytes);
             let end = i.base + i.data.len() as u64;
             i.segments.push_back((end, seconds));
+            i.came += seconds;
+            let now = Instant::now();
+            i.arrivals.push_back(now);
+            while i.arrivals.get(1).is_some_and(|next| now.duration_since(*next) > LATELY) {
+                i.arrivals.pop_front();
+            }
         }
         self.more.notify_all();
+    }
+
+    /// The longest that nothing came for lately, up to now: what tells video that comes late from decoding that's slow.
+    pub(crate) fn longest_wait(&self) -> Duration {
+        let Ok(i) = self.inner.lock() else { return Duration::ZERO };
+        let waits = i.arrivals.iter().zip(i.arrivals.iter().skip(1)).map(|(a, b)| b.duration_since(*a));
+        waits.chain(i.arrivals.back().map(Instant::elapsed)).max().unwrap_or_default()
     }
 
     /// Nothing more will come: what's waiting gets what's left, and then the end.
@@ -59,14 +81,25 @@ impl Feed {
         self.more.notify_all();
     }
 
-    /// How many seconds of what's come haven't been read yet: about how far behind the newest segment the picture is.
+    /// How many seconds of the stream have come in all.
+    pub(crate) fn came(&self) -> f32 {
+        self.inner.lock().map_or(0.0, |i| i.came)
+    }
+
+    /// How many seconds of what's come haven't been read yet, by its share of the segment that's being read: about how far
+    /// behind the newest segment the picture is.
     pub(crate) fn ahead(&self) -> f32 {
         let Ok(mut i) = self.inner.lock() else { return 0.0 };
         let read_to = i.cursor;
-        while i.segments.front().is_some_and(|(end, _)| *end <= read_to) {
+        while let Some((end, _)) = i.segments.front().copied()
+            && end <= read_to
+        {
+            i.begun = end;
             i.segments.pop_front();
         }
-        i.segments.iter().map(|(_, s)| s).sum()
+        let begun = i.begun;
+        let reading = i.segments.front().map_or(0.0, |(end, s)| s * (end - read_to.max(begun)) as f32 / (end - begun).max(1) as f32);
+        reading + i.segments.iter().skip(1).map(|(_, s)| s).sum::<f32>()
     }
 
     /// What comes next into `pb`, at most `cb` bytes, waiting for there to be some: how many. Fewer than asked for end with a
@@ -239,7 +272,7 @@ mod tests {
         // A segment of two packets and a bit: a block's worth is asked for, and what's there comes, to the end of a packet.
         feed.push(&[1; 2 * PACKET + 10], 2.0);
         assert_eq!(read(&feed, 262_144).len(), 2 * PACKET);
-        assert_eq!(feed.ahead(), 2.0, "the segment's not all read");
+        assert!(feed.ahead() > 0.0 && feed.ahead() < 0.1, "all but the end of the segment's read: {}", feed.ahead());
         // With less than a packet there, it waits for the rest of it.
         let reader = feed.clone();
         let waiting = std::thread::spawn(move || read(&reader, 262_144));
@@ -257,6 +290,33 @@ mod tests {
         // Back to the start, once, as Windows' parser goes.
         assert!(feed.rewind());
         assert_eq!(read(&feed, 4), [1; 4]);
+    }
+
+    #[test]
+    fn the_longest_wait_is_the_longest_between_two_or_since_the_last() {
+        let feed = Feed::default();
+        assert_eq!(feed.longest_wait(), Duration::ZERO);
+        let now = Instant::now();
+        let ago = |ms| now.checked_sub(Duration::from_millis(ms)).unwrap();
+        feed.inner.lock().unwrap().arrivals.extend([ago(9000), ago(8000), ago(3000), ago(2000)]);
+        assert_eq!(feed.longest_wait(), Duration::from_secs(5));
+        feed.inner.lock().unwrap().arrivals.truncate(2);
+        assert!(feed.longest_wait() >= Duration::from_secs(8), "nothing since");
+    }
+
+    #[test]
+    fn a_long_segment_partly_read_counts_only_for_what_is_left_of_it() {
+        let feed = Feed::default();
+        for _ in 0..3 {
+            feed.push(&[1; 10 * PACKET], 4.0);
+        }
+        assert_eq!(feed.ahead(), 12.0);
+        read(&feed, 5 * PACKET);
+        assert_eq!(feed.ahead(), 10.0);
+        read(&feed, 10 * PACKET);
+        assert_eq!(feed.ahead(), 6.0, "half of the second, and the third");
+        read(&feed, 15 * PACKET);
+        assert_eq!(feed.ahead(), 0.0);
     }
 
     #[test]

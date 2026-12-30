@@ -23,6 +23,9 @@ use serde::{Deserialize, Serialize};
 /// The archive's list of demos, and where its files are.
 const API: &str = "https://dsdarchive.com/api/demos";
 const FILES: &str = "https://dsdarchive.com/files/demos/";
+/// Both, for the test that the studio's let have them fetched (studio.rs).
+#[cfg(test)]
+pub(crate) const ADDRESSES: [&str; 2] = [API, FILES];
 /// The categories, the ones most worth watching first: what's fetched first, when not all of them are (`Demos::most`).
 const CATEGORIES: [&str; 12] = ["UV Speed", "UV Max", "NM Speed", "Pacifist", "Tyson", "NoMo", "UV Fast", "UV Respawn", "NM 100S", "Stroller", "NoMo 100S", "Collector"];
 /// The most a demo may be, zipped or not: an hour of play is half a megabyte.

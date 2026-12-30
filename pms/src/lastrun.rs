@@ -210,11 +210,26 @@ pub fn alive() {
 
 /// The run ended as it should.
 pub fn stopped() {
+    crate::switching::ended_well();
     change(|m| m.state = "stopped".into());
+}
+
+/// Which process the daemon that's running is: its number, and when its run started (unix seconds), as its marker says.
+pub(crate) fn who() -> Option<(u32, u64)> {
+    let m = Marker::parse(&std::fs::read_to_string(path()).ok()?);
+    (m.state == "running" && m.pid != 0).then_some((m.pid, m.started))
+}
+
+/// The run of the process `pid`, another's than this one's, was ended as you asked for it to stop: there's nothing to tell of it.
+pub(crate) fn ended_for_you(pid: u32) {
+    let Some(mut m) = std::fs::read_to_string(path()).ok().map(|t| Marker::parse(&t)).filter(|m| m.pid == pid) else { return };
+    m.state = "stopped".into();
+    write(&m);
 }
 
 /// Windows is ending the session (WM_ENDSESSION): a sign-out or a shutdown, not a crash.
 pub fn ended() {
+    crate::switching::ended_well();
     change(|m| m.state = "ended".into());
 }
 
@@ -225,6 +240,17 @@ pub fn benched(why: Option<(&str, &str)>) {
 
 /// `unix` (seconds) as Windows says the time of day where you are, with the date before it if it isn't today.
 pub fn local_time(unix: u64) -> String {
+    let (date, time) = said_locally(unix);
+    if date == said_locally(unix_now()).0 { time } else { format!("{date} {time}") }
+}
+
+/// Today's date where you are, in figures, as Windows is set to write it.
+pub(crate) fn todays_date() -> String {
+    said_locally(unix_now()).0
+}
+
+/// `unix` (seconds) as Windows writes the date and the time of day where you are: nothing if it can't.
+fn said_locally(unix: u64) -> (String, String) {
     use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -236,23 +262,17 @@ pub fn local_time(unix: u64) -> String {
     /// TIME_NOSECONDS, DATE_SHORTDATE.
     const NO_SECONDS: u32 = 2;
     const SHORT_DATE: u32 = 1;
-    let local = |unix: u64| {
-        let ticks = (unix + 11_644_473_600) * 10_000_000;
-        let file = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
-        let (mut utc, mut local) = (SYSTEMTIME::default(), SYSTEMTIME::default());
-        let ok = unsafe { FileTimeToSystemTime(&file, &mut utc) } != 0 && unsafe { SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut local) } != 0;
-        ok.then_some(local)
-    };
-    let Some(at) = local(unix) else { return String::new() };
+    let ticks = (unix + 11_644_473_600) * 10_000_000;
+    let file = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
+    let (mut utc, mut at) = (SYSTEMTIME::default(), SYSTEMTIME::default());
+    if unsafe { FileTimeToSystemTime(&file, &mut utc) } == 0 || unsafe { SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut at) } == 0 {
+        return Default::default();
+    }
     let mut buf = [0u16; 128];
     let n = unsafe { GetTimeFormatEx(std::ptr::null(), NO_SECONDS, &at, std::ptr::null(), buf.as_mut_ptr(), buf.len() as i32) };
     let time = String::from_utf16_lossy(&buf[..(n.max(1) - 1) as usize]);
-    let today = local(unix_now()).is_some_and(|t| (t.wYear, t.wMonth, t.wDay) == (at.wYear, at.wMonth, at.wDay));
-    if today {
-        return time;
-    }
     let n = unsafe { GetDateFormatEx(std::ptr::null(), SHORT_DATE, &at, std::ptr::null(), buf.as_mut_ptr(), buf.len() as i32, std::ptr::null()) };
-    format!("{} {time}", String::from_utf16_lossy(&buf[..(n.max(1) - 1) as usize]))
+    (String::from_utf16_lossy(&buf[..(n.max(1) - 1) as usize]), time)
 }
 
 #[cfg(test)]

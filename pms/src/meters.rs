@@ -590,6 +590,7 @@ pub fn same_sampler(a: &Config, b: &Config) -> bool {
         && a.meter_height == b.meter_height
         && a.bar_height == b.bar_height
         && sets(a) == sets(b)
+        && [crate::shop::Item::MoreRam, crate::shop::Item::Cooker].into_iter().all(|item| crate::shop::bought(a, item) == crate::shop::bought(b, item))
 }
 
 impl Sampler {
@@ -604,6 +605,13 @@ impl Sampler {
         let config = expanded.as_ref().unwrap_or(config);
         let with_sets = crate::twatch::with_more_sets(config);
         let config = with_sets.as_ref().unwrap_or(config);
+        // What's from the shopping channel (shop/): a second meter for the same RAM, and the slow cooker.
+        let twice = crate::shop::shelf::counted_twice(config);
+        let config = twice.as_ref().unwrap_or(config);
+        let with_pot = crate::cooker::among(config);
+        let config = with_pot.as_ref().unwrap_or(config);
+        let with_oven = crate::microwave::among(config);
+        let config = with_oven.as_ref().unwrap_or(config);
         let known: Vec<String> = config.counters.keys().cloned().chain(builtins.keys().cloned()).collect();
         let parse = |label: &str, src: &str| -> Result<Expr, String> {
             let e = expr::parse(src).map_err(|e| format!("meter `{label}`: {e}"))?;
@@ -629,7 +637,7 @@ impl Sampler {
             if let Some(v) = spec.vendor_label.as_deref().filter(|v| !["ticker", "short"].contains(v)) {
                 return Err(format!("meter `{}`: vendor_label = \"{v}\": use \"ticker\" or \"short\"", spec.label));
             }
-            if let Some(v) = spec.set.as_deref().filter(|v| !["tv", "twatch", crate::twatch::CELL_SET].contains(v)) {
+            if let Some(v) = spec.set.as_deref().filter(|v| !["tv", "twatch", crate::twatch::CELL_SET, crate::microwave::SET, crate::cooker::SET].contains(v)) {
                 return Err(format!("meter `{}`: set = \"{v}\": use \"tv\" or \"twatch\"", spec.label));
             }
             if let Some(v) = spec.label_inside.as_deref().filter(|v| !["always", "never", "auto"].contains(v)) {
@@ -886,7 +894,7 @@ impl Sampler {
                 Style::Screen => {
                     fields.push("style=screen".into());
                     fields.push(format!("source={}", m.spec.label));
-                    if matches!(m.spec.set.as_deref(), Some("twatch" | crate::twatch::CELL_SET)) {
+                    if matches!(m.spec.set.as_deref(), Some("twatch" | crate::twatch::CELL_SET | crate::microwave::SET)) {
                         fields.push("wide16=1".into());
                     }
                     fields.push("novalue=1".into());
@@ -1154,6 +1162,7 @@ impl Sampler {
             Scale::Expr(e) => e.eval(env).ok(),
         };
         let mut absent = !v0.is_finite();
+        let oven = m.spec.set.as_deref() == Some(crate::microwave::SET);
         let (text, numbers): (String, Vec<f64>) = match m.spec.style {
             Style::History => (format_value(v0, &m.spec), max.map_or(vec![v0], |mx| vec![v0, mx])),
             Style::Bar => {
@@ -1207,7 +1216,7 @@ impl Sampler {
             }
             // No readings, but it's there: what it shows is up to what draws it.
             Style::Screen => {
-                absent = crate::twatch::hidden(&m.spec.label);
+                absent = if oven { !crate::microwave::out() } else { crate::twatch::hidden(&m.spec.label) };
                 (String::new(), Vec::new())
             }
             Style::Disks | Style::Nics => {
@@ -1451,6 +1460,8 @@ impl Sampler {
             (None, absent) => !absent,
             (Some(false), absent) => !absent,
             (Some(true), false) => true,
+            // Put away by hand: at once.
+            (Some(true), true) if oven => false,
             (Some(true), true) => m.absent_since.get_or_insert(now).elapsed() < ABSENT_GRACE,
         };
         if !absent {

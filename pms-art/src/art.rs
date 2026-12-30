@@ -522,7 +522,7 @@ pub fn png(svg: &str, w: u32, h: u32) -> Result<Vec<u8>, String> {
 
 /// An SVG at `w` by `h` pixels, as a PNG, drawn bigger and averaged down: edges come out smoother than the renderer's own,
 /// and a picture inside is shrunk evenly, which the renderer doesn't do well. The smaller the picture, the more it gains.
-fn smooth_png(svg: &str, w: u32, h: u32) -> Result<Vec<u8>, String> {
+pub(crate) fn smooth_png(svg: &str, w: u32, h: u32) -> Result<Vec<u8>, String> {
     let ss = match w.max(h) {
         0..=32 => 8,
         33..=1000 => 4,
@@ -687,6 +687,14 @@ pub fn write_all(root: &Path, d: &Design) -> Result<String, String> {
     for (name, bytes) in crate::space::all()? {
         write(toast.join(name), &bytes)?;
     }
+    // And who tells you of an update, with his plate (upgrayedd.rs).
+    for (name, bytes) in crate::upgrayedd::all()? {
+        write(toast.join(name), &bytes)?;
+    }
+    // And the crab out for a walk on the taskbar (crab.rs).
+    write(toast.join(crate::crab::FILE), &crate::crab::sheet(&crab)?)?;
+    write(toast.join(crate::reader::FILE), &crate::reader::sheet()?)?;
+    write(toast.join(crate::moth::FILE), &crate::moth::sheet()?)?;
     // The PIMPBOX's icon colors, into its source: it draws its icons from them (as it runs, and its program file's as it's built).
     let looks = root.join("pms-pimpbox/boot/src/looks.txt");
     write(looks.clone(), d.pimpbox.looks_txt().as_bytes())?;

@@ -108,11 +108,26 @@ fn fetcher() {
 
 /// The clouds, fetched now.
 fn fetched() -> Result<Clouds, String> {
+    // With the station's telemetry a file's (PGO training, a look at it by hand), nothing's asked of anybody: clouds of our own.
+    if super::source().is_some() {
+        return of_picture(&stand_in(), SIZE.0, SIZE.1);
+    }
     let got = crate::fetch::fetch(crate::net::Use::Clouds, crate::fetch::Kind::Jpeg, URL, PATIENCE, 0, MOST)?;
     if got.status != 200 {
         return Err(format!("HTTP {}", got.status));
     }
     of_picture(&got.body, got.width, got.height)
+}
+
+/// A picture as the one that's fetched is, of no weather there ever was: bands of cloud, broken up.
+fn stand_in() -> Vec<u8> {
+    let (w, h) = SIZE;
+    let texel = |i: usize| {
+        let (x, y) = ((i % w) as f32, (i / w) as f32);
+        let cloud = (y / 31.0 + (x / 57.0).sin()).sin() + 0.6 * (x / 23.0 + y / 17.0).sin();
+        (150.0 + 60.0 * cloud).clamp(0.0, 255.0) as u8
+    };
+    (0..w * h).flat_map(|i| [texel(i); 3]).collect()
 }
 
 /// The clouds in a picture of them, `w` by `h` (8-bit RGB): how much cloud each texel is, from how bright, at that size and

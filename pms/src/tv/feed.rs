@@ -1,4 +1,4 @@
-//! The set's own channels in the Media Pimper's card (crate::feed): the test card (2), the crab (3), static (4) and Captain Midnight
+//! The set's own channels in the Media Pimper's card (crate::feed): the test card (2), the crab (3) or his sign, static (4) and Captain Midnight
 //! (1295), each drawn for the feed's 640 by 480 screen as the set draws it for its own, at the set's moment, which the set says
 //! (`Moment`); and the static a set shows between channels, which the tuner card shows too, as it's tuning with it.
 //!
@@ -12,7 +12,8 @@
 //! It costs only what moves: the bars once; the crab where it was and where it is; the tape's faults where they were and where
 //! they are; static, all of it, every frame, as static is.
 
-use super::{BLACK, Canvas, FINE, LOGO_COLORS, Shape, bars, logo_shape, next_number};
+use super::{BLACK, Canvas, FINE, Says, Shape, bars, logo_shape, next_number};
+use crate::feed::pic::Pic;
 use crate::feed::{Rect, SCREEN_H, SCREEN_W, safe};
 use crate::lang::pimper as t;
 
@@ -21,14 +22,17 @@ use crate::lang::pimper as t;
 pub(crate) enum Moment {
     /// The test card, which holds still.
     Bars,
-    /// The crab: where it is in the room it has, from 0 to 1 each way, and which of its colors it's in.
-    Crab { x: f32, y: f32, color: u8 },
+    /// The crab: where it is in the room it has, from 0 to 1 each way, and its color.
+    Crab { x: f32, y: f32, color: [u8; 3] },
+    /// He's out for a walk: his sign (sign.rs), and how far down it's come, in percent.
+    CrabsOut(u8),
     /// Static, from where the set's numbers stood for it: channel 4, or a set between channels.
     Snow(u32),
     /// Captain Midnight's tape: its counter (ms), where the set's numbers stood for its faults, how many rows the set has (its faults
-    /// are its rows, and its band of noise one of them) and how wide it is, and whether the message is up (it's not while the
-    /// channel's number is).
-    Midnight { tape: u32, from: u32, rows: u16, wide: u16, message: bool },
+    /// are its rows, and its band of noise one of them) and how wide it is, and what's on his card.
+    Midnight { tape: u32, from: u32, rows: u16, wide: u16, says: Says },
+    /// The cable guy's there, whatever the channel: his clipboard (cable_guy.rs).
+    CableGuy(super::cable_guy::Order),
 }
 
 /// The room the crab has: action safe, as everything that moves keeps to it.
@@ -46,7 +50,7 @@ pub(crate) struct Feeder {
     crab_at: Option<Rect>,
     /// Captain Midnight's card, with the message or without; and the rows the tape's faults changed last.
     card: Vec<u8>,
-    card_for: Option<bool>,
+    card_for: Option<Says>,
     faults: Vec<usize>,
 }
 
@@ -85,17 +89,29 @@ impl Feeder {
                 self.dirty.push(whole);
             }
             Moment::Crab { x, y, color } => self.crab(fresh, x, y, color),
+            Moment::CrabsOut(down) => {
+                let mut p = Pic { w: SCREEN_W, h: SCREEN_H, px: std::mem::take(&mut self.px) };
+                super::sign::on_a_feed(&mut p, f32::from(down) / 100.0);
+                self.px = p.px;
+                self.dirty.push(whole);
+            }
             Moment::Snow(from) => {
                 snow(&mut Canvas { w: SCREEN_W, h: SCREEN_H, px: &mut self.px }, from);
                 self.dirty.push(whole);
             }
-            Moment::Midnight { tape, from, rows, wide, message } => self.midnight(fresh, tape, from, (usize::from(rows), usize::from(wide)), message),
+            Moment::CableGuy(order) => {
+                let mut p = Pic { w: SCREEN_W, h: SCREEN_H, px: std::mem::take(&mut self.px) };
+                super::cable_guy::clipboard(&mut p, order);
+                self.px = p.px;
+                self.dirty.push(whole);
+            }
+            Moment::Midnight { tape, from, rows, wide, says } => self.midnight(fresh, tape, from, (usize::from(rows), usize::from(wide)), says),
         }
         Some(&self.dirty)
     }
 
     /// The crab, `x` and `y` of the way across its room, in `color`: black where it was, and it where it is.
-    fn crab(&mut self, fresh: bool, x: f32, y: f32, color: u8) {
+    fn crab(&mut self, fresh: bool, x: f32, y: f32, color: [u8; 3]) {
         let mut c = Canvas { w: SCREEN_W, h: SCREEN_H, px: &mut self.px };
         if fresh {
             c.fill(BLACK);
@@ -117,7 +133,7 @@ impl Feeder {
         }
         let (room_x, room_y) = (ROOM.w.saturating_sub(shape.width) as f32, ROOM.h.saturating_sub(shape.height) as f32);
         let (at_x, at_y) = (ROOM.x as f32 + x.clamp(0.0, 1.0) * room_x, ROOM.y as f32 + y.clamp(0.0, 1.0) * room_y);
-        shape.draw(&mut c, at_x, at_y, LOGO_COLORS[usize::from(color) % LOGO_COLORS.len()]);
+        shape.draw(&mut c, at_x, at_y, color);
 
         // What it covers, a pixel more each way for where it stands between pixels.
         let (left, top) = ((at_x.floor() as usize).saturating_sub(1), (at_y.floor() as usize).saturating_sub(1));
@@ -126,12 +142,12 @@ impl Feeder {
         self.crab_at = Some(at);
     }
 
-    /// Captain Midnight's tape at `tape`: the card, with the message if it's up, and over it the set's faults, from where its numbers
+    /// Captain Midnight's tape at `tape`: the card, with what he `says`, and over it the set's faults, from where its numbers
     /// stood (`from`) for a set `rows` tall and `wide` across: a row slipping now and then, and a band of noise rolling up.
-    fn midnight(&mut self, fresh: bool, tape: u32, from: u32, (rows, wide): (usize, usize), message: bool) {
-        if self.card_for != Some(message) {
-            self.card_for = Some(message);
-            self.card = midnight_card(message);
+    fn midnight(&mut self, fresh: bool, tape: u32, from: u32, (rows, wide): (usize, usize), says: Says) {
+        if self.card_for != Some(says) {
+            self.card_for = Some(says);
+            self.card = midnight_card(says);
             self.faults.clear();
             self.dirty.push(Rect::new(0, 0, SCREEN_W, SCREEN_H));
             self.px.copy_from_slice(&self.card);
@@ -257,8 +273,8 @@ const SHADOW: usize = 2;
 
 /// A mid-80s character generator's letters, of our own: chunky capitals on a grid of dots 8 across and 10 down, every stroke two
 /// dots thick, their corners cut a dot; a row of `#` (lit) and `.` for each of the ten, top first, and two dots between letters.
-/// Only what the message has.
-const CG: [(char, &str); 31] = [
+/// Capitals, figures and what goes between them: what his message has, and what he breaks in with (trouble.rs).
+const CG: [(char, &str); 47] = [
     ('A', "..####.. .######. ##....## ##....## ##....## ######## ######## ##....## ##....## ##....##"),
     ('B', "#######. ######## ##....## ##....## #######. #######. ##....## ##....## ######## #######."),
     ('C', ".######. ######## ##....## ##...... ##...... ##...... ##...... ##....## ######## .######."),
@@ -268,22 +284,38 @@ const CG: [(char, &str); 31] = [
     ('G', ".######. ######## ##....## ##...... ##..#### ##..#### ##....## ##....## ######## .######."),
     ('H', "##....## ##....## ##....## ##....## ######## ######## ##....## ##....## ##....## ##....##"),
     ('I', ".######. .######. ...##... ...##... ...##... ...##... ...##... ...##... .######. .######."),
+    ('J', "......## ......## ......## ......## ......## ......## ##....## ##....## ######## .######."),
+    ('K', "##....## ##...##. ##..##.. ##.##... ####.... ####.... ##.##... ##..##.. ##...##. ##....##"),
     ('L', "##...... ##...... ##...... ##...... ##...... ##...... ##...... ##...... ######## ########"),
     ('M', "##....## ###..### ######## ##.##.## ##.##.## ##....## ##....## ##....## ##....## ##....##"),
     ('N', "##....## ###...## ###...## ####..## ##.##.## ##.##.## ##..#### ##...### ##...### ##....##"),
     ('O', ".######. ######## ##....## ##....## ##....## ##....## ##....## ##....## ######## .######."),
     ('P', "#######. ######## ##....## ##....## ######## #######. ##...... ##...... ##...... ##......"),
+    ('Q', ".######. ######## ##....## ##....## ##....## ##....## ##.##.## ##..#### ######## .####.##"),
     ('R', "#######. ######## ##....## ##....## ######## #######. ##..##.. ##...##. ##....## ##....##"),
     ('S', ".######. ######## ##....## ##...... #######. .####### ......## ##....## ######## .######."),
     ('T', "######## ######## ...##... ...##... ...##... ...##... ...##... ...##... ...##... ...##..."),
+    ('U', "##....## ##....## ##....## ##....## ##....## ##....## ##....## ##....## ######## .######."),
     ('V', "##....## ##....## ##....## ##....## ##....## .##..##. .##..##. ..####.. ..####.. ...##..."),
     ('W', "##....## ##....## ##....## ##....## ##....## ##.##.## ##.##.## ######## ###..### ##....##"),
+    ('X', "##....## ##....## .##..##. ..####.. ...##... ...##... ..####.. .##..##. ##....## ##....##"),
     ('Y', "##....## ##....## ##....## .##..##. ..####.. ...##... ...##... ...##... ...##... ...##..."),
+    ('Z', "######## ######## .....##. ....##.. ...##... ..##.... .##..... ##...... ######## ########"),
+    ('0', ".######. ######## ##...### ##..#### ##.##.## ##.##.## ####..## ###...## ######## .######."),
     ('1', "...##... ..###... .####... ...##... ...##... ...##... ...##... ...##... .######. .######."),
     ('2', ".######. ######## ##....## ......## .######. #######. ##...... ##...... ######## ########"),
+    ('3', ".######. ######## ##....## ......## ..#####. ..#####. ......## ##....## ######## .######."),
+    ('4', ".....##. ....###. ...####. ..##.##. .##..##. ##...##. ######## ######## .....##. .....##."),
     ('5', "######## ######## ##...... ##...... #######. ######## ......## ##....## ######## .######."),
+    ('6', ".######. ######## ##....## ##...... #######. ######## ##....## ##....## ######## .######."),
+    ('7', "######## ######## ......## .....##. .....##. ....##.. ....##.. ...##... ...##... ...##..."),
+    ('8', ".######. ######## ##....## ##....## .######. .######. ##....## ##....## ######## .######."),
     ('9', ".######. ######## ##....## ##....## ######## .####### ......## ##....## ######## .######."),
     ('$', "...##... .####### ##.##... ##.##... .######. ...##.## ...##.## #######. ...##... ...##..."),
+    ('%', "###...## ###...## ###..##. ....##.. ...##... ...##... ..##.... .##..### ##...### ##...###"),
+    (':', "........ ........ ...##... ...##... ........ ........ ...##... ...##... ........ ........"),
+    ('-', "........ ........ ........ ........ .######. .######. ........ ........ ........ ........"),
+    ('\'', "...##... ...##... ..##.... ........ ........ ........ ........ ........ ........ ........"),
     ('.', "........ ........ ........ ........ ........ ........ ........ ........ ...##... ...##..."),
     ('/', "......## ......## .....##. ....##.. ....##.. ...##... ..##.... ..##.... .##..... ##......"),
     ('?', ".######. ######## ##....## ......## ....###. ...###.. ...##... ........ ...##... ...##..."),
@@ -295,19 +327,28 @@ const CG_W: usize = 8;
 const CG_ADVANCE: usize = 10;
 
 /// Captain Midnight's card at the feed's size: the SMPTE bars as the set has them (tv.rs's `bars`: the seven at 75%, their
-/// reverse under them, and the dark row with -I, white, +Q and the PLUGE), and, if `message`, the message as it went out: in its
-/// five lines, in the character generator's letters, white with a hard black edge straight over the bars. Drawn sharp, a dot at a
+/// reverse under them, and the dark row with -I, white, +Q and the PLUGE), and what he `says` over them: the message as it went out, in its
+/// five lines, or what he's broken in about, in as many, in the character generator's letters, white with a hard black edge straight over the bars. Drawn sharp, a dot at a
 /// time, as the generator drew it: the signal softens it as the tape did.
-fn midnight_card(message: bool) -> Vec<u8> {
+fn midnight_card(says: Says) -> Vec<u8> {
+    written(match says {
+        Says::Nothing => Vec::new(),
+        Says::Hbo => MESSAGE.map(str::to_string).to_vec(),
+        Says::About(trouble) => trouble.message(false),
+    })
+}
+
+/// The card with `lines` over the bars.
+fn written(lines: Vec<String>) -> Vec<u8> {
     let (w, h) = (SCREEN_W, SCREEN_H);
     let mut px = vec![0u8; w * h * 4];
     bars(&mut Canvas { w, h, px: &mut px });
-    if !message {
+    if lines.is_empty() {
         return px;
     }
     // How much of each pixel the letters cover.
     let mut ink = vec![0.0f32; w * h];
-    for (i, line) in MESSAGE.iter().enumerate() {
+    for (i, line) in lines.iter().enumerate() {
         let n = line.chars().count();
         let dots = (n * CG_ADVANCE - (CG_ADVANCE - CG_W)) as f32;
         let room = (WORDS.w - 2 * (EDGE + SHADOW)) as f32;
@@ -387,15 +428,19 @@ pub(crate) fn about(m: Moment) -> String {
     let clip = match m {
         Moment::Bars => t::CLIP_BARS,
         Moment::Crab { .. } => t::CLIP_CRAB,
+        Moment::CrabsOut(_) => t::CLIP_CRABS_OUT,
         Moment::Snow(_) => t::CLIP_STATIC,
         Moment::Midnight { .. } => t::CLIP_MIDNIGHT,
+        Moment::CableGuy(_) => t::CLIP_CABLE_GUY,
     };
     crate::feed::about(clip.t())
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::LOGO_COLORS;
     use super::*;
+    use crate::trouble::Trouble;
 
     fn rgb(f: &Feeder, x: usize, y: usize) -> [u8; 3] {
         let i = (y * SCREEN_W + x) * 4;
@@ -414,16 +459,16 @@ mod tests {
     #[test]
     fn the_crab_stays_in_action_safe_and_only_where_it_was_and_is_changes() {
         let mut f = Feeder::new();
-        f.draw(Moment::Crab { x: 0.0, y: 0.0, color: 0 });
+        f.draw(Moment::Crab { x: 0.0, y: 0.0, color: LOGO_COLORS[0] });
         let shape = f.crab.as_ref().map(|s| (s.width, s.height)).unwrap();
         assert!(shape.1 == SCREEN_H * 2 / 5 && shape.0 > 0);
         for (x, y) in [(0.0, 0.0), (1.0, 1.0), (0.5, 0.25)] {
-            f.draw(Moment::Crab { x, y, color: 1 });
+            f.draw(Moment::Crab { x, y, color: LOGO_COLORS[1] });
             let at = f.crab_at.unwrap();
             assert!(at.x + 1 >= ROOM.x && at.y + 1 >= ROOM.y && at.right() <= ROOM.right() + 3 && at.bottom() <= ROOM.bottom() + 3, "{at:?}");
         }
         // Moved a little: only the rows it was and is on are new.
-        let dirty = f.draw(Moment::Crab { x: 0.5, y: 0.26, color: 1 }).unwrap().to_vec();
+        let dirty = f.draw(Moment::Crab { x: 0.5, y: 0.26, color: LOGO_COLORS[1] }).unwrap().to_vec();
         let rows: usize = dirty.iter().map(|r| r.h).sum();
         assert!(rows < SCREEN_H * 2 / 5 * 2 + 10 && dirty.iter().all(|r| r.w == SCREEN_W), "{dirty:?}");
         // Nothing of it's left outside where it is.
@@ -463,7 +508,7 @@ mod tests {
 
     #[test]
     fn captain_midnights_message_fits_title_safe_and_his_faults_go_where_they_were() {
-        let (card, bars) = (midnight_card(true), midnight_card(false));
+        let (card, bars) = (midnight_card(Says::Hbo), midnight_card(Says::Nothing));
         let at = |px: &[u8], x: usize, y: usize| -> [u8; 3] { px[(y * SCREEN_W + x) * 4..][..3].try_into().unwrap() };
         // The message is what's on the card that isn't the bars: its letters and their edge, all inside title safe.
         for y in 0..SCREEN_H {
@@ -486,9 +531,17 @@ mod tests {
         }
         // Every letter of it is one of the generator's.
         assert!(MESSAGE.concat().chars().all(|c| c == ' ' || CG.iter().any(|(l, _)| *l == c)));
+        // And what he breaks in with, in every language: as many lines, in letters he has, and inside title safe at that.
+        let longest = [Trouble::Disk { letter: 'W', free: 2 }, Trouble::Memory { full: 100 }, Trouble::Battery { left: 5 }, Trouble::heard("frozen WWWWWWWWWWWWWWWWWWW").unwrap()];
+        for (language, trouble) in (0..crate::lang::LANGUAGES.len()).flat_map(|l| longest.map(|t| (l, t))) {
+            let lines = trouble.message_as(false, |id| id.of(language));
+            assert!(lines.len() <= MESSAGE.len() && lines.concat().chars().all(|c| c == ' ' || CG.iter().any(|(l, _)| *l == c)), "{lines:?}");
+            let card = written(lines.clone());
+            assert!((0..SCREEN_W * SCREEN_H).filter(|i| !WORDS.holds(Rect::new(i % SCREEN_W, i / SCREEN_W, 1, 1))).all(|i| card[i * 4..][..3] == bars[i * 4..][..3]), "{lines:?}");
+        }
         assert!(CG.iter().all(|(_, rows)| rows.split(' ').count() == 10 && rows.split(' ').all(|r| r.len() == CG_W)));
         let mut f = Feeder::new();
-        let m = |tape, from| Moment::Midnight { tape, from, rows: 48, wide: 64, message: true };
+        let m = |tape, from| Moment::Midnight { tape, from, rows: 48, wide: 64, says: Says::Hbo };
         f.draw(m(0, 7));
         let dirty = f.draw(m(16, 8)).unwrap().to_vec();
         // The band's rows (a set's row is ten of the feed's) and a slip or two: far from all of it.
@@ -510,9 +563,12 @@ mod tests {
     fn midnight_previews() {
         let Some(dir) = std::env::var_os("PMS_MIDNIGHT_PREVIEW").map(std::path::PathBuf::from) else { return };
         let rgb = |px: &[u8]| px.chunks(4).flat_map(|p| [p[2], p[1], p[0]]).collect::<Vec<u8>>();
-        std::fs::write(dir.join("card.rgb"), rgb(&midnight_card(true))).unwrap();
+        std::fs::write(dir.join("card.rgb"), rgb(&midnight_card(Says::Hbo))).unwrap();
+        for (i, trouble) in crate::trouble::Trouble::samples().into_iter().enumerate() {
+            std::fs::write(dir.join(format!("trouble-{i}.rgb")), rgb(&midnight_card(Says::About(trouble)))).unwrap();
+        }
         let mut f = Feeder::new();
-        f.draw(Moment::Midnight { tape: 2600, from: 12_345, rows: 48, wide: 64, message: true });
+        f.draw(Moment::Midnight { tape: 2600, from: 12_345, rows: 48, wide: 64, says: Says::Hbo });
         std::fs::write(dir.join("feed.rgb"), rgb(f.pixels())).unwrap();
         let mut signal = crate::feed::signal::Signal::new();
         signal.encode(f.pixels(), &[Rect::new(0, 0, SCREEN_W, SCREEN_H)]);

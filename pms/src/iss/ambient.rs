@@ -53,12 +53,16 @@ pub(crate) const BURSTING_AT: f32 = 80.0;
 /// hours; not while the ISS is going over, nor with the signal lost.
 const SHIP_ROUNDS: i64 = 30;
 
-/// A lower third that comes of what's on the picture: the mystery ship's, once it has its sample; and the mug's, while the skater
-/// drinks what the urine processor's distilling (he says when: skate/'s `brewing`).
+/// A lower third that comes of what's on the picture: the mystery ship's, once it has its sample; the mug's, while the skater
+/// drinks what the urine processor's distilling (he says when: skate/'s `brewing`); and his waving at the station as it goes over the
+/// house of whoever's watching (`waving`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Caption {
     Ufo,
     Brew,
+    Wave,
+    /// Earth's in front of the Sun: some of it, or all.
+    Eclipse(bool),
 }
 
 impl Caption {
@@ -66,6 +70,8 @@ impl Caption {
         match self {
             Caption::Ufo => t::UFO.t(),
             Caption::Brew => t::BREW.t(),
+            Caption::Wave => t::WAVE_BACK.t(),
+            Caption::Eclipse(all) => if all { t::ECLIPSE_ALL.t() } else { t::ECLIPSE_SOME.t() },
         }
     }
 }
@@ -265,6 +271,11 @@ pub(crate) fn processor_word(state: u32) -> Option<t::Id> {
 pub(crate) fn time_of_day(clock: i64) -> String {
     let m = clock.rem_euclid(86_400) / 60;
     format!("{:02}:{:02}", m / 60, m % 60)
+}
+
+/// That there's an eclipse over the park next, which begins `clock` seconds into the day.
+pub(crate) fn eclipse_card(clock: i64) -> Card {
+    Card { kicker: Some(t::AT.with(&[("time", &time_of_day(clock))])), line: t::ECLIPSE_NEXT.t().into(), bug: false }
 }
 
 fn card(line: String) -> Card {
@@ -495,11 +506,11 @@ mod tests {
     fn the_ships_and_the_mugs_lower_thirds_fit_the_smallest_band_in_every_language() {
         // A lower third's words begin two dots in: fifteen letters fit a picture 64 wide, sixteen don't.
         for l in 0..crate::lang::LANGUAGES.len() {
-            for id in [t::UFO, t::BREW] {
+            for id in [t::UFO, t::BREW, t::WAVE_BACK, t::ECLIPSE_SOME, t::ECLIPSE_ALL, t::ECLIPSE_NEXT] {
                 assert!(super::super::look::text_width(id.of(l), 1) + 2 <= 64, "{}: {}", crate::lang::LANGUAGES[l].code, id.of(l));
             }
         }
-        assert_eq!([Caption::Ufo, Caption::Brew].map(Caption::line), [t::UFO.t(), t::BREW.t()]);
+        assert_eq!([Caption::Ufo, Caption::Brew, Caption::Wave].map(Caption::line), [t::UFO.t(), t::BREW.t(), t::WAVE_BACK.t()]);
     }
 
     #[test]

@@ -4,5 +4,6 @@
 #![windows_subsystem = "windows"]
 
 fn main() {
+    pms::rehearsal::if_asked();
     pms::studio::main();
 }

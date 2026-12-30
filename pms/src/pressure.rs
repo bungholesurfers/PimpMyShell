@@ -1,12 +1,12 @@
-//! Whether the machine is short of memory or video memory, or somebody's playing a game (games.rs), for what can get out of the way
-//! when it is. A thread of its own takes a
-//! reading now and then: it isn't short until it has stayed short, or fine until it has stayed fine, so nothing comes and goes.
+//! Whether the machine is short of memory or video memory, somebody's playing a game (games.rs), or other programs want the PC
+//! (others.rs), for what can get out of the way when it is. A thread of its own takes a reading now and then: it isn't short until it
+//! has stayed short, or fine until it has stayed fine, so nothing comes and goes.
 //!
 //! Memory is short when either what's in use or what's committed nears what there is. Video memory goes by the adapters big enough
 //! to matter, and an adapter that's gone is simply no longer read: a GPU coming out isn't a shortage, and nobody's told it is.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIFactory1};
@@ -14,12 +14,17 @@ use windows::Win32::System::Performance::{PDH_HCOUNTER, PDH_HQUERY, PdhAddEnglis
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows_core::{PCWSTR, w};
 
+use crate::others::{Ease, Processors, Seen, Way};
+
 /// Percent of memory, in use or committed, that's short, and that's fine again.
 const RAM_SHORT: u32 = 90;
 const RAM_FINE: u32 = 80;
-/// Percent of an adapter's dedicated memory.
-const VRAM_SHORT: u32 = 69;
-const VRAM_FINE: u32 = 60;
+/// Percent of an adapter's dedicated memory: when the TwaTVs' streams come as small as they come, so that they take next to none of it;
+/// and when there's so little left that they stop.
+const VRAM_LOW: u32 = 69;
+const VRAM_LOW_FINE: u32 = 60;
+const VRAM_SHORT: u32 = 92;
+const VRAM_FINE: u32 = 84;
 const STAYS_SHORT: Duration = Duration::from_secs(10);
 const STAYS_FINE: Duration = Duration::from_secs(60);
 const READ_EVERY: Duration = Duration::from_secs(5);
@@ -37,14 +42,14 @@ pub struct Pressure {
     pub game: bool,
     /// A window covers the taskbar, so nothing on it can be seen (the daemon looks, every second: games::taskbar_covered).
     pub hidden: bool,
+    /// How far what's only there to be looked at makes way for other programs. (For one that's in front, only if the settings say so.)
+    pub way: Way,
 }
 
 impl Pressure {
-    /// Why a Twatch TV's player has to go, which takes memory of both kinds.
+    /// Why a Twatch TV's player has to go, which takes memory of both kinds. Not for a game: it makes way for that (`way`).
     pub fn twatch(self) -> Option<&'static str> {
-        if self.game {
-            Some("GAME ON")
-        } else if self.vram {
+        if self.vram {
             Some("VRAM PRESSURE")
         } else if self.ram {
             Some("RAM PRESSURE")
@@ -63,16 +68,36 @@ const RAM: u8 = 1;
 const VRAM: u8 = 2;
 const GAME: u8 = 4;
 static NOW: AtomicU8 = AtomicU8::new(0);
+/// How far to make way (`Way::number`), as it's been worked out here or, in the studio, as the daemon said.
+static WAY: AtomicU8 = AtomicU8::new(0);
+/// Whether anything makes way for what's in front (`rest_for_games`).
+static FOR_GAMES: AtomicBool = AtomicBool::new(true);
 
-/// What's short right now. `PMS_PRESSURE` says so instead, as "ram", "vram", "game" or any of them, or a file saying that, for trying
-/// it on a PC with plenty, or with no game.
+/// What the settings say about making way for games.
+pub fn follow(rest_for_games: bool) {
+    FOR_GAMES.store(rest_for_games, Ordering::Relaxed);
+}
+
+/// How far to make way, just now.
+pub fn way() -> Way {
+    now().way
+}
+
+/// The daemon's said how far to: for the studio, which doesn't look for itself.
+pub fn told(way: Way) {
+    WAY.store(way.number(), Ordering::Relaxed);
+}
+
+/// What's short right now. `PMS_PRESSURE` says so instead, as "ram", "vram", "game", "behind", "small" or any of them, or a file saying
+/// that, for trying it on a PC with plenty, or with no game.
 pub fn now() -> Pressure {
     if let Ok(asked) = std::env::var("PMS_PRESSURE") {
         let asked = std::fs::read_to_string(&asked).unwrap_or(asked);
-        return Pressure { ram: asked.replace("vram", "").contains("ram"), vram: asked.contains("vram"), game: asked.contains("game"), hidden: false };
+        let way = if asked.contains("small") { Way::Small } else if asked.contains("behind") { Way::Behind } else { Way::Clear };
+        return Pressure { ram: asked.replace("vram", "").contains("ram"), vram: asked.contains("vram"), game: asked.contains("game"), hidden: false, way };
     }
     let bits = NOW.load(Ordering::Relaxed);
-    Pressure { ram: bits & RAM != 0, vram: bits & VRAM != 0, game: bits & GAME != 0, hidden: false }
+    Pressure { ram: bits & RAM != 0, vram: bits & VRAM != 0, game: bits & GAME != 0, hidden: false, way: Way::of(WAY.load(Ordering::Relaxed)) }
 }
 
 /// One thing that can be short.
@@ -181,7 +206,8 @@ impl Drop for Vram {
 pub fn start() {
     // Started again should it panic: the TVs and the console go by what it reads.
     let _ = crate::crash::keep_running("pressure", || false, || {
-        let (mut ram, mut vram) = (Gate::default(), Gate::default());
+        let (mut ram, mut vram, mut vram_low, mut vram_lower) = (Gate::default(), Gate::default(), Gate::default(), Gate::default());
+        let (mut processors, mut ease, mut way) = (Processors::default(), Ease::default(), Way::Clear);
         let mut found: Option<(Instant, HashMap<String, u64>, Option<Vram>)> = None;
         let mut was = 0;
         let mut games = crate::games::Watch::default();
@@ -196,7 +222,31 @@ pub fn start() {
             let vram_level = found.as_ref().and_then(|(_, list, counter)| fullest(list, &counter.as_ref()?.read()?));
             let ram_level = ram_level();
             let (ram_short, vram_short) = (ram.step(ram_level, RAM_SHORT, RAM_FINE, now), vram.step(vram_level, VRAM_SHORT, VRAM_FINE, now));
-            let game = games.step(now);
+            let (low, lower) = (vram_low.step(vram_level, VRAM_LOW, VRAM_LOW_FINE, now), vram_lower.step(vram_level, VRAM_FINE, VRAM_LOW, now));
+            let front = games.step(now);
+            let game = front.game;
+            let for_games = FOR_GAMES.load(Ordering::Relaxed);
+            let seen = Seen { front: if for_games { front.draws } else { 0.0 }, card: front.card, processors: processors.others(), ours_in_front: front.ours };
+            // What's being watched in Twaterama is likely what's filling it: that's let go on for longer.
+            let makes = ease.step(seen, now).max(if low && !front.ours || lower { Way::Small } else { Way::Clear });
+            WAY.store(makes.number(), Ordering::Relaxed);
+            if makes != way {
+                way = makes;
+                // What's in front is nobody's business, the log's least of all: only how much of the PC it has.
+                let part = |of: f32| (of * 100.0).round();
+                crate::log(format!(
+                    "making way: {} (what's in front has {}% of the graphics card's 3D engine, all together {}%; other programs {}% of the processors; {})",
+                    match way {
+                        Way::Clear => "no more, nobody needs it",
+                        Way::Behind => "others go first",
+                        Way::Small => "others go first, and the streams come as small as they come",
+                    },
+                    part(seen.front),
+                    part(seen.card),
+                    part(seen.processors),
+                    vram_level.map_or_else(|| "video memory unknown".to_string(), |l| format!("{l}% of the video memory in use")),
+                ));
+            }
             let bits = if ram_short { RAM } else { 0 } + if vram_short { VRAM } else { 0 } + if game { GAME } else { 0 };
             NOW.store(bits, Ordering::Relaxed);
             if (bits ^ was) & GAME != 0 {
@@ -276,5 +326,6 @@ mod tests {
         assert_eq!(vram.console(), None, "the console doesn't use the GPU");
         assert_eq!(ram.console(), Some("RAM PRESSURE"));
         assert_eq!(Pressure::default().twatch(), None);
+        assert_eq!(Pressure { game: true, way: Way::Small, ..Default::default() }.twatch(), None, "for a game they come smaller, and stop only with the memory gone");
     }
 }

@@ -12,12 +12,13 @@
 //! The relay's talk with the process that started it, a line at a time: it says `port <n>` once it's listening, then
 //! `socket <id>` for each connection; it's answered `socket <id> <WSAPROTOCOL_INFOW in hexadecimal>`, or `socket <id> none`.
 
-use std::io::{BufRead, Write};
+use std::io::Write;
 use std::net::{TcpStream, ToSocketAddrs};
 use std::os::windows::io::AsRawSocket;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::pipes::{Few, next_line};
 use crate::sandbox::Helper;
 
 /// sizeof(WSAPROTOCOL_INFOW).
@@ -94,12 +95,21 @@ fn relay_port(helper: Helper, what: crate::net::Use, container: &pms_spawn::Cont
     // Its asks, answered as they come, each on a thread of its own: a proxy that's slow to answer holds up only its own.
     let answers = Arc::new(Mutex::new(stdin));
     std::thread::spawn(move || {
-        let mut lines = std::io::BufReader::new(stdout).lines();
-        let _ = first.send(lines.next());
-        for line in lines.map_while(Result::ok) {
-            let Some(id) = line.strip_prefix("socket ").map(str::to_string) else { continue };
+        let mut said = std::io::BufReader::new(stdout);
+        let _ = first.send(next_line(&mut said).flatten());
+        let connecting = Few::new(crate::fetch::CONNECTING);
+        while let Some(line) = next_line(&mut said) {
+            let Some(id) = line.as_deref().and_then(|l| l.strip_prefix("socket ")).map(str::to_string) else { continue };
+            // With as many under way as there may be, whoever asked waits for one that's done.
+            let one = loop {
+                match connecting.another() {
+                    Some(one) => break one,
+                    None => std::thread::sleep(Duration::from_millis(50)),
+                }
+            };
             let answers = answers.clone();
             std::thread::spawn(move || {
+                let _one = one;
                 let said = match connected(pid, what) {
                     Ok(hex) => format!("socket {id} {hex}\n"),
                     Err(e) => {
@@ -114,7 +124,7 @@ fn relay_port(helper: Helper, what: crate::net::Use, container: &pms_spawn::Cont
         }
     });
     let port: u16 = match said_first.recv_timeout(START_PATIENCE) {
-        Ok(Some(Ok(line))) => match line.strip_prefix("port ").and_then(|p| p.parse().ok()) {
+        Ok(Some(line)) => match line.strip_prefix("port ").and_then(|p| p.parse().ok()) {
             Some(port) => port,
             None => {
                 child.kill();

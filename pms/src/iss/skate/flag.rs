@@ -365,7 +365,7 @@ mod tests {
 
     /// The camera from his spot, on a picture of `sc`'s size.
     fn camera(sc: &Sc) -> Cam {
-        super::super::cam::View::home().cam(sc)
+        super::super::cam::View::home(0.0).cam(sc)
     }
 
     /// The flag alone against the night, as the program's camera has it from his spot at `t` seconds: on a set `w` by `h`, or

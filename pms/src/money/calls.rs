@@ -285,6 +285,10 @@ pub(super) fn headlines(snap: &Snapshot, seed: u32) -> Vec<String> {
     let flashes = [t::FLASH_1, t::FLASH_2, t::FLASH_3, t::FLASH_4, t::FLASH_5, t::FLASH_6, t::FLASH_7, t::FLASH_8, t::FLASH_9, t::FLASH_10, t::FLASH_11, t::FLASH_12];
     let from = seed as usize % flashes.len();
     out.extend((0..4).map(|k| flashes[(from + k) % flashes.len()].t().to_string()));
+    // The PC's own programs' deals among them, every other one from the second.
+    for (k, deal) in super::takeover::headlines(&snap.deals).into_iter().enumerate() {
+        out.insert((1 + 2 * k).min(out.len()), deal);
+    }
     out
 }
 

@@ -885,14 +885,15 @@ pub(super) fn chip_width(chip: &look::Chip, words: &str, d: i64, cap: f32) -> i6
 pub(super) type Laid = Vec<(usize, String, i64)>;
 
 /// Where each reading goes across `room` pixels, at `d` dots, as look.rs's `line_up` does it on the set: all in full if they fit,
-/// else short where they can be; else short and the letters a tenth or a fifth smaller; else without the time, as small as it
-/// takes; else none. How tall the letters are, and each reading.
+/// else short where they can be; else short and the letters a tenth or a fifth smaller; else without anybody's miles; else without the
+/// time, as small as it takes; else none. How tall the letters are, and each reading.
 pub(super) fn line_up(chips: &[look::Chip], d: i64, room: i64) -> Option<(f32, Laid)> {
     let full = 5.0 * d as f32 * 0.84;
-    let tries = [(1.0, false, true), (1.0, true, true), (0.9, true, true), (0.8, true, true), (1.0, true, false), (0.9, true, false), (0.8, true, false)];
-    tries.into_iter().find_map(|(k, short, time)| {
+    let sizes = |short, miles, time| [1.0f32, 0.9, 0.8].map(|k| (k, short, miles, time));
+    let tries = [(1.0, false, true, true)].into_iter().chain(sizes(true, true, true)).chain(sizes(true, false, true)).chain(sizes(true, false, false));
+    tries.into_iter().find_map(|(k, short, miles, time)| {
         let cap = full * k;
-        let said: Vec<(usize, String)> = chips.iter().enumerate().filter(|(_, c)| time || c.stat != look::Stat::Signal).map(|(i, c)| (i, if short { c.short.clone().unwrap_or_else(|| c.full.clone()) } else { c.full.clone() })).collect();
+        let said: Vec<(usize, String)> = chips.iter().enumerate().filter(|(_, c)| (time || c.stat != look::Stat::Signal) && (miles || c.stat != look::Stat::Miles)).map(|(i, c)| (i, if short { c.short.clone().unwrap_or_else(|| c.full.clone()) } else { c.full.clone() })).collect();
         let gap = GAP * d;
         let wide: i64 = said.iter().map(|(i, w)| chip_width(&chips[*i], w, d, cap)).sum::<i64>() + gap * (said.len() as i64 - 1).max(0) + 2 * d;
         (wide <= room && !said.is_empty()).then(|| {
@@ -961,6 +962,16 @@ fn icon(p: &mut Paint, stat: look::Stat, st: &look::Stats, (x, y): (f32, f32), s
                 let col = if on { [255, 255, 255] } else { [96, 100, 116] };
                 pillow(p, bb, u, col, |fx, fy| sd_box(fx, fy, bb, u * 0.35));
             }
+        }
+        look::Stat::Miles => {
+            // The member's card, in the color of its tier.
+            let c = crate::shop::tier(st.miles.unwrap_or(0)).2;
+            let card = [x + 0.3 * u, y + 1.8 * u, x + 9.7 * u, y + 8.4 * u];
+            pillow(p, b, u * 1.6, c, |fx, fy| sd_box(fx, fy, card, u * 1.0));
+            each_in(p, b, 1.0, |p, px, py, fx, fy| {
+                let band = (0.5 - sd_box(fx, fy, [card[0], y + 3.4 * u, card[2], y + 4.9 * u], 0.0)).clamp(0.0, 1.0);
+                over(p, px, py, [40.0, 34.0, 26.0], band * 0.85);
+            });
         }
         look::Stat::Flush => {
             // The loo: its tank behind, its bowl round in front.

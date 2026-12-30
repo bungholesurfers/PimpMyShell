@@ -10,16 +10,21 @@
 //!   pms sandbox off              take every helper's sandbox down, and give PimpMyShell's folder back as it was (the
 //!                                uninstaller runs this)
 //!   pms rock remove              take ROCK's data away, as fetched, but not its saved games (the uninstaller runs it)
+//!   pms versions remove          take away the versions that came by themselves, leaving the installed one (the uninstaller runs it)
 //!   pms gui [file]               settings window (edits the config live)
 //!   pms bump [<name>|next] [<tv>]
 //!                                one of Number One's bumps on TV channel 37, now: ident-tumble, homage-orbit and so on (or
 //!                                just tumble, orbit), a show (news, metal, throne, crib), or the next of them all; on the
 //!                                TV called <tv>, or every TV
-//!   pms twaterama                Twaterama opened on the TwaTVs that are playing, or left if it's open (as its keys do)
+//!   pms twaterama                Twaterama opened on the TwaTVs that are playing; or minimized if it's open, or brought back (as its keys do)
 //!   pms attract [<tv>]           ATTRACT's key on the PIMPBOX card, pressed: on, or off (on the TV called <tv>, or the first)
 //!   pms attract key [<number>]   a key at the PIMPBOX's game, as if pressed at its window (the game's number for it: Enter,
 //!                                13, unless it's said), for trying what playing does to ATTRACT
-//!   pms card standard|pimped|ptv-fill|ptv-drain
+//!   pms cable-guy                has the daemon pretend the internet's out for 40 seconds, for the cable guy to come on the TVs
+//!   pms crab                     has channel 3's crab climb out of the TV, for a walk on the taskbar
+//!   pms microwave [<time>|away]  puts the microwave on the taskbar: on for 90 (seconds), 2:30 or 5m, or put away
+//!   pms midnight                 has Captain Midnight break into the TVs, about something made up (another each time)
+//!   pms card standard|pimped|ptv-fill|ptv-drain|ptv-over
 //!                                a sample notification card of that kind in the taskbar, now, as the settings' Test buttons show:
 //!                                the plain one, the gold one, PTV's "somebody went" and PTV's "tank flushed"; the daemon shows it
 //!   pms autostart on [file]|off|status
@@ -97,7 +102,7 @@ fn demo(which: Option<&str>) -> Result<()> {
     let result = daemon::run(&path);
     let _ = std::fs::remove_file(&path);
     if was_running {
-        std::process::Command::new(std::env::current_exe()?.with_file_name("pmsd.exe")).spawn()?;
+        std::process::Command::new(pms::versions::pmsd()?).spawn()?;
     }
     Ok(result?)
 }
@@ -110,21 +115,38 @@ fn main() {
 }
 
 fn run() -> Result<()> {
+    pms::rehearsal::if_asked();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let arg = |i: usize| args.get(i).map(String::as_str);
+    // The version that runs may be in a folder of its own (versions.rs): its command line is the one that knows it. But what the installer
+    // asks for is done here, whatever's in there.
+    if !matches!(arg(0), Some("daemon" | "sandbox" | "rock" | "autostart" | "versions"))
+        && let Some(theirs) = pms::versions::in_place_of_ours("pms.exe")
+        && let Ok(status) = std::process::Command::new(theirs).args(&args).status()
+    {
+        std::process::exit(status.code().unwrap_or(1));
+    }
     match arg(0) {
         None => repl(),
         Some("inject") => pms::inject().map(|s| println!("{s}")).map_err(Into::into),
         Some("layout") if arg(1) == Some("watch") => watch_layout(),
         Some("meters") if args.len() == 2 && std::path::Path::new(&args[1]).is_file() => pms::meters::run(&args[1]).map_err(|e| pms::problem::Problem::of(std::path::Path::new(&args[1]), &e).words().into()),
         Some("restart-explorer") => pms::explorer::ask().map_err(Into::into),
-        Some("daemon") if arg(1) == Some("stop") => daemon::stop().map(|s| println!("{s}")).map_err(Into::into),
+        Some("daemon") if arg(1) == Some("stop") => daemon::stop_for_good(|| println!("it isn't answering; it's ended in {} s if it hasn't stopped by then", pms::daemon::ENDED_IN.as_secs()))
+            .map(|how| println!("{}", if how == daemon::Stopped::Ended { "the daemon wasn't answering, and was ended; the taskbar's as Windows has it" } else { "the daemon stopped" }))
+            .map_err(Into::into),
         Some("sandbox") if arg(1) == Some("off") => pms::sandbox::take_all_down().map(|()| println!("every sandbox is taken down")).map_err(Into::into),
         Some("rock") if arg(1) == Some("remove") => pms::rock::remove().map(|()| println!("ROCK's data is removed; its saved games stay")).map_err(Into::into),
+        // For the uninstaller: the versions that came by themselves, and what's kept to go back with.
+        Some("versions") if arg(1) == Some("remove") => pms::unpack::remove_all(&pms::config::default_path()).map(|()| println!("only the installed version is left")).map_err(Into::into),
         Some("demo") => demo(arg(1)),
         Some("twaterama") => pms::twatch::ask_twaterama().map(|()| println!("Twaterama: asked")).map_err(Into::into),
         Some("bump") => pms::iss::bump_now(arg(1), arg(2)).map(|s| println!("{s}")).map_err(Into::into),
         Some("attract") => pms::tv::attract_by_hand(arg(1), arg(2)).map(|s| println!("{s}")).map_err(Into::into),
+        Some("cable-guy") => pms::outage::ask_daemon().map(|()| println!("asked the daemon for the cable guy")).map_err(Into::into),
+        Some("crab") if arg(1).is_none() => pms::crab::ask_daemon().map(|()| println!("asked the daemon to let the crab out")).map_err(Into::into),
+        Some("microwave") => pms::microwave::ask_daemon(arg(1).unwrap_or_default()).map(|()| println!("asked the daemon")).map_err(Into::into),
+        Some("midnight") => pms::trouble::ask_daemon().map(|()| println!("asked the daemon for Captain Midnight")).map_err(Into::into),
         Some("card") => match arg(1).and_then(pms::notices::Sample::from_name) {
             Some(kind) => daemon::sample_card(kind).map(|s| println!("{s}")).map_err(Into::into),
             None => Err(format!("pms card {}", pms::notices::Sample::ALL.map(|kind| kind.name()).join("|")).into()),

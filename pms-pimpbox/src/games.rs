@@ -844,7 +844,8 @@ mod tests {
     #[test]
     fn rock_stays_in_software_for_a_week_only_after_the_second_fall() {
         let home = Home::new("second");
-        let marks = drivers();
+        // Not this PC's own: one with no display adapter has none, and nothing to tell other drivers by.
+        let marks = "2222222222222222".to_string();
         let now = now();
         let earlier = Remembered { since: now - 3 * 24 * 3600, sandboxed: true, drivers: marks.clone(), why: "it fell over before its first picture".into(), first: None, console: Some((1, 1)) };
         // A first fall more than a week ago, or with other drivers, or out of the sandbox, doesn't count.

@@ -313,8 +313,8 @@ fn seen_in(ctx: &Ctx, rig: &pms_draw::solid::Rig, v: V3, n: V3, o: V3, base: f32
         gleam(-2.0 * (1.0 - dot(r, d)) / w, k * rad * rad / w)
     };
     let earth = lobe(rig.keys[1].0, EARTH_R, rig.keys[1].1 / 0.42);
-    // The Sun as bright as it is: what it gives a face square to it, all of it in so small a piece of the sky.
-    let sun = lobe(rig.keys[0].0, SUN_R, rig.keys[0].1 * 255.0 / (SUN_R * SUN_R));
+    // The Sun as bright as a camera sees it in each pane that shows it.
+    let sun = lobe(rig.keys[0].0, SUN_R, rig.keys[0].1 * 255.0 * panes().glare);
     [c[0] + EARTH_SEEN[0] * earth + sun, c[1] + EARTH_SEEN[1] * earth + sun, c[2] + EARTH_SEEN[2] * earth + sun]
 }
 

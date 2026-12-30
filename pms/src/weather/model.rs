@@ -131,6 +131,9 @@ pub struct Weather {
     /// The place's own offset from UTC, in seconds, as the forecast has it (-28800 for a place eight hours behind): for saying its
     /// hours and days as they are there, which needn't be where the PC is. 0 until a forecast's said.
     pub utc_offset: i32,
+    /// The space station's next pass over the place worth going out for, if there's one in the next day or so (iss/passes.rs), and
+    /// when that was said: kept with the weather, so that the set and its feed say the same of it at the same moment.
+    pub over: Option<(crate::iss::passes::Pass, i64)>,
 }
 
 impl Weather {
@@ -187,6 +190,7 @@ impl Weather {
                 Period { name: "Tonight".into(), text: "Showers likely after midnight. Low around 47. Chance of precipitation is 60%.".into() },
             ],
             utc_offset: -8 * 3600,
+            over: Some((crate::iss::passes::Pass { begins: NOON + 7 * 3600 + 42 * 60, highest: NOON + 7 * 3600 + 44 * 60 + 40, ends: NOON + 7 * 3600 + 47 * 60, from: 293.0, facing: 20.0, to: 98.0, high: 71.0 }, NOON)),
         }
     }
 }

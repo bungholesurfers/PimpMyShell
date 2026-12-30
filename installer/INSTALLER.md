@@ -25,6 +25,8 @@ The wizard is dark whatever Windows is set to. Behind every page is the settings
 
 Before copying files it asks a running daemon to stop (which puts the stock taskbar back), then closes any that are left, and the settings window too. A silent install (an update) starts the daemon again if it had been running, and the settings if they were open. Settings that close themselves to install an update pass `/SETTINGS=1`, because the installer can't see them by then.
 
+Over an installed copy, it first keeps a copy of that version's files in its own temporary folder. If it can't (the disk is full, or something has one of them locked), it stops there, with nothing replaced. If the install fails or is cancelled after that, it puts them all back. Either way it starts again what it had stopped, and opens settings that had closed for it. It copies, and puts back, only the files it installs itself or takes away, by their names (`IsOurs`, which `cargo xtask check` holds against `[Files]` and `[InstallDelete]`). Only Setup being ended half way (Task Manager, a power cut) can still leave some files of each version: running it again puts that right.
+
 The config, `%APPDATA%\PimpMyShell\pms.toml` (only what the user changed, on top of the shipped defaults; roaming; before 0.1.3 it was in `%LOCALAPPDATA%\PimpMyShell`, and one there moves over the first time), belongs to the user: the daemon writes the example there the first time, if there's none, and the uninstaller leaves it. The logs and the machine's own notes stay in `%LOCALAPPDATA%\PimpMyShell`. Uninstalling also removes the Run value (whichever of them wrote it) and Task Manager's on/off mark for it.
 
 A development build (run from `target\release`) and an installed copy can live side by side, but only one daemon at a time. If autostart was switched on from a development build, installing with the task ticked points it at the installed copy.
@@ -50,15 +52,29 @@ cargo run --release -p pms-release -- keygen C:\somewhere\safe\pms-release.key
 
 That writes the secret half to the file and prints the public half: put it in `PUBLIC_KEYS`. Until there is one, the updater refuses every manifest. Keep the secret out of the repository: whoever holds it can ship updates every installed copy will take.
 
+### One-time: the approval key
+
+A version only installs itself, for those who've switched that on, once it's been approved with a second key, which GitHub never has. In a terminal window of your own:
+
+```
+cargo xtask approval-key C:\somewhere\safe\pms-approval-key.txt
+```
+
+It asks for a passphrase, writes the key to the file, sealed with it, and prints the public half: put that in `APPROVAL_KEYS` in `pms/src/signing.rs`. Until there is one, the setting isn't shown and nothing installs itself. Keep the file on a USB stick, off the PC that tries releases till the moment of signing, with a copy somewhere else, and the passphrase somewhere that's neither. With either lost, no more versions can be approved with it, so they go back to being clicked; make a new key, and it counts for whoever has the version that names it.
+
 ### Each release
 
 1. Bump `version` in the root `Cargo.toml`'s `[workspace.package]`.
 2. `cargo xtask check`; if the code changed much since the kept profile, `cargo xtask pgo` and commit `pgo\pms.profdata`.
 3. Push the tag `vVERSION`. The release workflow (`.github/workflows/release.yml`) builds with the kept profile (or
    fat LTO without one), packs the installer and a portable zip, signs the manifest with the repository secret
-   `PMS_UPDATE_KEY` (the secret, in hex), adds `SHA256SUMS.txt`, and drafts the release.
-4. Publish the draft.
-5. Once it's proved itself, put `vVERSION` in `update/stable.txt` (see `update/README.md`).
+   `PMS_UPDATE_KEY` (the secret, in hex), has GitHub attest that it built them and of which commit, adds `SHA256SUMS.txt`, and
+   drafts the release.
+4. Before it's run anywhere, `cargo xtask approve --check VERSION` (no key needed): that the draft's files came out of this
+   workflow, of the commit the tag is here. It leaves the installer it checked in `target\checked`: that's the one to install.
+   Publish the draft.
+5. Try it. Once it's proved itself, approve it to install itself, if it's to: `cargo xtask approve VERSION C:\somewhere\safe\pms-approval-key.txt`. That fetches the published release (with `gh`), checks its attestation again, that the release key signed it, that every file in the zip is as its list says, that the tag on GitHub is the commit it is here, and that all of it is, to the byte, the copy you tried (the installed one, or the folder named after the key's file), shows it, asks for the passphrase, and writes `update/vVERSION.sig`. An approval can't be taken back, only followed by a newer version; on the latest channel it counts as soon as it's on `main`.
+6. Put `vVERSION` in `update/stable.txt` and commit both (see `update/README.md`). Without the `.sig`, it's offered, and installs once it's clicked.
 
 A release can also be made by hand from a local build: `cargo xtask installer --pgo`, then
 
@@ -71,5 +87,7 @@ and a release tagged `vVERSION` with the three files from `target\installer` (pu
 workflow, which would then try to draft the same release).
 
 ### Trying it without publishing
+
+For versions that install themselves, `cargo run --release -p pms --features trial --example switching_drill` is the drill: a stand-in killed at any moment, over and over. With `-- release FOLDER ZIP VERSION OUT` it signs a real build for a copy built with `--features trial` to take.
 
 Set `PMS_UPDATE_SOURCE` to a folder holding `stable.txt` (and `latest.txt`, for the latest channel), the installer, its manifest and signature, side by side, and start the settings or the daemon from that environment: the updater reads the folder instead of GitHub, and does everything else the same (so only an installed copy downloads).

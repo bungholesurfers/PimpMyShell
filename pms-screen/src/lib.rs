@@ -31,7 +31,7 @@ const SLOTS: usize = 3;
 const SLOT_BYTES: usize = (MAX_SIDE * MAX_SIDE * 4) as usize;
 const PIXELS_AT: usize = 4096;
 const BYTES: usize = PIXELS_AT + SLOTS * SLOT_BYTES;
-const MAGIC: u32 = u32::from_le_bytes(*b"PMS9");
+const MAGIC: u32 = u32::from_le_bytes(*b"PMSA");
 /// As much as a screen can say about itself, in the room before the pixels.
 const INFO_BYTES: usize = 3072;
 
@@ -91,6 +91,10 @@ struct Header {
     /// How far the Media Pimper card's picture has been dragged across and down, in pixels, and its wheel turned, since the writer
     /// last took them (`look`); and how far it's been dragged with the other button held (`slide`).
     look: [AtomicI32; 5],
+    /// The Media Pimper in a window of its own, rather than a card beside the remote: when whoever keeps the window last said there
+    /// is one (`in_a_window`, ms since 1970), and where on the screen the card was as it was asked for (`card_at`).
+    windowed: AtomicU64,
+    card_at: [AtomicI32; 2],
 }
 
 // The header has to fit in the room before the pixels.
@@ -99,6 +103,11 @@ const _: () = assert!(size_of::<Header>() <= PIXELS_AT);
 /// The biggest of a writer's own pictures (`publish_own`), in pixels: a console's game's, or a capture of its 480 lines.
 pub const OWN_MOST: (usize, usize) = (640, 480);
 const OWN_SLOT_BYTES: usize = OWN_MOST.0 * OWN_MOST.1 * 4;
+
+/// Whether a picture of `across` by `down` pixels goes in `room` bytes, whatever the sizes: the other end may have written them.
+fn fits(across: usize, down: usize, room: usize) -> bool {
+    across.saturating_mul(down).saturating_mul(4) <= room
+}
 
 /// A screen's part of a surface that several screens' video is on (`offer_surface_part`), in the surface's pixels: where it
 /// is, how big, and how big the whole surface is.
@@ -115,7 +124,8 @@ pub struct Part {
 impl Part {
     /// Whether it's a part of anything: it has a size, and it's inside the surface.
     pub fn is_one(&self) -> bool {
-        self.width > 0 && self.height > 0 && self.left + self.width <= self.across && self.top + self.height <= self.down
+        let inside = |from: u32, long: u32, whole: u32| long > 0 && from.checked_add(long).is_some_and(|end| end <= whole);
+        inside(self.left, self.width, self.across) && inside(self.top, self.height, self.down)
     }
 }
 
@@ -175,14 +185,18 @@ pub enum Button {
     Twaterama,
     /// What a Twatch TV's showing, on Twitch, in the browser.
     TwitchPage,
+    /// The Media Pimper, in a window of its own that stays: its card's pin.
+    PimperWindow,
 }
 
 /// The channels there are, and what a remote calls them.
-pub const CHANNELS: [(u32, &str); 8] = [(2, "TEST CARD"), (3, "CRAB"), (4, "STATIC"), (5, "THC"), (ISS_CHANNEL, "NUMBER ONE"), (GAME_CHANNEL, "PIMPBOX"), (401, "P&D"), (1295, "MIDNIGHT")];
+pub const CHANNELS: [(u32, &str); 10] = [(1, "PH1"), (2, "TEST CARD"), (3, "CRAB"), (4, "STATIC"), (5, "THC"), (ISS_CHANNEL, "NUMBER ONE"), (SHOP_CHANNEL, "H$N"), (GAME_CHANNEL, "PIMPBOX"), (401, "P&D"), (1295, "MIDNIGHT")];
 /// The console's channel. It was 6, until Number One came.
 pub const GAME_CHANNEL: u32 = 304;
 /// Number One: the ISS's urine tank.
 pub const ISS_CHANNEL: u32 = 37;
+/// H$N, the shopping channel.
+pub const SHOP_CHANNEL: u32 = 99;
 /// Asked for as a channel (`tune`), one of Number One's bumps: on its channel, now. This, plus which (as the daemon's
 /// `iss::bumps::Kind::ALL` has them); or `BUMP_ANY`, the next of all of them.
 pub const BUMP: u32 = 0x4000_0000;
@@ -204,6 +218,105 @@ const PRETEND_END: u32 = PRETEND + 0x100;
 /// the pretending, below `BUMP`.
 pub const SKY: u32 = PRETEND_END;
 const SKY_END: u32 = SKY + 0x100;
+/// Asked for as a channel (`tune`), one of channel 1's keys for whatever's playing the music (`Deck`): this, plus which. Above the
+/// sky's, below `BUMP`.
+pub const DECK: u32 = SKY_END;
+const DECK_END: u32 = DECK + 0x100;
+/// Asked for as a channel (`tune`), one of the microwave's keys (`OvenKey`): this, plus which. Above channel 1's, below `BUMP`.
+pub const OVEN: u32 = DECK_END;
+const OVEN_END: u32 = OVEN + 0x100;
+/// Asked for as a channel (`tune`), one of the shopping channel's keys (`Till`): this, plus which. Above the microwave's, below `BUMP`.
+pub const TILL: u32 = OVEN_END;
+const TILL_END: u32 = TILL + 0x100;
+/// How long each of the microwave's keys with something's name on it is for, in seconds, in their order on its card.
+pub const OVEN_SECS: [u32; 6] = [150, 240, 420, 720, 1200, 1500];
+
+/// The microwave's keys.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum OvenKey {
+    Digit(u8),
+    /// One with something's name on it: which, in `OVEN_SECS`.
+    Preset(u8),
+    /// Half a minute more.
+    More,
+    Start,
+    Stop,
+    /// Put away, off the taskbar.
+    Away,
+}
+
+impl OvenKey {
+    /// As it's asked for, as a channel.
+    pub fn tune(self) -> u32 {
+        OVEN + match self {
+            OvenKey::Digit(d) => u32::from(d.min(9)),
+            OvenKey::Preset(n) => 0x10 + u32::from(n.min(0xF)),
+            OvenKey::More => 0x20,
+            OvenKey::Start => 0x21,
+            OvenKey::Stop => 0x22,
+            OvenKey::Away => 0x23,
+        }
+    }
+
+    /// The key a channel asked for is, if it's one.
+    pub fn from_tune(channel: u32) -> Option<OvenKey> {
+        if !(OVEN..OVEN_END).contains(&channel) {
+            return None;
+        }
+        Some(match channel - OVEN {
+            d @ 0..=9 => OvenKey::Digit(d as u8),
+            n @ 0x10..0x20 if (n - 0x10) < OVEN_SECS.len() as u32 => OvenKey::Preset((n - 0x10) as u8),
+            0x20 => OvenKey::More,
+            0x21 => OvenKey::Start,
+            0x22 => OvenKey::Stop,
+            0x23 => OvenKey::Away,
+            _ => return None,
+        })
+    }
+}
+
+/// The shopping channel's keys, for what's on it now: bought, or sent back. On another channel, either goes there.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Till {
+    Buy,
+    Return,
+}
+
+impl Till {
+    pub const ALL: [Till; 2] = [Till::Buy, Till::Return];
+
+    /// As it's asked for, as a channel.
+    pub fn tune(self) -> u32 {
+        TILL + self as u32
+    }
+
+    /// The key a channel asked for is, if it's one.
+    pub fn from_tune(channel: u32) -> Option<Till> {
+        (TILL..TILL_END).contains(&channel).then(|| Till::ALL.get((channel - TILL) as usize).copied()).flatten()
+    }
+}
+
+/// Channel 1's keys, for the player whose song it's showing: the one before, play or pause, and the next.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Deck {
+    Back,
+    Play,
+    Next,
+}
+
+impl Deck {
+    pub const ALL: [Deck; 3] = [Deck::Back, Deck::Play, Deck::Next];
+
+    /// As it's asked for, as a channel.
+    pub fn tune(self) -> u32 {
+        DECK + self as u32
+    }
+
+    /// The key a channel asked for is, if it's one.
+    pub fn from_tune(channel: u32) -> Option<Deck> {
+        (DECK..DECK_END).contains(&channel).then(|| Deck::ALL.get((channel - DECK) as usize).copied()).flatten()
+    }
+}
 
 /// Number One's card's keys for the skate park's sky and light: global illumination on or off (a setting); and, behind DEBOOG, a
 /// fake Sun of its own clock rather than the real one, that clock a lunar hour back or on (15 degrees of the Sun's way), slower
@@ -316,7 +429,7 @@ impl Pick {
 /// The channels whose picture a click pops out into a window of its own, on the desktop.
 pub const POPS_OUT: [u32; 1] = [GAME_CHANNEL];
 
-pub const BUTTONS: [Button; 31] = [
+pub const BUTTONS: [Button; 32] = [
     Button::ChannelUp,
     Button::ChannelDown,
     Button::Shuffle,
@@ -348,6 +461,7 @@ pub const BUTTONS: [Button; 31] = [
     Button::Crash,
     Button::Twaterama,
     Button::TwitchPage,
+    Button::PimperWindow,
 ];
 
 /// For what draws a screen, first thing: Windows keeps the pointer busy for seconds after a program starts, until it asks for its
@@ -806,6 +920,33 @@ impl Screen {
         self.poke();
     }
 
+    /// Says there's a window with the Media Pimper in it for this screen: said again and again while there is.
+    pub fn in_a_window(&self) {
+        self.header().windowed.store(now_ms(), Ordering::Relaxed);
+    }
+
+    /// Says there's none any more.
+    pub fn no_window(&self) {
+        self.header().windowed.store(0, Ordering::Relaxed);
+    }
+
+    /// Whether there's been one in the last `ms`.
+    pub fn windowed_within(&self, ms: u64) -> bool {
+        now_ms().saturating_sub(self.header().windowed.load(Ordering::Relaxed)) < ms
+    }
+
+    /// Where the Media Pimper's card is on the screen (its corner, in the screen's pixels), said as its window's asked for.
+    pub fn set_card_at(&self, x: i32, y: i32) {
+        for (at, v) in self.header().card_at.iter().zip([x, y]) {
+            at.store(v, Ordering::Relaxed);
+        }
+    }
+
+    pub fn card_at(&self) -> (i32, i32) {
+        let at = &self.header().card_at;
+        (at[0].load(Ordering::Relaxed), at[1].load(Ordering::Relaxed))
+    }
+
     /// How far the picture's been dragged, its wheel turned, and it's been dragged with the other button, since the last time this
     /// was called.
     pub fn take_look(&self) -> [i32; 5] {
@@ -956,7 +1097,7 @@ impl Screen {
     /// `shape` times as wide as it's tall. False if there's no room for it, or for one that big (`OWN_MOST`), or `pixels` is the
     /// wrong length.
     pub fn publish_own(&self, (across, down): (usize, usize), shape: f32, pixels: &[u32]) -> bool {
-        if !self.has_own() || across == 0 || down == 0 || across * down * 4 > self.own_room() || pixels.len() != across * down {
+        if !self.has_own() || across == 0 || down == 0 || !fits(across, down, self.own_room()) || pixels.len() != across * down {
             return false;
         }
         let h = self.header();
@@ -987,7 +1128,7 @@ impl Screen {
             let n = h.own_seq.load(Ordering::Acquire);
             let size = &h.own_sizes[(n % SLOTS as u64) as usize];
             let (across, down, shape) = (size[0].load(Ordering::Relaxed) as usize, size[1].load(Ordering::Relaxed) as usize, f32::from_bits(size[2].load(Ordering::Relaxed)));
-            if n == after || n == 0 || across == 0 || down == 0 || across * down * 4 > self.own_room() {
+            if n == after || n == 0 || across == 0 || down == 0 || !fits(across, down, self.own_room()) {
                 break;
             }
             out.resize(across * down, 0);
@@ -1018,6 +1159,16 @@ mod tests {
 
     fn unique(name: &str) -> String {
         format!("test-{name}-{}", std::process::id())
+    }
+
+    #[test]
+    fn a_picture_too_big_to_count_doesnt_fit() {
+        assert!(fits(OWN_MOST.0, OWN_MOST.1, OWN_SLOT_BYTES) && !fits(OWN_MOST.0 + 1, OWN_MOST.1, OWN_SLOT_BYTES));
+        // Sizes whose bytes come round to nothing, and to a few.
+        let most = u32::MAX as usize;
+        for (across, down) in [(1 << 31, 1 << 31), (most, most), (1 << 31, (1 << 31) + 1)] {
+            assert!(!fits(across, down, OWN_SLOT_BYTES), "{across} by {down}");
+        }
     }
 
     #[test]
@@ -1085,6 +1236,13 @@ mod tests {
         assert!(writer.watched_within(10_000));
         writer.set_also(42);
         assert_eq!(reader.also(), 42);
+        assert!(!reader.windowed_within(10_000));
+        writer.in_a_window();
+        assert!(reader.windowed_within(10_000));
+        writer.no_window();
+        assert!(!reader.windowed_within(10_000));
+        reader.set_card_at(-1900, 260);
+        assert_eq!(writer.card_at(), (-1900, 260), "a display left of the main one is below nought");
     }
 
     #[test]
@@ -1144,6 +1302,21 @@ mod tests {
     }
 
     #[test]
+    fn every_key_asked_for_as_a_channel_is_that_key_and_nobody_elses() {
+        let tills = Till::ALL.map(Till::tune);
+        for (key, n) in Till::ALL.into_iter().zip(tills) {
+            assert_eq!(Till::from_tune(n), Some(key));
+        }
+        let others = Deck::ALL.map(Deck::tune).into_iter().chain(SkyKey::ALL.map(SkyKey::tune)).chain([OvenKey::Start.tune(), OvenKey::Digit(9).tune()]);
+        for n in others.chain(CHANNELS.map(|c| c.0)).chain([BUMP, TILL + 2]) {
+            assert_eq!(Till::from_tune(n), None, "{n:#x}");
+        }
+        for n in tills {
+            assert!(n < BUMP && OvenKey::from_tune(n).is_none() && Deck::from_tune(n).is_none() && SkyKey::from_tune(n).is_none() && Pick::from_tune(n).is_none(), "{n:#x}");
+        }
+    }
+
+    #[test]
     fn a_surface_is_offered_answered_and_withdrawn_and_its_frames_counted() {
         let name = unique("surface");
         let writer = Screen::create(&name).unwrap();
@@ -1166,6 +1339,7 @@ mod tests {
         let part = Part { left: 87, top: 50, width: 85, height: 48, across: 435, down: 100 };
         let shared = writer.offer_surface_part(1234, 0x4a8, Some(part));
         assert_eq!(reader.surface(), (shared, 1234, 0x4a8, Some(part)));
+        assert!(part.is_one() && !Part { left: u32::MAX, ..part }.is_one() && !Part { top: u32::MAX - 10, ..part }.is_one(), "however far out it says it is");
         let outside = writer.offer_surface_part(1234, 0x4a8, Some(Part { left: 400, ..part }));
         assert_eq!(reader.surface(), (outside, 1234, 0x4a8, None), "a part that isn't on the surface is no part");
         let whole = writer.offer_surface(1234, 0x4a8);

@@ -32,7 +32,7 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 150
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -67,18 +67,21 @@ jobs:
         run: cargo xtask build
 
       # The installer too, so that a mistake in it shows before a tag does. The runner's own Inno Setup if it has one, else
-      # Chocolatey's; the script wants 6.7 or later, and says so if it's older.
+      # 6.7.4 from its own releases, by its hash; the script wants 6.7 or later, and says so if it's older.
       - name: Inno Setup
         run: |
           if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
-            choco install innosetup -y --no-progress
-            if ($LASTEXITCODE -ne 0) { throw 'Inno Setup could not be installed' }
+            $setup = Join-Path $env:RUNNER_TEMP 'innosetup.exe'
+            Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe' -OutFile $setup
+            if ((Get-FileHash $setup).Hash -ne 'a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c') { throw 'that is not the Inno Setup 6.7.4 this expects' }
+            $p = Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/ALLUSERS' -Wait -PassThru
+            if ($p.ExitCode -ne 0) { throw 'Inno Setup could not be installed' }
           }
 
       - name: Package
         run: cargo xtask installer --no-build
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pms-${{ github.sha }}
           path: |
@@ -91,6 +94,9 @@ jobs:
             target/release/pms-fetch.exe
             target/release/pms-novideo.exe
             target/release/pms-novideo-gpu.exe
+            target/release/pms-studio.exe
+            target/release/pms-twaterama.exe
+            target/release/pms-ears.exe
             target/release/pms-pimpbox.exe
             target/release/pms-poom.exe
             target/release/pms-rock.exe
@@ -98,6 +104,7 @@ jobs:
             pms-pimpbox/engine/NOTICE.md
             pms-pimpbox/rock/LICENSE.md
             pms-pimpbox/rock/NOTICE.md
+            pms-ears/NOTICE.md
             assets/fonts/OFL.txt
             pms.example.toml
             LICENSE

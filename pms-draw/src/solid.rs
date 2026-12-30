@@ -788,6 +788,8 @@ pub struct Cam {
     pub big_f: f32,
     rw: f32,
     rh: f32,
+    /// How far all of the picture's moved over, in its pixels (`nudged`).
+    over: [f32; 2],
 }
 
 impl Cam {
@@ -802,7 +804,7 @@ impl Cam {
         let across = cross(up, f);
         let r = if dot(across, across) > 1e-8 { norm(across) } else { norm(cross([0.0, 1.0, 0.0], f)) };
         let u = cross(f, r);
-        Cam { eye, f, r, u, big_f: (rh as f32 / 2.0) / (fov.to_radians() / 2.0).tan(), rw: rw as f32, rh: rh as f32 }
+        Cam { eye, f, r, u, big_f: (rh as f32 / 2.0) / (fov.to_radians() / 2.0).tan(), rw: rw as f32, rh: rh as f32, over: [0.0; 2] }
     }
 
     /// The same camera, for a picture `rw` by `rh`: as much of the scene across its height in it.
@@ -816,6 +818,12 @@ impl Cam {
     pub fn rolled(self, a: f32) -> Cam {
         let (c, s) = (a.cos(), a.sin());
         Cam { r: add(mul(self.r, c), mul(self.u, s)), u: sub(mul(self.u, c), mul(self.r, s)), ..self }
+    }
+
+    /// The same camera, all that the processor draws with it `x` of a pixel further right and `y` further down: four pictures, each a quarter
+    /// of a pixel off its own way, are one of twice the size, as somebody each could draw them.
+    pub fn nudged(self, x: f32, y: f32) -> Cam {
+        Cam { over: [x, y], ..self }
     }
 
     /// Where it is, which ways its picture's across, up and ahead, and how far the picture is from it in its pixels: for drawing
@@ -839,7 +847,7 @@ impl Cam {
     }
 
     fn project(&self, q: V3) -> V3 {
-        [self.rw / 2.0 + q[0] / q[2] * self.big_f, self.rh / 2.0 - q[1] / q[2] * self.big_f, q[2]]
+        [self.rw / 2.0 + q[0] / q[2] * self.big_f + self.over[0], self.rh / 2.0 - q[1] / q[2] * self.big_f + self.over[1], q[2]]
     }
 
     /// Where a point is in the picture, and how far.
@@ -958,8 +966,8 @@ pub enum Effect {
 
 /// How many lights and bodies a picture's shadows are cast from at once (`Shades`), and how many limbs all of them come to: the
 /// skaters', and the rails' and floodlights' masts near the camera.
-pub const CASTS: usize = 24;
-pub const LIMBS: usize = 224;
+pub const CASTS: usize = 28;
+pub const LIMBS: usize = 284;
 /// The power that makes a picture's numbers of light: what's left of a shadowed pixel's light, as light, raised to one over it, is
 /// what's left of its numbers.
 pub const SHADE_GAMMA: f32 = 2.2;
@@ -2019,6 +2027,23 @@ mod tests {
         lit.draw(&unit_box(color(RED), false), &cam, 0.6, &Ctx::default());
         let c = lit.c[24 * 64 + 32];
         assert!(c[0] < RED[0] && c[0] > 100, "{c:?}");
+    }
+
+    #[test]
+    fn four_nudged_pictures_are_one_of_twice_the_size() {
+        let stripes = |_: &Ctx, _: [i32; 2], u: f32, v: f32, _: V3| [(u * 200.0) as u8, (v * 200.0) as u8, ((u * 9.0).fract() * 255.0) as u8];
+        let mesh = place(&cube([-0.5, -0.5, -0.5], [0.5, 0.5, 0.5], all(textured(stripes)), false), [1.0; 3], [0.3, 0.7, 0.1], [0.0; 3]);
+        let cam = Cam::new([0.4, 0.9, -2.2], [0.0, 0.0, 0.0], 45.0, 64, 48);
+        let mut twice = Frame::new(128, 96, |_, _| [0; 3]);
+        twice.draw(&mesh, &cam.sized(128, 96), 0.6, &Ctx::default());
+        let mut other = 0;
+        for (x, y) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            let mut part = Frame::new(64, 48, |_, _| [0; 3]);
+            part.draw(&mesh, &cam.nudged(0.25 - 0.5 * x as f32, 0.25 - 0.5 * y as f32), 0.6, &Ctx::default());
+            other += (0..64 * 48).filter(|i| part.c[*i].iter().zip(twice.c[(i / 64 * 2 + y) * 128 + i % 64 * 2 + x]).any(|(a, b)| a.abs_diff(b) > 2)).count();
+        }
+        // But for where an edge runs through a pixel's very middle, or a stripe does.
+        assert!(other < 12, "{other} of {}", 128 * 96);
     }
 
     #[test]

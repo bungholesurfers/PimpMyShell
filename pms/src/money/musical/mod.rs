@@ -8,7 +8,7 @@
 //! The clock is the song's: 120 beats a minute, a bar of four (`BAR`), `LONG` in all, the box's walls falling at `TURN`.
 //!
 //! - timeline.rs: what happens when: the shots, everybody's moves, the captions and the light's cues.
-//! - cast.rs: the mice, built for a pose (`Squeak`) at a level of detail.
+//! - its mice are the channels' own (crate::mice).
 //! - scene.rs: a moment of it drawn: the sets (pms-livinginabox's `musical`), the people, the mice and the light, on the graphics
 //!   card or the processor.
 //!
@@ -17,126 +17,22 @@
 
 
 pub(super) mod captions;
-pub(super) mod cast;
 pub(super) mod fx;
 pub(super) mod scene;
 pub(super) mod timeline;
 
 use super::draw::{Img, Rgb};
+pub(super) use crate::mice::{Detail, Grip, Leg, Mouse, Prop, Squeak, cast, paws};
 use super::package::Lay;
 use super::show::{Episode, Look};
 use super::studio::Studio;
-use pms_draw::solid::{Cam, Mesh, Spot, V3};
+use pms_draw::solid::{Cam, Mesh, Spot};
 
 /// A beat, a bar, the whole of it, and when the box's walls fall, in ms.
 pub(super) const BEAT: i64 = 500;
 pub(super) const BAR: i64 = 4 * BEAT;
 pub(super) const LONG: i64 = 152_000;
 pub(super) const TURN: i64 = 100_000;
-
-/// A mouse's pose (`Squeak`), in its own space as the people's: feet at y 0, facing -z, +x its left.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Squeak {
-    /// Where it stands, which way it faces (0, the camera's -z; pi, upstage), how far it's tipped back and listed sideways.
-    pub at: V3,
-    pub facing: f32,
-    pub tip: f32,
-    pub list: f32,
-    /// Off the floor (m), and squashed (1 at rest, under 1 wide, over 1 tall; x and z by 1 / its square root).
-    pub hop: f32,
-    pub squash: f32,
-    /// The body about the waist: forward, sideways, turned.
-    pub bend: f32,
-    pub sway: f32,
-    pub twist: f32,
-    /// The head about the neck.
-    pub nod: f32,
-    pub yaw: f32,
-    pub tilt: f32,
-    /// Ears (+1 pricked, -1 drooped), jaw open (0 to 1), eyes shut (0 to 1).
-    pub ears: f32,
-    pub jaw: f32,
-    pub blink: f32,
-    /// Each hand's target from its shoulder, and the pole its elbow bends toward (IK); left, right.
-    pub arms: [(V3, V3); 2],
-    pub grips: [Grip; 2],
-    pub legs: [Leg; 2],
-    /// The tail's sway, and the whole mouse's size (1: 1.10 m to the ears).
-    pub tail: f32,
-    pub scale: f32,
-}
-
-/// A leg, by forward kinematics: swung forward, splayed out, the knee bent, the toes tapped down (radians).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(super) struct Leg {
-    pub swing: f32,
-    pub splay: f32,
-    pub knee: f32,
-    pub tap: f32,
-}
-
-/// What a hand's doing: as the people's, and the mouse's own call (thumb and little finger out).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(super) enum Grip {
-    #[default]
-    Open,
-    Fist,
-    Point,
-    /// Fingers up, its broad side facing this way.
-    Palm(V3),
-    Call,
-}
-
-/// How much of a mouse is built: a hero all of it, the crowd's back rows a cut-out.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum Detail {
-    Hero,
-    Chorus,
-    Front,
-    Crowd,
-    CutOut,
-}
-
-/// What a mouse has on or in its hands (cast.rs may add to these).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Prop {
-    Mic,
-    Baton,
-    Bass,
-    Headphones,
-    HardHat,
-    BowTie,
-    /// Its top hat, and how far off its head it is, in cm: tossed up, it turns over as it goes.
-    TopHat(u8),
-    /// The deacon's little black waistcoat; the conductor's tailcoat and shirt front.
-    Waistcoat,
-    Tailcoat,
-    /// H2's lime cap; the organ mouse's round dark glasses.
-    Cap,
-    Glasses,
-    /// An usher's collection plate (in its right hand), and the coal it comes back full of.
-    Plate,
-    Coal,
-    /// The crowd's: a hand-fan, a phone filming (its screen lit), LATE's backpack, SLEEPER's nightcap, BIG's sweatband, PHONE's
-    /// mini black jacket and quiff.
-    Fan,
-    Phone,
-    Backpack,
-    Nightcap,
-    Sweatband,
-    Jacket,
-    /// A miner's pick, held in its right hand (the crowd mimes with it at COAL MINES).
-    Pickaxe,
-}
-
-/// A mouse at a moment: its pose, its fur (the usual grey, or an odd one out's), how much of it's built, and what it has.
-#[derive(Clone, Debug, PartialEq)]
-pub(super) struct Mouse {
-    pub pose: Squeak,
-    pub fur: Rgb,
-    pub detail: Detail,
-    pub props: Vec<Prop>,
-}
 
 /// Where the set's moving parts are, 0 to 1 each: the side walls fallen outward, the back wall and the ceiling flown up, the
 /// blocks sunk, the booth risen, each pulpit risen (Samuel's, Darius's), the box's cracks open; and the teapot, on its block (0)
@@ -226,7 +122,8 @@ impl Staged {
     }
 }
 
-/// How often it's drawn, `s` ms in: the people move at 20 a second, as the strut's do; the stamps slam at 30.
+/// How often it's drawn on a set, `s` ms in: the people move at 20 a second, as the strut's do; the stamps slam at 30. In the
+/// Media Pimper's card it's all at 60 (show.rs's `pace`).
 pub(super) fn pace(s: i64) -> u32 {
     if captions::slamming(s) { 30 } else { 20 }
 }

@@ -238,7 +238,7 @@ impl Notify {
         let soft = tall * 0.2;
         let drop = tall * 0.07;
         // The beam goes from beyond its left to beyond its right, seen only where it's over the slab.
-        let beam = (BEAM.0..BEAM.1).contains(&t).then(|| slab.0 - tall + (slab.2 - slab.0 + 2.0 * tall) * (t - BEAM.0) / (BEAM.1 - BEAM.0));
+        let beam = (BEAM.0..BEAM.1).contains(&t).then_some(slab.0 - tall + (slab.2 - slab.0 + 2.0 * tall) * (t - BEAM.0) / (BEAM.1 - BEAM.0));
         let (x0, x1) = (((slab.0 - soft).floor().max(0.0)) as usize, ((slab.2 + soft).ceil() as usize).min(w));
         let (y0, y1) = (((slab.1 - soft).floor().max(0.0)) as usize, ((slab.3 + soft + drop).ceil() as usize).min(h));
         for y in y0..y1 {

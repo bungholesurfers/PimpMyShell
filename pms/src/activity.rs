@@ -350,10 +350,11 @@ pub fn pc_rates(recent: &Recent<PcDid>, refresh: Option<f32>) -> PcRates {
 // only if the call says it worked, wrote nothing past the structure, and left what it was asked as it was. Anything else
 // is "Windows wouldn't say".
 
-/// D3DKMT_QUERYSTATISTICS_TYPE: a card; a display of it; an engine of it as one process uses it. (An engine as everybody
-/// uses it, D3DKMT_QUERYSTATISTICS_NODE, isn't asked: it has the driver report its clocks, which takes it a millisecond
-/// or more, and may wake a card that's asleep.)
+/// D3DKMT_QUERYSTATISTICS_TYPE: a card; a display of it; an engine of it as one process uses it. An engine as everybody uses it has
+/// the driver report its clocks too, which takes it a millisecond or more, and may wake a card that's asleep: it's only asked of
+/// one that's known to be hard at work (`drew_in_all`).
 const ADAPTER: u32 = 0;
+const NODE: u32 = 5;
 const PROCESS_NODE: u32 = 6;
 const VIDPNSOURCE: u32 = 7;
 
@@ -431,14 +432,14 @@ fn ask(kind: u32, (luid_low, luid_high): (u32, i32), process: isize, index: u32)
 
 /// A graphics card, as its statistics are asked for: which, and how many engines and displays it says it has.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Card {
+pub(crate) struct Card {
     luid: (u32, i32),
     engines: u32,
     displays: u32,
 }
 
 /// The cards there are, but the one Windows makes up out of the processor. None if they can't be asked about.
-fn cards() -> Vec<Card> {
+pub(crate) fn cards() -> Vec<Card> {
     let card = |luid: (u32, i32)| {
         // D3DKMT_QUERYSTATISTICS_ADAPTER_INFORMATION begins with how many memory segments, engines and displays it has.
         let answer = ask(ADAPTER, luid, 0, 0).ok()?;
@@ -447,6 +448,31 @@ fn cards() -> Vec<Card> {
         (1..=64).contains(&engines).then_some(Card { luid, engines, displays: displays.min(16) })
     };
     crate::procs::cards().into_iter().filter(|(_, made_up)| !made_up).filter_map(|(luid, _)| card(luid)).collect()
+}
+
+/// How long process `pid` has had each card's 3D engine at work, in tenths of a microsecond since it started: that's a card's first
+/// engine, whoever made it. None if Windows won't say, of one that's kept from being looked at (some games' are).
+pub(crate) fn drew(cards: &[Card], pid: u32) -> Option<Vec<u64>> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_INFORMATION};
+    let process = unsafe { OpenProcess(PROCESS_QUERY_INFORMATION, false, pid) }.ok()?;
+    let asked = |card: &Card| match ask(PROCESS_NODE, card.luid, process.0 as isize, 0) {
+        Ok(answer) => Some(answer[0]),
+        // It has nothing on that card.
+        Err(INVALID_PARAMETER) => Some(0),
+        Err(_) => None,
+    };
+    let drew = cards.iter().map(asked).collect();
+    unsafe {
+        let _ = CloseHandle(process);
+    }
+    drew
+}
+
+/// How long each card's 3D engine has been at work for everybody, since Windows started. Only for asking of cards that are at work
+/// (`NODE`).
+pub(crate) fn drew_in_all(cards: &[Card]) -> Option<Vec<u64>> {
+    cards.iter().map(|card| ask(NODE, card.luid, 0, 0).ok().map(|answer| answer[0])).collect()
 }
 
 /// What a process has queued on every engine of every card.

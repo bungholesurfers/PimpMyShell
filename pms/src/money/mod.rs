@@ -5,7 +5,8 @@
 //! It runs on the wall clock, one show for every set, as THC does (show.rs has the run-down). The picture is two layers: what a
 //! part of the show draws (the studio, seen through a camera, and its graphics: show.rs, studio.rs, package.rs, mograph.rs),
 //! made again only as often as it changes (`show::pace`: 60 a second while something slams or slides, 30 for the studio, four
-//! while it holds; the studio's 3D no more than 30 a second whatever moves over it); and over it, every frame, the ticker, the
+//! while it holds; the studio's 3D no more than 30 a second whatever moves over it. All of that at 60 in the Media Pimper's card,
+//! where the graphics card draws it: feed.rs); and over it, every frame, the ticker, the
 //! top bar and the bug (ticker.rs, package.rs). The ticker is what moves all the time, by design: at 60 frames a second where
 //! the set's pictures go straight to the taskbar on the GPU (they cost Explorer nothing there), and at 20 where they go through
 //! Explorer, each one a frame of XAML for the whole taskbar (`set_straight`). Nobody at the PC for ten minutes, the display off
@@ -21,6 +22,7 @@ mod calls;
 mod charts;
 mod cue;
 mod darts;
+pub(crate) mod deals;
 mod draw;
 mod feed;
 mod idents;
@@ -33,6 +35,7 @@ mod package;
 mod raysex;
 mod show;
 mod studio;
+mod takeover;
 mod ticker;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -333,6 +336,52 @@ impl Money {
     }
 }
 
+/// For measuring the feed on its own threads, in real time (crate::feed's thread.rs): a shot of each kind, and the show put on by
+/// so much that one's on now.
+#[cfg(test)]
+pub(crate) mod shots {
+    use super::*;
+
+    /// How many 60ths of a second the feed's show is put on by.
+    pub(super) static MOVED: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+    /// What each is, and when in the loop (ms).
+    pub(crate) fn each() -> Vec<(&'static str, i64)> {
+        [
+            ("open: sunburst, slams (2D)", Seg::Open, 2600),
+            ("rant: Max, camera still", Seg::Rant, 12_000),
+            ("stampede: crash zooms", Seg::Stampede, 1500),
+            ("round: the caller's push-in", Seg::Fright, 4000),
+            ("cutaways: a push-in", Seg::Cutaways(0), 4000),
+            ("interview: the call", Seg::Interview, 8000),
+            ("interview: the strut", Seg::Interview, 32_000),
+            ("interview: RAY SEX off", Seg::Interview, interview::SONG_FROM - 12_000),
+            ("interview: RAY SEX on", Seg::Interview, interview::SONG_FROM - 6000),
+            ("musical: 4 s in", Seg::Interview, interview::SONG_FROM + 4000),
+            ("musical: 20 s in", Seg::Interview, interview::SONG_FROM + 20_000),
+            ("musical: 40 s in", Seg::Interview, interview::SONG_FROM + 40_000),
+            ("musical: 60 s in", Seg::Interview, interview::SONG_FROM + 60_000),
+            ("musical: 110 s in", Seg::Interview, interview::SONG_FROM + 110_000),
+            ("musical: 131 s in", Seg::Interview, interview::SONG_FROM + 131_000),
+        ]
+        .into_iter()
+        .map(|(name, seg, ms)| (name, show::starts(seg) + ms))
+        .collect()
+    }
+
+    /// The feed's show put on so that `ms` into a loop comes `wait` ms from now.
+    pub(crate) fn put_on(ms: i64, wait: i64) {
+        let now = tick(pms_screen::now_ms(), true);
+        let to = (now.div_euclid(LOOP_TICKS) + 1) * LOOP_TICKS + (ms - wait) * TICKS / 1000;
+        MOVED.store(to - now, Ordering::Relaxed);
+    }
+
+    /// The moment a set 64 by 48 would say now.
+    pub(crate) fn now() -> Moment {
+        Moment { tick: tick(pms_screen::now_ms(), true), w: 64, h: 48, straight: true }
+    }
+}
+
 /// What the top bar says, a page at a time: New York's clock, that it's simulated, that it's shut if it is, and the indexes.
 fn bar_items(ep: &Episode, clock: &str) -> Vec<package::Item> {
     use crate::lang::money as t;
@@ -454,6 +503,11 @@ mod tests {
             k if k.starts_with("REPLY_") => Some(8),
             k if k.starts_with("LETTER_") => Some(14),
             k if k.starts_with("PATTERN_") => Some(9),
+            k if k.starts_with("TOLD_") || k == "RECORD_ONLY" => None,
+            k if k.starts_with("QUIET_") => Some(8),
+            k if k.starts_with("STAMP_") => Some(12),
+            "TAKEOVER_BUY" => Some(14),
+            "TAKEOVER_1" | "TAKEOVER_2" => Some(10),
             "CHARTS_VERDICT" | "DARTS_WIN" | "DARTS_LOSE" => Some(9),
             "DARTS_DARTS" | "DARTS_EXPERTS" => Some(8),
             k if sung(k) => None,
@@ -466,7 +520,7 @@ mod tests {
     fn every_caption_fits_and_has_its_letters_in_every_language() {
         for (language, l) in crate::lang::LANGUAGES.iter().enumerate() {
             for id in t::all() {
-                let said = crate::lang::fill(id.of(language), &[("sym", &"WWWWW"), ("pct", &99), ("n", &8), ("time", &"12:59"), ("sector", &"WWWWW"), ("from", &"WWWWW"), ("to", &"WWWWW")]);
+                let said = crate::lang::fill(id.of(language), &[("sym", &"WWWWW"), ("who", &"WWWWWWWW"), ("pct", &99), ("n", &8), ("time", &"12:59"), ("sector", &"WWWWW"), ("from", &"WWWWW"), ("to", &"WWWWW")]);
                 assert!(!said.trim().is_empty(), "{}: {}", l.code, id.key());
                 let key = id.key().to_uppercase();
                 // The musical's: their `|`s mark what lights together, and aren't shown (its own test sees that they fit).
@@ -671,8 +725,10 @@ mod tests {
     /// set with two bands of ticker.
     #[test]
     fn the_feed_shows_the_sets_moment_through_explorer_and_with_two_bands_of_ticker() {
-        feed_is_as_the_set(85, 48, false, 33, show::LOOP_MS as u64 + 4000);
-        feed_is_as_the_set(96, 72, true, 16, 60_000);
+        std::thread::scope(|s| {
+            s.spawn(|| feed_is_as_the_set(85, 48, false, 33, show::LOOP_MS as u64 + 4000));
+            s.spawn(|| feed_is_as_the_set(96, 72, true, 16, 60_000));
+        });
     }
 
     /// On a set `w` by `h`, for `ms` a frame every `dt`: the feed at the set's moment at every frame, its ticker showing the same
@@ -759,7 +815,7 @@ mod tests {
             ("diversifried: the wheel", Seg::Diversifried, 15_000),
             ("stir-fry: the wok", Seg::StirFry, 7000),
             ("interview: the call", Seg::Interview, 8000),
-            ("interview: the strut", Seg::Interview, 26_000),
+            ("interview: the strut", Seg::Interview, 32_000),
             ("wrap: the board", Seg::Wrap, 4000),
             ("bumper", Seg::Bumper, 1000),
         ]
@@ -855,6 +911,28 @@ mod tests {
         }
     }
 
+    /// What moves on the card moves at 60 a second where the graphics card draws the studio, and as on a set where it doesn't.
+    #[test]
+    fn the_card_s_cameras_and_people_move_at_60_and_the_set_s_as_they_did() {
+        let shots = [("the rant's studio", Seg::Rant, 12_000), ("a cutaway's push in", Seg::Cutaways(0), 4000), ("the interview's call", Seg::Interview, 8000), ("the musical", Seg::Interview, interview::SONG_FROM + 20_000)];
+        for (name, seg, ms) in shots {
+            let from = tick(loop_at(NOON) + (show::starts(seg) + ms) as u64, true);
+            // Small, as only when it moves matters here.
+            let moves = |mut feeder: Feeder| {
+                let mut parts = std::collections::BTreeSet::new();
+                for t in from..from + 60 {
+                    feeder.draw(Moment { tick: t, w: 64, h: 48, straight: true });
+                    parts.extend(feeder.feed().part().map(|(n, _, ms)| (n, ms)));
+                }
+                parts.len()
+            };
+            let (card, without) = (moves(Feeder::new(160, 120).smooth()), moves(Feeder::new(160, 120)));
+            assert!(card >= 59, "{name}: {card} a second on the graphics card");
+            // The rant's has a graphic sliding in at 60 for some of it.
+            assert!(without < 45, "{name}: {without} a second drawn by the processor, as on the set");
+        }
+    }
+
     /// The shots of what came after the first measures (the breaks and their ads, the idents, the bump, BAD MAIL, OFF HIS
     /// CHARTS, THE DARTBOARD), for `costs`, `set_costs` and `stages` to measure as well: ms after the loop at `NOON`'s start,
     /// later loops for the ads that loop hasn't.
@@ -876,6 +954,8 @@ mod tests {
             ("mail: Max".to_string(), show::starts(Seg::Mail) + 8000),
             ("charts: the pen".to_string(), show::starts(Seg::Charts) + 4400),
             ("darts: a dart in".to_string(), show::starts(Seg::Darts) + 3100),
+            ("takeovers: a deal".to_string(), show::starts(Seg::Takeovers) + 5500),
+            ("takeovers: Max".to_string(), show::starts(Seg::Takeovers) + 17_000),
         ]);
         out
     }
@@ -891,19 +971,7 @@ mod tests {
     fn stages() {
         use crate::feed::{FEED_H, FEED_W, Rect, SCREEN_H, SCREEN_W};
         use std::time::{Duration, Instant};
-        let shots: Vec<(&str, i64)> = [
-            ("open: sunburst, slams (2D)", Seg::Open, 2600),
-            ("rant: Max, camera still", Seg::Rant, 12_000),
-            ("stampede: crash zooms", Seg::Stampede, 1500),
-            ("round: the caller's push-in", Seg::Fright, 4000),
-            ("cutaways: a push-in", Seg::Cutaways(0), 4000),
-            ("interview: the call", Seg::Interview, 8000),
-            ("interview: the strut", Seg::Interview, 26_000),
-        ]
-        .into_iter()
-        .map(|(name, seg, ms)| (name, show::starts(seg) + ms))
-        .collect();
-        let extra = extra_shots();
+        let (shots, extra) = (super::shots::each(), extra_shots());
         let shots: Vec<(&str, i64)> = shots.into_iter().chain(extra.iter().map(|(n, ms)| (n.as_str(), *ms))).collect();
         let thread_ms = || {
             use windows::Win32::{Foundation::FILETIME, System::Threading::{GetCurrentThread, GetThreadTimes}};
@@ -1022,6 +1090,11 @@ mod tests {
         } else {
             asked.split(',').filter_map(|s| s.trim().parse().ok()).collect()
         };
+        // `PMS_DEALS`: made-up deals for the takeovers, as they go to the studio (deals.rs's `said`), split by `;`.
+        if let Ok(deals) = std::env::var("PMS_DEALS") {
+            deals::tell(deals::heard(&deals.replace(';', "\n")));
+        }
+        println!("the takeovers start at {}", show::starts(Seg::Takeovers));
         let rgb = |px: &[u8]| px.chunks(4).flat_map(|p| [p[2], p[1], p[0]]).collect::<Vec<u8>>();
         let mut m = Money { straight: true, ..Money::default() };
         // With `PMS_FEED_GPU`, its studio on the graphics card, as the feeds' thread draws it: on the device a surface of the

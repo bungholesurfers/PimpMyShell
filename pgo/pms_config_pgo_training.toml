@@ -1,8 +1,9 @@
 # What PGO training (cargo xtask pgo) runs PimpMyShell with: the defaults, plus everything they leave off or rarely show, so
-# that the profile covers what people use. Nothing the daemon does here goes on the network: no update checks, no speed demos,
-# Number One reads a file the training writes (PMS_ISS_SOURCE) instead of NASA's telemetry, and Twatch TV's one favorite is the
-# training's own, live on a stand-in stream from this PC (PMS_TWATCH_SOURCE, PMS_TWATCH_LIVE). The one thing fetched is Freedoom,
-# by pgo_poke, the way your own settings fetch it.
+# that the profile covers what people use. The training starts from a copy of this in target\pgo-train, never from your own settings.
+# Nothing the daemon does here goes on the network: no update checks, no speed demos, Number One reads a file the training writes
+# (PMS_ISS_SOURCE) instead of NASA's telemetry and has clouds of its own making over Earth, THC has no place to ask the weather of, and
+# Twatch TV's one favorite is the training's own, live on a stand-in stream from this PC (PMS_TWATCH_SOURCE, PMS_TWATCH_LIVE). The one
+# thing fetched is Freedoom, by pgo_poke, the way your own settings fetch it.
 config_version = 2
 
 update_check = false
@@ -16,8 +17,8 @@ autostart = true
 demos = false
 
 # The helpers out of their sandboxes, for the training alone: a sandboxed one can't write what it recorded into
-# target\pgo-profiles, so POOM, pms-fetch, Twatch TV's player, NOVIDEO's tracers, the TVs' studio (every channel's drawing) and
-# Twaterama would go untrained. (People have them sandboxed.)
+# target\pgo-profiles, so POOM, pms-fetch, Twatch TV's player, NOVIDEO's tracers, the TVs' studio (every channel's drawing), Twaterama
+# and channel 1's listener would go untrained. (People have them sandboxed.) ROCK isn't here: it's C, with no profile.
 [sandbox]
 fetch = false
 twatch = false
@@ -26,6 +27,7 @@ poom = false
 novideo = false
 studio = false
 twaterama = false
+ears = false
 
 [backdrop]
 tint  = "#7F060606"

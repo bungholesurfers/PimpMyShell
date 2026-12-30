@@ -10,6 +10,9 @@
 mod alert;
 mod backdrop;
 mod commands;
+mod crab;
+mod moth;
+mod pixel;
 mod dwm;
 mod glow;
 mod later;
@@ -34,6 +37,8 @@ mod stage;
 mod toast;
 mod pimper;
 mod motif;
+mod ph1;
+mod oven;
 mod thumb;
 mod tooltip;
 pub mod vendors;

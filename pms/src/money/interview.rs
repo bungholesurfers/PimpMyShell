@@ -185,11 +185,11 @@ fn logo(img: &mut Img, cx: f32, cy: f32, r: f32) {
 fn title(lay: &Lay, img: &mut Img, ms: i64, rows: i32) {
     let (w, u) = (lay.w, lay.u);
     img.rect_v(0, 0, w, rows, SKY_DARK, SKY);
-    // Clouds drifting by, at 15 a second.
-    let step = ms / 66;
+    // Clouds drifting by.
+    let step = super::show::steps(ms);
     for k in 0..5u32 {
         let speed = 1 + (hash2(k, 3) % 3) as i64;
-        let x = ((hash2(k, 1) % 200) as i64 * w as i64 / 100 - step * speed * i64::from(u)).rem_euclid(i64::from(w) * 2) - i64::from(w) / 2;
+        let x = ((hash2(k, 1) % 200) as i64 * w as i64 / 100 - (step * (speed * i64::from(u)) as f32) as i64).rem_euclid(i64::from(w) * 2) - i64::from(w) / 2;
         let y = (hash2(k, 2) % 100) as i32 * rows / 100;
         let r = (rows as f32 * (0.08 + (hash2(k, 4) % 10) as f32 / 100.0)).max(2.0);
         for (dx, dy, pr) in [(-0.8, 0.2, 0.7), (0.0, 0.0, 1.0), (0.8, 0.25, 0.65)] {
@@ -302,13 +302,13 @@ fn ringing(lay: &Lay, img: &mut Img, ms: i64, rows: i32) {
     let (cx, cy) = (w as f32 / 2.0, top as f32 + (rows - top) as f32 * 0.38);
     let step = ms / 66;
     for ring in 0..3 {
-        let r = ((step * 2 + ring * 10) % 30) as f32 / 30.0 * rows as f32 * 0.4;
+        let r = (super::show::steps(ms) * 2.0 + ring as f32 * 10.0) % 30.0 / 30.0 * rows as f32 * 0.4;
         for a in 0..48 {
             let an = a as f32 / 48.0 * std::f32::consts::TAU;
             img.mix((cx + an.cos() * r) as i32, (cy + an.sin() * r) as i32, SKY_DARK, 1.0 - r / (rows as f32 * 0.4));
         }
     }
-    let pulse = 1.0 + 0.12 * ((step as f32) * 0.8).sin().abs();
+    let pulse = 1.0 + 0.12 * (super::show::steps(ms) * 0.8).sin().abs();
     logo(img, cx, cy, (rows as f32 * 0.12).max(3.0) * pulse);
     let _words = role(Role::Words);
     let calling = format!("{}{}", t::SKIPY_CALLING.t(), &"..."[..(step / 5 % 4) as usize]);

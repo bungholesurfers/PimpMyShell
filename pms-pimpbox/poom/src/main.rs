@@ -220,6 +220,10 @@ fn check(iwad: &str, demo: &str) -> ! {
 ///   pms-poom --check <iwad> <demo>
 ///   pms-poom --maps <iwad>        `maps E1M1 E1M2 ...`, by its directory; nothing's played
 fn main() {
+    // Tried by a version about to be switched to (pms's rehearsal.rs): it's here, and that's all.
+    if std::env::args_os().nth(1).is_some_and(|a| a == "--rehearse") {
+        std::process::exit(61);
+    }
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).is_some_and(|a| a == "--maps") {
         let maps = args.get(2).and_then(|iwad| std::fs::File::open(iwad).ok()).and_then(|f| poom::maps::in_wad(std::io::BufReader::new(f)));

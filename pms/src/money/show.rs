@@ -45,6 +45,8 @@ pub(super) enum Seg {
     Charts,
     /// THE DARTBOARD (darts.rs).
     Darts,
+    /// HOSTILE TAKEOVERS (takeover.rs).
+    Takeovers,
     /// BREAKING NOISE, the bump (idents.rs).
     Noise,
     /// A commercial break, the loop's first or second (breaks.rs).
@@ -53,7 +55,7 @@ pub(super) enum Seg {
     Ident(u8),
 }
 
-pub(super) const RUNDOWN: [(Seg, i64); 21] = [
+pub(super) const RUNDOWN: [(Seg, i64); 22] = [
     (Seg::Open, 8000),
     (Seg::Rant, 40_000),
     (Seg::Stampede, 3000),
@@ -67,6 +69,7 @@ pub(super) const RUNDOWN: [(Seg, i64); 21] = [
     (Seg::Cutaways(1), CUTAWAYS_MS),
     (Seg::StirFry, 15_000),
     (Seg::Charts, super::charts::LONG),
+    (Seg::Takeovers, super::takeover::LONG),
     (Seg::Cutaways(2), CUTAWAYS_MS),
     (Seg::Noise, super::idents::NOISE_LONG),
     (Seg::Interview, super::interview::LONG),
@@ -179,7 +182,7 @@ pub(super) struct Episode {
 impl Episode {
     pub fn new(n: i64) -> Episode {
         let seed = hash((n as u32) ^ ((n >> 32) as u32) ^ 0x0bad_0401);
-        let snap = snapshot(n * LOOP_MS);
+        let snap = Snapshot { deals: super::deals::of_loop(n), ..snapshot(n * LOOP_MS) };
         // The loop's stocks, dealt from the whole exchange: no stock twice in a loop, and the next loop goes on with the rest.
         let deal = deal(n, &snap);
         let (cheap, stocks) = (deal.dollar, deal.stocks);
@@ -258,14 +261,44 @@ impl Look {
 /// The studio as it was last drawn, kept from one picture to the next.
 pub(super) type Plates = Studio;
 
-/// The most pictures a second the studio moves at, whatever moves over it: Max and the cameras.
+/// The most pictures a second the studio moves at on a set, whatever moves over it: Max and the cameras. In the Media Pimper's
+/// card, 60 (`sixty`).
 pub(super) const STUDIO_FPS: i64 = 30;
 /// The cutaways' slow push-ins: slow enough that half as many pictures don't show it.
 const PUSH_FPS: i64 = 15;
 
-/// `ms` held back to the last of `fps` pictures a second, as the loop's 60ths fall: the moment the studio's drawn for, so that a
-/// graphic moving over it at 60 doesn't have it drawn again.
+thread_local! {
+    /// Whether this thread's drawing at 60 (`sixty`).
+    static SIXTY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Puts that back as it was, once dropped.
+pub(super) struct Sixty(bool);
+
+impl Drop for Sixty {
+    fn drop(&mut self) {
+        SIXTY.set(self.0);
+    }
+}
+
+/// Everything that moves in what's drawn on this thread moves at 60 pictures a second, if `on`, until what this gives back is
+/// dropped: the cameras, Max, the people, the backgrounds going round. The Media Pimper's, where the graphics card draws the
+/// studio; a set's, and a feed's drawn by the processor, keep to the paces the parts give.
+pub(super) fn sixty(on: bool) -> Sixty {
+    Sixty(SIXTY.replace(on))
+}
+
+/// How many 66 ms steps `ms` is, for what goes round or by a step at a time: whole ones, 15 a second; or where it goes at 60
+/// (`sixty`), as far into the next as it is.
+pub(super) fn steps(ms: i64) -> f32 {
+    let steps = ms as f32 / 66.0;
+    if SIXTY.get() { steps } else { steps.floor() }
+}
+
+/// `ms` held back to the last of `fps` pictures a second (of 60, where it all moves at that: `sixty`), as the loop's 60ths fall:
+/// the moment the studio's drawn for, so that a graphic moving over it at 60 doesn't have it drawn again.
 pub(super) fn held(ms: i64, fps: i64) -> i64 {
+    let fps = if SIXTY.get() { 60 } else { fps };
     let step = (60 / fps.clamp(1, 60)).max(1);
     let t = ms * 60 / 1000;
     let t = t - t.rem_euclid(step);
@@ -382,8 +415,18 @@ pub(super) struct Ctx<'a> {
     pub plates: &'a mut Plates,
 }
 
-/// How often what a part shows changes, `ms` into it: 60 a second, 15, or 4 (holding: a look now and then).
+/// How often a part that holds is looked at.
+const HOLDING: u32 = 4;
+
+/// How many times a second what a part shows changes, `ms` into it: `set_pace`, or 60 under `sixty` (the bumper to its end, as its
+/// sunburst goes on turning).
 pub(super) fn pace(seg: Seg, ms: i64, ep: &Episode) -> u32 {
+    let set = set_pace(seg, ms, ep);
+    if SIXTY.get() && (set > HOLDING || seg == Seg::Bumper) { 60 } else { set }
+}
+
+/// How often what a part shows changes on a set, `ms` into it: 60 a second, 15, or `HOLDING` (a look now and then).
+fn set_pace(seg: Seg, ms: i64, ep: &Episode) -> u32 {
     let busy = |spans: &[(i64, i64)]| spans.iter().any(|(a, b)| (*a..*b).contains(&ms));
     match seg {
         Seg::Open => {
@@ -457,6 +500,7 @@ pub(super) fn pace(seg: Seg, ms: i64, ep: &Episode) -> u32 {
         Seg::Mail => super::mail::pace(ms),
         Seg::Charts => super::charts::pace(ms),
         Seg::Darts => super::darts::pace(ms),
+        Seg::Takeovers => super::takeover::pace(ms),
         Seg::Noise => super::idents::noise_pace(ms),
         Seg::Break(k) => super::breaks::pace(ms, ep, k),
         Seg::Ident(k) => super::idents::pace(super::idents::dealt(ep.n, k), ms),
@@ -523,6 +567,7 @@ pub(super) fn look(seg: Seg, ms: i64, ep: &Episode, lay: &Lay) -> Look {
         Seg::Mail => super::mail::look(ms, ep, lay),
         Seg::Charts => super::charts::look(ms, ep, lay),
         Seg::Darts => super::darts::look(ms, ep, lay),
+        Seg::Takeovers => super::takeover::look(ms, ep, lay),
         Seg::Noise => super::idents::noise_look(ms, lay, ep.seed),
         Seg::Break(_) => super::breaks::look(ms),
         Seg::Ident(k) => super::idents::look(super::idents::dealt(ep.n, k), ms, lay, ep.seed),
@@ -552,6 +597,7 @@ pub(super) fn draw(seg: Seg, ms: i64, c: &mut Ctx, img: &mut Img, rows: i32) {
         Seg::Mail => super::mail::draw(c, img, ms, rows),
         Seg::Charts => super::charts::draw(c, img, ms, rows),
         Seg::Darts => super::darts::draw(c, img, ms, rows),
+        Seg::Takeovers => super::takeover::draw(c, img, ms, rows),
         Seg::Noise => super::idents::noise(c, img, ms),
         Seg::Break(k) => super::breaks::draw(c, img, ms, k),
         Seg::Ident(k) => super::idents::draw(super::idents::dealt(c.ep.n, k), c, img, ms),
@@ -923,7 +969,7 @@ fn fright(c: &mut Ctx, img: &mut Img, ms: i64, rows: i32) {
         return;
     }
     // The verdict: stripes, the call struck out above, and Max's words stamped one on another.
-    let off = (cl / 66) as i32 * 3 * u;
+    let off = (steps(cl) * (3 * u) as f32) as i32;
     stripes(img, 9 * u, off, [214, 24, 20], [255, 200, 30], 0, rows);
     pk::struck(img, &lay, lay.top, SOURCES[call.source].t(), call.said.word(), 1.0);
     let words = pk::lines(call.said.verdict());
@@ -998,7 +1044,7 @@ fn dollar(c: &mut Ctx, img: &mut Img, cl: i64, rows: i32, q: &super::market::Quo
     // The card fills the whole screen, the ticker off; revealed through a growing star.
     let card_ms = cl - 3800;
     let mut card = Img::new(w.max(0) as usize, h.max(0) as usize);
-    sunburst(&mut card, w as f32 / 2.0, h as f32 * 0.45, 12.0, (card_ms / 66) as f32 * 0.05, [255, 110, 200], [40, 220, 240], 0, h);
+    sunburst(&mut card, w as f32 / 2.0, h as f32 * 0.45, 12.0, steps(card_ms) * 0.05, [255, 110, 200], [40, 220, 240], 0, h);
     let (a, b) = (t::DOLLAR_1.t(), t::DOLLAR_2.t());
     let du = lay.fits(a, 2).min(lay.fits(b, 2));
     let band = 10 * du + 6 * u;
@@ -1039,7 +1085,7 @@ fn diversifried(c: &mut Ctx, img: &mut Img, ms: i64, rows: i32) {
     const SLICES: [Rgb; 5] = [[214, 32, 28], [255, 200, 30], [40, 180, 80], [40, 110, 230], [170, 60, 200]];
     if ms < 2500 {
         // A pie chart, turning, under the title.
-        let turn = (ms / 66) as f32 * 0.04;
+        let turn = steps(ms) * 0.04;
         let (cx, cy, r) = (w as f32 / 2.0, rows as f32 / 2.0, rows as f32 * 0.7);
         img.fill(INK);
         for y in 0..rows {
@@ -1604,7 +1650,7 @@ fn wrap(c: &mut Ctx, img: &mut Img, ms: i64, rows: i32) {
                 super::market::Mood::Squeeze(_) => ([200, 60, 220], [60, 10, 90]),
                 _ => ([255, 196, 40], [200, 90, 20]),
             };
-            sunburst(img, w as f32 / 2.0, rows as f32 / 2.0, 14.0, (ms / 66) as f32 * 0.03, c1, c2, 0, rows);
+            sunburst(img, w as f32 / 2.0, rows as f32 / 2.0, 14.0, steps(ms) * 0.03, c1, c2, 0, rows);
             let said = super::calls::mood_stamp(snap.mood);
             let words = pk::lines(&said);
             for (j, word) in words.iter().enumerate() {
@@ -1626,7 +1672,7 @@ fn wrap(c: &mut Ctx, img: &mut Img, ms: i64, rows: i32) {
 fn bumper(c: &mut Ctx, img: &mut Img, ms: i64) {
     let lay = c.lay;
     let (w, h, u) = (lay.w, lay.h, lay.u);
-    let spin = (ms / 66) as f32 * 0.02;
+    let spin = steps(ms) * 0.02;
     sunburst(img, w as f32 / 2.0, h as f32 * 0.4, 14.0, spin, super::ticker::NAVY, [24, 44, 110], 0, h);
     let (a, b) = (t::TITLE_1.t(), t::TITLE_2.t());
     let (da, db) = (lay.fits(a, 2), lay.fits(b, 2));
@@ -1725,6 +1771,63 @@ mod tests {
         assert!((0..2000).all(|ms| held(ms, STUDIO_FPS) <= ms && ms - held(ms, STUDIO_FPS) < 34));
         assert_eq!((0..1000).map(|ms| held(ms, STUDIO_FPS)).collect::<std::collections::BTreeSet<_>>().len(), 30);
         assert_eq!((0..1000).map(|ms| held(ms, PUSH_FPS)).collect::<std::collections::BTreeSet<_>>().len(), 15);
+        // Where it all moves at 60, whatever each part's own pace, and only while that's held.
+        {
+            let _sixty = sixty(true);
+            assert_eq!((0..1000).map(|ms| held(ms, PUSH_FPS)).collect::<std::collections::BTreeSet<_>>().len(), 60);
+            assert!(steps(100) > steps(83), "what goes round goes on between its steps");
+        }
+        assert_eq!((held(1033, PUSH_FPS), steps(100)), (held(1000, PUSH_FPS), 1.0), "a set's own again");
+    }
+
+    #[test]
+    fn what_moves_at_all_moves_at_60_in_the_card_and_what_holds_still_holds() {
+        let ep = Episode::new(1_088_000);
+        let (mut moving, mut slower) = (0, 0);
+        for ms in (0..LOOP_MS).step_by(50) {
+            let (seg, at, _) = segment(ms);
+            let set = pace(seg, at, &ep);
+            let card = {
+                let _sixty = sixty(true);
+                pace(seg, at, &ep)
+            };
+            // (The bumper holds on a set, but for its sunburst.)
+            assert_eq!(card, if set == HOLDING && seg != Seg::Bumper { HOLDING } else { 60 }, "{seg:?} {at}");
+            (moving, slower) = (moving + i32::from(set != HOLDING), slower + i32::from(set != HOLDING && set < 60));
+        }
+        assert!(slower * 2 > moving, "most of the show's slower than that on a set: {slower} of {moving}");
+    }
+
+    #[test]
+    fn what_holds_in_the_card_is_the_same_picture_a_60th_on_and_the_bumper_isnt() {
+        let ep = Episode::new(1_088_000);
+        let lay = Lay::new(170, 96);
+        let _sixty = sixty(true);
+        let mut plates = Plates::default();
+        let mut picture = |seg: Seg, at: i64| {
+            let mut img = Img::new(170, 96);
+            let rows = look(seg, at, &ep, &lay).rows(&lay);
+            draw(seg, at, &mut Ctx { lay, ep: &ep, plates: &mut plates }, &mut img, rows);
+            img.px
+        };
+        let (mut held, mut changed) = (0, Vec::new());
+        for ms in (0..LOOP_MS).step_by(250) {
+            let (seg, at, _) = segment(ms);
+            let next = segment(ms + 17);
+            if (pace(seg, at, &ep) == HOLDING || (seg == Seg::Bumper && at > 1000)) && next.0 == seg && next.1 > at {
+                let same = picture(seg, at) == picture(seg, at + 17);
+                if seg == Seg::Bumper {
+                    assert!(!same, "the bumper's sunburst goes on turning, {at} ms in");
+                } else {
+                    held += 1;
+                    if !same {
+                        changed.push((seg, at));
+                    }
+                }
+            }
+        }
+        // One of them now and then is just as something else comes up, which is what it's looked at for.
+        assert!(held > 20 && changed.len() * 20 <= held, "{} of {held} aren't holding: {changed:?}", changed.len());
     }
 
     #[test]

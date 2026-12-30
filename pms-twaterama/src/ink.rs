@@ -2,6 +2,8 @@
 //! and, in a film, the stand-ins for streams: Direct2D and DirectWrite on a Direct3D device of its own, into the compositor's
 //! drawing surfaces. The streams' pictures are never drawn here: they're their players' surfaces, shown as they are.
 
+use std::cell::RefCell;
+
 use windows::Foundation::Size;
 use windows::Graphics::DirectX::{DirectXAlphaMode, DirectXPixelFormat};
 use windows::UI::Composition::{CompositionDrawingSurface, CompositionGraphicsDevice, Compositor};
@@ -20,7 +22,7 @@ use windows::Win32::Graphics::DirectWrite::{
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
-use windows::Win32::System::WinRT::Composition::{ICompositionDrawingSurfaceInterop, ICompositorInterop};
+use windows::Win32::System::WinRT::Composition::{ICompositionDrawingSurfaceInterop, ICompositionGraphicsDeviceInterop, ICompositorInterop};
 use windows_core::{HSTRING, Interface};
 use windows_numerics::Matrix3x2;
 
@@ -36,9 +38,8 @@ pub struct Line<'a> {
 }
 
 pub struct Ink {
-    /// The devices the compositor's graphics device draws with, kept for as long as it is.
-    _d3d: ID3D11Device,
-    _d2d: ID2D1Device,
+    /// The devices the compositor's graphics device draws with, kept for as long as it does (`again`).
+    devices: RefCell<(ID3D11Device, ID2D1Device)>,
     dwrite: IDWriteFactory,
     graphics: CompositionGraphicsDevice,
 }
@@ -48,24 +49,41 @@ const FACE: &str = "Segoe UI Variable Display";
 
 impl Ink {
     pub fn new(c: &Compositor) -> R<Ink> {
-        let d3d = device(D3D_DRIVER_TYPE_HARDWARE).or_else(|_| device(D3D_DRIVER_TYPE_WARP))?;
-        let dxgi: IDXGIDevice = d3d.cast().map_err(w)?;
-        let d2d = unsafe { D2D1CreateDevice(&dxgi, None) }.map_err(|e| format!("Direct2D: {e}"))?;
+        let (d3d, d2d) = devices()?;
         let graphics = unsafe { c.cast::<ICompositorInterop>().map_err(w)?.CreateGraphicsDevice(&d2d) }.map_err(|e| format!("the compositor's graphics device: {e}"))?;
         let dwrite = unsafe { DWriteCreateFactory::<IDWriteFactory>(DWRITE_FACTORY_TYPE_SHARED) }.map_err(|e| format!("DirectWrite: {e}"))?;
-        Ok(Ink { _d3d: d3d, _d2d: d2d, dwrite, graphics })
+        Ok(Ink { devices: RefCell::new((d3d, d2d)), dwrite, graphics })
+    }
+
+    /// If the graphics card's been reset, which takes the devices with it, others for the compositor's to go on with: whether it had
+    /// been, and there are. What was drawn before is blank until it's drawn again.
+    fn again(&self) -> bool {
+        let mut old = self.devices.borrow_mut();
+        if unsafe { old.0.GetDeviceRemovedReason() }.is_ok() {
+            return false;
+        }
+        let Ok(new) = devices() else { return false };
+        let taken = self.graphics.cast::<ICompositionGraphicsDeviceInterop>().and_then(|g| unsafe { g.SetRenderingDevice(&new.1) }).is_ok();
+        if taken {
+            *old = new;
+        }
+        taken
     }
 
     /// A surface of `w` by `h` pixels, see-through.
     pub fn surface(&self, wide: f32, tall: f32) -> R<CompositionDrawingSurface> {
-        self.graphics.CreateDrawingSurface(Size { Width: wide.max(1.0).ceil(), Height: tall.max(1.0).ceil() }, DirectXPixelFormat::B8G8R8A8UIntNormalized, DirectXAlphaMode::Premultiplied).map_err(w)
+        let make = || self.graphics.CreateDrawingSurface(Size { Width: wide.max(1.0).ceil(), Height: tall.max(1.0).ceil() }, DirectXPixelFormat::B8G8R8A8UIntNormalized, DirectXAlphaMode::Premultiplied);
+        make().or_else(|e| if self.again() { make() } else { Err(e) }).map_err(w)
     }
 
     /// Draws on `surface` with `draw`, from a clear start.
     pub fn draw(&self, surface: &CompositionDrawingSurface, draw: impl FnOnce(&ID2D1DeviceContext) -> R<()>) -> R<()> {
         let interop: ICompositionDrawingSurfaceInterop = surface.cast().map_err(w)?;
-        let mut at = POINT::default();
-        let dc: ID2D1DeviceContext = unsafe { interop.BeginDraw(None, &mut at) }.map_err(|e| format!("drawing: {e}"))?;
+        let begin = || {
+            let mut at = POINT::default();
+            unsafe { interop.BeginDraw::<ID2D1DeviceContext>(None, &mut at) }.map(|dc| (dc, at))
+        };
+        let (dc, at) = begin().or_else(|e| if self.again() { begin() } else { Err(e) }).map_err(|e| format!("drawing: {e}"))?;
         unsafe {
             dc.SetTransform(&Matrix3x2::translation(at.x as f32, at.y as f32));
             dc.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
@@ -252,6 +270,14 @@ impl Ink {
             Ok(())
         })
     }
+}
+
+/// Direct3D's device, on the graphics card if there's one, and Direct2D's on it.
+fn devices() -> R<(ID3D11Device, ID2D1Device)> {
+    let d3d = device(D3D_DRIVER_TYPE_HARDWARE).or_else(|_| device(D3D_DRIVER_TYPE_WARP))?;
+    let dxgi: IDXGIDevice = d3d.cast().map_err(w)?;
+    let d2d = unsafe { D2D1CreateDevice(&dxgi, None) }.map_err(|e| format!("Direct2D: {e}"))?;
+    Ok((d3d, d2d))
 }
 
 fn device(kind: D3D_DRIVER_TYPE) -> R<ID3D11Device> {

@@ -29,6 +29,7 @@ use windows::Win32::System::Variant::VT_CLSID;
 use windows_core::{BOOL, BSTR, IUnknown, Interface, OutRef, Ref, implement};
 
 use crate::abr::Abr;
+use crate::fade::Fade;
 use crate::feed::{Feed, Live};
 use crate::frames::{DIRECT, FPS, Frames};
 use crate::hls::{self, Segment, Variant};
@@ -43,19 +44,36 @@ const MOST: u64 = 64 << 20;
 pub(crate) const FIRST_FRAME: Duration = Duration::from_secs(10);
 pub(crate) const FIRST_SEGMENT: Duration = Duration::from_secs(30);
 /// How many of the newest segments it starts with: a few seconds in hand.
-const START_BACK: usize = 3;
-/// How far behind the newest segment it may fall (after a stall, say), in seconds, before it goes back to near it.
+const START_BACK: usize = 4;
+/// What's said of a stream whose playlist stopped coming before there was anything to show.
+pub(crate) const NO_PLAYLIST: &str = "failed its playlist couldn't be had";
+/// How far behind the newest segment it may fall (after a stall, say), in seconds, before it goes back to near it: with
+/// longer segments than Twitch's usual 2 s, farther (`behind`).
 const BEHIND: f64 = 12.0;
+/// How often a playlist's looked at while its next segment's due.
+const OFTEN: Duration = Duration::from_millis(400);
 /// How much it keeps of what it's played, in seconds, with MSE.
 const KEEP_PLAYED: f64 = 10.0;
 /// How many of the last segments handed on are kept, with MPEG-TS: what a stream that has to start again starts with, so
 /// that it has a few seconds in hand, as the first did.
-const KEPT: usize = 3;
-/// How much may wait for the stream before it to play out, in seconds, before it's put on regardless.
-const WAITS: f32 = 8.0;
+const KEPT: usize = 4;
+/// How much may wait for the stream before it to play out, in seconds, before it's put on regardless: a segment more than one
+/// starts with, for segments of the usual length and longer ones alike (`waits`).
+const WAITS: f32 = 10.0;
 /// How long no new frame has to have come from a stream that's all been read for it to have played out: the engine doesn't
 /// say when one has (no ENDED from a byte stream with no length).
 const PLAYED_OUT: Duration = Duration::from_millis(400);
+/// How often a stream that's playing is looked at for being late, and how long it's left to settle after it starts, or
+/// starts again, or changes size.
+const LOOK: Duration = Duration::from_millis(2500);
+const SETTLES: Duration = Duration::from_secs(5);
+/// How long after a stream's started again for being late it may be again: twice as long after each, up to the most.
+const LATE_AGAIN: Duration = Duration::from_secs(10);
+const LATE_AGAIN_MOST: Duration = Duration::from_secs(80);
+/// How long no new frame has to have come from a stream with nothing left unread for it to have run out of what it had in hand.
+const DRY: Duration = Duration::from_millis(250);
+/// How many frames have to have come of a source for its clock to be running.
+const GOING: u32 = 10;
 /// The made-up address the extension answers with the MSE object.
 const MSE_ADDRESS: &str = "blob:pms-twatch";
 
@@ -81,14 +99,24 @@ pub(crate) struct Said {
     /// It's been stopped: whatever its threads still come back with (a segment that was on its way) is nobody's news, and
     /// its slot may be another stream's by now.
     over: AtomicBool,
+    /// It's in the wings, to take another's place (wall.rs's `Next`): what it says is nobody's business till then.
+    pub(crate) unseen: AtomicBool,
     /// Whether it's muted (`mute`), as it starts: then the stream's sound isn't played at all (`sound`).
     pub(crate) muted: AtomicBool,
+    /// Its sound's coming and going. (It's `muted` once it's gone.)
+    fade: Fade,
     /// Its first frame is ready.
     pub(crate) shown: AtomicBool,
     /// It's playing; and the picture's size may have changed, to be said.
     playing: AtomicBool,
     resized: AtomicBool,
+    /// It's run out of video, and waits for more.
+    waiting: AtomicBool,
     failed: Mutex<Option<String>>,
+    /// Its playlist's stopped coming, before there was anything to show: the stream's doing.
+    pub(crate) gone: AtomicBool,
+    /// The stream's over, and all there was of it has been fetched: said, unless it was in the wings then (wall.rs's `take_over`).
+    pub(crate) finished: AtomicBool,
     /// It knows the stream's tracks, of a source it's just been given: which of them play is to be said again (`sound`).
     loaded: AtomicBool,
     /// What it was reading has played out: what's waiting, if anything is, goes on (`Ts::on`).
@@ -102,11 +130,16 @@ impl Said {
         Said {
             slot,
             over: AtomicBool::new(false),
+            unseen: AtomicBool::new(false),
             muted: AtomicBool::new(true),
+            fade: Fade::new(),
             shown: AtomicBool::new(false),
             playing: AtomicBool::new(false),
             resized: AtomicBool::new(false),
+            waiting: AtomicBool::new(false),
             failed: Mutex::new(None),
+            gone: AtomicBool::new(false),
+            finished: AtomicBool::new(false),
             loaded: AtomicBool::new(false),
             ended: AtomicBool::new(false),
             opened: AtomicBool::new(false),
@@ -115,7 +148,7 @@ impl Said {
 
     /// A line for the daemon, as this stream's.
     pub(crate) fn say(&self, line: &str) {
-        if self.over.load(Ordering::Acquire) {
+        if self.over.load(Ordering::Acquire) || self.unseen.load(Ordering::Acquire) {
             return;
         }
         match self.slot {
@@ -150,6 +183,7 @@ impl IMFMediaEngineNotify_Impl for Notify_Impl {
         let said = &self.0;
         let is = |e: MF_MEDIA_ENGINE_EVENT| event == e.0 as u32;
         if is(MF_MEDIA_ENGINE_EVENT_PLAYING) || is(MF_MEDIA_ENGINE_EVENT_FORMATCHANGE) {
+            said.waiting.store(false, Ordering::Release);
             said.playing.store(true, Ordering::Release);
             said.resized.store(true, Ordering::Release);
         } else if is(MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY) {
@@ -159,6 +193,7 @@ impl IMFMediaEngineNotify_Impl for Notify_Impl {
         } else if is(MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA) {
             said.loaded.store(true, Ordering::Release);
         } else if is(MF_MEDIA_ENGINE_EVENT_WAITING) {
+            said.waiting.store(true, Ordering::Release);
             if said.playing.load(Ordering::Acquire) {
                 said.say("buffering");
             }
@@ -266,7 +301,7 @@ impl Ts {
     }
 
     /// The sound's wanted, or no longer (`Said::muted`): what's going in starts again, with it or without, at once.
-    fn sounds(&mut self, engine: &IMFMediaEngine, said: &Said) -> R<()> {
+    fn sounds(&mut self, engine: &IMFMediaEngine, said: &Arc<Said>) -> R<()> {
         let wanted = !said.muted.load(Ordering::Relaxed);
         if !self.fed || wanted == self.sound {
             self.sound = wanted;
@@ -284,7 +319,7 @@ impl Ts {
     }
 
     /// The engine reading `feed` from now on.
-    fn play(&mut self, engine: &IMFMediaEngine, said: &Said, feed: Arc<Feed>) -> R<()> {
+    fn play(&mut self, engine: &IMFMediaEngine, said: &Arc<Said>, feed: Arc<Feed>) -> R<()> {
         bytes(engine, said, &feed)?;
         (self.feed, self.since) = (feed, Instant::now());
         Ok(())
@@ -297,7 +332,7 @@ impl Ts {
     }
 
     /// A segment, handed on.
-    fn hand(&mut self, engine: &IMFMediaEngine, said: &Said, segment: &Segment, data: &[u8]) -> R<()> {
+    fn hand(&mut self, engine: &IMFMediaEngine, said: &Arc<Said>, segment: &Segment, data: &[u8]) -> R<()> {
         if self.fed && segment.discontinuity {
             // One waiting already, and here's another: on with the one that was waiting, whatever's left of the one before.
             self.on(engine, said)?;
@@ -318,7 +353,7 @@ impl Ts {
     }
 
     /// From the last segments again, or on to what's waiting: after the engine failed on what it was reading.
-    fn start_again(&mut self, engine: &IMFMediaEngine, said: &Said) -> R<()> {
+    fn start_again(&mut self, engine: &IMFMediaEngine, said: &Arc<Said>) -> R<()> {
         self.feed.end();
         if self.next.is_some() {
             return self.on(engine, said);
@@ -328,12 +363,24 @@ impl Ts {
     }
 
     /// On to what's waiting, if anything is.
-    fn on(&mut self, engine: &IMFMediaEngine, said: &Said) -> R<()> {
+    fn on(&mut self, engine: &IMFMediaEngine, said: &Arc<Said>) -> R<()> {
         match self.next.take() {
             Some(next) => self.play(engine, said, next),
             None => Ok(()),
         }
     }
+}
+
+/// One of the sizes a stream comes in.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct Rendition {
+    pub(crate) bandwidth: u32,
+    /// How many a second.
+    pub(crate) frames: f32,
+    /// How many pixels its shorter side has: its lines, but for one that's upright.
+    pub(crate) lines: u32,
+    /// How much there is to decode in it (share.rs).
+    pub(crate) work: f32,
 }
 
 /// All a playing stream's threads share.
@@ -343,10 +390,15 @@ pub(crate) struct Playing {
     abr: Mutex<Abr>,
     pub(crate) said: Arc<Said>,
     pub(crate) stop: AtomicBool,
-    /// Each rendition's frames a second, lowest bandwidth first, as `abr` counts them.
-    rates: Vec<f32>,
+    /// Lowest bandwidth first, as `abr` counts them.
+    renditions: Vec<Rendition>,
+    /// Whether the card decodes it, and whether it could go from there to the processor and back: Windows' H.264 decoder does both.
+    pub(crate) on_card: bool,
+    pub(crate) either: bool,
     /// It's fragmented MP4, through MSE.
     mp4: bool,
+    /// It was started smaller than it might be, for want of room: as the rendition with this bandwidth.
+    pub(crate) smaller: Option<u32>,
     /// When a segment was first handed on: nothing to show is the engine's doing only after that.
     pub(crate) first_segment: Mutex<Option<Instant>>,
 }
@@ -354,8 +406,50 @@ pub(crate) struct Playing {
 impl Playing {
     /// How many frames a second the rendition it's fetching has.
     pub(crate) fn frames_a_second(&self) -> f32 {
+        self.rendition().frames
+    }
+
+    /// The rendition it's fetching.
+    pub(crate) fn rendition(&self) -> Rendition {
         let at = self.abr.lock().map_or(0, |a| a.at);
-        self.rates.get(at).copied().unwrap_or(30.0)
+        self.renditions.get(at).copied().unwrap_or(Rendition { bandwidth: 0, frames: 30.0, lines: 0, work: 0.0 })
+    }
+
+    /// Whether it's MP4 that's run out of video (of MPEG-TS, `Upkeep` knows: `run_dry`).
+    pub(crate) fn waits(&self) -> bool {
+        self.mp4 && self.said.waiting.load(Ordering::Acquire)
+    }
+
+    /// How much there'd be to decode in it a size smaller: None if it's as small as it's to come (share.rs's `LEAST_LINES`).
+    pub(crate) fn less(&self) -> Option<f32> {
+        let at = self.abr.lock().map_or(0, |a| a.at);
+        at.checked_sub(1).and_then(|at| self.renditions.get(at)).filter(|r| r.lines >= crate::share::LEAST_LINES).map(|r| r.work)
+    }
+}
+
+/// Why a stream didn't start: it didn't come, which isn't the engine's doing and would be no better with Windows' MediaPlayer, or
+/// something here couldn't, which might.
+pub(crate) enum NotStarted {
+    Stream(String),
+    Engine(String),
+}
+
+impl From<String> for NotStarted {
+    fn from(why: String) -> NotStarted {
+        NotStarted::Engine(why)
+    }
+}
+
+impl From<&str> for NotStarted {
+    fn from(why: &str) -> NotStarted {
+        NotStarted::Engine(why.into())
+    }
+}
+
+impl std::fmt::Display for NotStarted {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let (NotStarted::Stream(why) | NotStarted::Engine(why)) = self;
+        f.write_str(why)
     }
 }
 
@@ -382,9 +476,13 @@ pub(crate) fn play(url: &str, proxy: Option<&str>, cap: u32, floor: u32, frames:
         Ok(f) => f.device(),
         Err(_) => return Ended::Couldnt("the frames' lock".into()),
     };
-    let (playing, variants) = match start(&agent, url, cap, floor, &device, None) {
+    let (playing, variants) = match start(&agent, url, &[], cap, floor, &device, None, Some(true)) {
         Ok(p) => p,
-        Err(e) => return Ended::Couldnt(e),
+        Err(NotStarted::Stream(e)) => {
+            say(&format!("failed {e}"));
+            return Ended::Played;
+        }
+        Err(NotStarted::Engine(e)) => return Ended::Couldnt(e),
     };
     let fetching = {
         let (playing, agent) = (playing.clone(), agent.clone());
@@ -402,6 +500,11 @@ pub(crate) fn play(url: &str, proxy: Option<&str>, cap: u32, floor: u32, frames:
     // MediaPlayer; a stream that doesn't come at all (a proxy that won't), it says, and the daemon tries again as ever.
     let began = Instant::now();
     while !playing.said.shown.load(Ordering::Acquire) {
+        if playing.said.gone.load(Ordering::Acquire) {
+            stop(&playing);
+            say(NO_PLAYLIST);
+            return Ended::Played;
+        }
         if let Some(why) = playing.said.failed() {
             stop(&playing);
             return Ended::Couldnt(why);
@@ -427,30 +530,57 @@ pub(crate) fn play(url: &str, proxy: Option<&str>, cap: u32, floor: u32, frames:
 }
 
 /// Everything up to the first segment: the renditions, which one's best, the engine on our device, and where segments go.
-/// The engine decodes on `device`; `slot` is which of a wall's streams it is, if it's one.
-pub(crate) fn start(agent: &net::Agent, url: &str, cap: u32, floor: u32, device: &ID3D11Device, slot: Option<u32>) -> R<(Arc<Playing>, Vec<Variant>)> {
-    let (master, _) = net::get(agent, url, MOST).map_err(|e| format!("its playlist: {e}"))?;
-    let variants = hls::variants(&String::from_utf8_lossy(&master), url);
+/// The engine plays on `device`; `slot` is which of a wall's streams it is, if it's one. `on_card`: whether the card decodes it, or
+/// None for wherever there's room (share.rs). One of a wall's that's told where is another's replacement, and unseen. `known`: the
+/// renditions `url` was found to have before, if it was: Twitch only answers it for so long.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn start(agent: &net::Agent, url: &str, known: &[Variant], cap: u32, floor: u32, device: &ID3D11Device, slot: Option<u32>, on_card: Option<bool>) -> Result<(Arc<Playing>, Vec<Variant>), NotStarted> {
+    let variants = if known.is_empty() {
+        let (master, _) = net::get(agent, url, MOST).map_err(|e| NotStarted::Stream(format!("its playlist: {e}")))?;
+        hls::variants(&String::from_utf8_lossy(&master), url)
+    } else {
+        known.to_vec()
+    };
     if variants.is_empty() {
-        return Err("its playlist has no renditions with a picture".into());
+        // Sound alone, or not a playlist at all: Windows' MediaPlayer would have no picture of it either.
+        return Err(NotStarted::Stream("its playlist has no renditions with a picture".into()));
     }
-    let abr = Abr::new(variants.iter().map(|v| v.bandwidth).collect(), cap, floor, Instant::now());
+    let bandwidths = || variants.iter().map(|v| v.bandwidth).collect();
+    let mut abr = Abr::new(bandwidths(), cap, floor, Instant::now());
+    let renditions: Vec<_> = variants.iter().map(|v| Rendition { bandwidth: v.bandwidth, frames: v.frames_a_second, lines: v.width.min(v.height), work: crate::share::work(v.width, v.height, v.frames_a_second) }).collect();
+    let either = variants[abr.at].codecs.contains("avc1");
+    let replaces = on_card.is_some();
+    // Where there's room for it, in a size there's room for, if it's known how much there is.
+    let (on_card, smaller) = match (on_card, slot) {
+        (Some(on_card), _) => (on_card, 0),
+        (None, None) => (true, 0),
+        (None, Some(slot)) => {
+            let sizes: Vec<f32> = renditions[..=abr.at].iter().rev().enumerate().take_while(|(i, r)| *i == 0 || r.lines >= crate::share::LEAST_LINES).map(|(_, r)| r.work).collect();
+            crate::share::place(slot as usize, &sizes, either)
+        }
+    };
+    if smaller > 0 {
+        abr = Abr::new(bandwidths(), renditions[abr.at - smaller].bandwidth, floor, Instant::now());
+    }
     let first = &variants[abr.at];
-    let (media, _) = net::get(agent, &first.url, MOST).map_err(|e| format!("a rendition's playlist: {e}"))?;
-    let media = hls::media(&String::from_utf8_lossy(&media), &first.url).ok_or("a rendition's playlist isn't one")?;
+    let (media, _) = net::get(agent, &first.url, MOST).map_err(|e| NotStarted::Stream(format!("a rendition's playlist: {e}")))?;
+    let media = hls::media(&String::from_utf8_lossy(&media), &first.url).ok_or_else(|| NotStarted::Stream("a rendition's playlist isn't one".into()))?;
     let mp4 = media.segments.iter().any(|s| s.map.is_some());
 
     unsafe { MFStartup(MF_VERSION, MFSTARTUP_FULL) }.map_err(w)?;
+    crate::soft::ours();
     let said = Arc::new(Said::new(slot));
-    let (engine, source) = unsafe { engine(device, &said, mp4, &first.codecs) }?;
-    let rates = variants.iter().map(|v| v.frames_a_second).collect();
-    let playing = Arc::new(Playing { engine: Free(engine), source: Mutex::new(Free(source)), abr: Mutex::new(abr), said, stop: AtomicBool::new(false), rates, mp4, first_segment: Mutex::new(None) });
-    playing.said.say(&format!("note engine: Windows' media engine on our own device, {}", if mp4 { "fragmented MP4 through MSE" } else { "MPEG-TS through a stream of ours" }));
+    said.unseen.store(slot.is_some() && replaces, Ordering::Release);
+    let smaller = (smaller > 0).then(|| renditions[abr.at].bandwidth);
+    let (engine, source) = unsafe { engine(device, &said, mp4, &first.codecs, on_card) }?;
+    let playing = Arc::new(Playing { engine: Free(engine), source: Mutex::new(Free(source)), abr: Mutex::new(abr), said, stop: AtomicBool::new(false), renditions, on_card, either, mp4, smaller, first_segment: Mutex::new(None) });
+    playing.said.say(&format!("note engine: Windows' media engine on our own device, decoding on the {}, {}", if on_card { "card" } else { "processor" }, if mp4 { "fragmented MP4 through MSE" } else { "MPEG-TS through a stream of ours" }));
     Ok((playing, variants))
 }
 
-/// The engine, decoding on `device` and drawing frames when asked, muted to start with; and where segments go.
-unsafe fn engine(device: &ID3D11Device, said: &Arc<Said>, mp4: bool, codecs: &str) -> R<(IMFMediaEngine, Source)> {
+/// The engine, on `device`, decoding there or on the processor and drawing frames when asked, muted to start with; and where
+/// segments go.
+unsafe fn engine(device: &ID3D11Device, said: &Arc<Said>, mp4: bool, codecs: &str, on_card: bool) -> R<(IMFMediaEngine, Source)> {
     unsafe {
         // It uses the device from threads of its own.
         // What it returns is whether it was so before.
@@ -459,6 +589,7 @@ unsafe fn engine(device: &ID3D11Device, said: &Arc<Said>, mp4: bool, codecs: &st
         MFCreateDXGIDeviceManager(&mut token, &mut manager).map_err(w)?;
         let manager = manager.ok_or("no device manager")?;
         manager.ResetDevice(device, token).map_err(w)?;
+        let manager = if on_card { manager } else { crate::soft::without_decoder(manager) };
         let factory: IMFMediaEngineClassFactory = CoCreateInstance(&CLSID_MFMediaEngineClassFactory, None, CLSCTX_INPROC_SERVER).map_err(w)?;
         let mut attrs = None;
         MFCreateAttributes(&mut attrs, 4).map_err(w)?;
@@ -517,13 +648,77 @@ unsafe fn engine(device: &ID3D11Device, said: &Arc<Said>, mp4: bool, codecs: &st
 
 /// The engine reading `feed`, from what comes next. That it waits for the new stream to get going isn't the network
 /// stalling, and isn't said.
-fn bytes(engine: &IMFMediaEngine, said: &Said, feed: &Arc<Feed>) -> R<()> {
+fn bytes(engine: &IMFMediaEngine, said: &Arc<Said>, feed: &Arc<Feed>) -> R<()> {
     said.playing.store(false, Ordering::Release);
     said.ended.store(false, Ordering::Release);
     unsafe {
         engine.cast::<IMFMediaEngineEx>().map_err(w)?.SetSourceFromByteStream(&Live::stream(feed.clone()), &BSTR::from("live.ts")).map_err(w)?;
-        engine.Play().map_err(w)
+        engine.Play().map_err(w)?;
     }
+    if let Some(turn) = said.fade.again() {
+        comes(engine, said, turn);
+    }
+    Ok(())
+}
+
+/// How loud the engine plays it, as its fade has it.
+fn loud(engine: &IMFMediaEngine, volume: f64) {
+    let _ = unsafe { engine.SetVolume(volume) };
+}
+
+/// Its sound comes up, once it's playing, as was asked at `turn`.
+fn comes(engine: &IMFMediaEngine, said: &Arc<Said>, turn: u32) {
+    loud(engine, said.fade.loudness());
+    let (theirs, engine_theirs) = (said.clone(), Free(engine.clone()));
+    let work = move || {
+        let engine = engine_theirs;
+        let said = theirs;
+        said.fade.follow(turn, |v| loud(&engine.0, v), || said.playing.load(Ordering::Acquire), || said.over.load(Ordering::Acquire));
+    };
+    if std::thread::Builder::new().name("twatch-fade".into()).spawn(work).is_err() {
+        // Then it's there at once.
+        said.fade.follow(turn, |v| loud(engine, v), || true, || false);
+    }
+}
+
+/// Its sound goes, and once it has, it isn't played at all.
+fn goes(playing: &Arc<Playing>) {
+    let turn = playing.said.fade.ask(false);
+    let theirs = playing.clone();
+    let work = move || {
+        let said = &theirs.said;
+        if !said.fade.follow(turn, |v| loud(&theirs.engine.0, v), || true, || said.over.load(Ordering::Acquire)) {
+            return;
+        }
+        let Ok(_hands) = said.fade.hands.lock() else { return };
+        if !said.fade.is_past(turn)
+            && let Err(e) = heard(&theirs, false)
+        {
+            said.say(&format!("note mute: {e}"));
+        }
+    };
+    if std::thread::Builder::new().name("twatch-fade".into()).spawn(work).is_err() {
+        let _ = heard(playing, false);
+    }
+}
+
+/// Has its sound played, or not.
+fn heard(playing: &Playing, on: bool) -> R<()> {
+    let engine = &playing.engine.0;
+    playing.said.muted.store(!on, Ordering::Relaxed);
+    unsafe { engine.SetMuted(!on) }.map_err(w)?;
+    if playing.mp4 {
+        // Before its first frame the engine doesn't know the stream's tracks yet: `look_after` leaves a muted one's sound out once it
+        // does.
+        if playing.said.shown.load(Ordering::Acquire) {
+            sound(engine, on)?;
+        }
+    } else if let Ok(mut source) = playing.source.lock()
+        && let Source::Bytes(ts) = &mut source.0
+    {
+        ts.sounds(engine, &playing.said)?;
+    }
+    Ok(())
 }
 
 /// Has the engine play the stream's sound, or leave it out altogether. Only muted, it goes on decoding the sound and keeps a
@@ -550,10 +745,19 @@ fn sound(engine: &IMFMediaEngine, on: bool) -> R<()> {
     }
 }
 
-/// Stops it: the threads let go, the engine shut down.
-pub(crate) fn stop(playing: &Arc<Playing>) {
+/// It's to stop: nothing more is fetched for it, and nothing it says is anybody's news.
+pub(crate) fn over(playing: &Playing) {
     playing.stop.store(true, Ordering::Release);
     playing.said.over.store(true, Ordering::Release);
+}
+
+/// Stops it: the threads let go, the engine shut down; once its sound's gone, if it was heard, of what it still has in hand.
+pub(crate) fn stop(playing: &Arc<Playing>) {
+    over(playing);
+    if playing.said.fade.is_on() && playing.said.playing.load(Ordering::Acquire) {
+        let turn = playing.said.fade.ask(false);
+        playing.said.fade.follow(turn, |v| loud(&playing.engine.0, v), || true, || false);
+    }
     if let Ok(source) = playing.source.lock()
         && let Source::Bytes(ts) = &source.0
     {
@@ -595,7 +799,7 @@ pub(crate) fn fetch(playing: &Arc<Playing>, agent: &net::Agent, variants: &[Vari
         return;
     }
     let mut inits: Vec<(String, Vec<u8>)> = Vec::new();
-    let mut in_ad = false;
+    let (mut in_ad, mut broken) = (false, false);
     loop {
         let next = {
             let Ok(mut q) = queue.inner.lock() else { return };
@@ -615,12 +819,14 @@ pub(crate) fn fetch(playing: &Arc<Playing>, agent: &net::Agent, variants: &[Vari
                 };
             }
         };
-        let Some((at, segment)) = next else {
+        let Some((at, mut segment)) = next else {
+            playing.said.finished.store(true, Ordering::Release);
             playing.said.say("ended");
             return;
         };
         // Once more if it doesn't come: a connection that went away, as they do through a proxy.
         let fetched = net::get(agent, &segment.url, MOST).or_else(|_| net::get(agent, &segment.url, MOST));
+        carry(&mut segment, &mut broken, fetched.is_ok());
         let Ok((data, took)) = fetched else {
             playing.said.say(&format!("note engine: a segment couldn't be had: {}", fetched.err().unwrap_or_default()));
             continue;
@@ -639,21 +845,58 @@ pub(crate) fn fetch(playing: &Arc<Playing>, agent: &net::Agent, variants: &[Vari
         if let Ok(mut first) = playing.first_segment.lock() {
             first.get_or_insert_with(Instant::now);
         }
-        let moved = playing.abr.lock().ok().and_then(|mut a| a.fetched(data.len(), took, segment.duration, Instant::now()));
-        if moved.is_some_and(|to| to != at)
+        let to = playing.abr.lock().ok().map(|mut a| {
+            a.fetched(data.len(), took, segment.duration, Instant::now());
+            a.at
+        });
+        // Of its own accord, or as it's been told to meanwhile.
+        if to.is_some_and(|to| to != at)
             && let Ok(mut q) = queue.inner.lock()
         {
             // The rest of what's queued is the other rendition's: the playlist goes on from the next segment in the new one.
             q.segments.clear();
             q.resume = Some((segment.sequence + 1, segment.date.map(|d| d + f64::from(segment.duration))));
         }
-        keep_up(playing);
+        keep_up(playing, segment.duration);
+    }
+}
+
+/// Has `segment` start a new run of times if one before it was to and never came (`broken`), and leaves that for the next if it
+/// didn't come either (`came`): put on after the one before as if it followed on, it would stop the engine.
+fn carry(segment: &mut Segment, broken: &mut bool, came: bool) {
+    segment.discontinuity |= *broken;
+    *broken = !came && segment.discontinuity;
+}
+
+/// Where a playlist with `segments` in it goes on from, and whether that's a break in the stream, `last` being the newest there's been
+/// of it: from the one after that; or from a few back from its newest to start with, and again if that's fallen out of its window, or
+/// if it's begun again, with numbers far lower than it had. One that's a few behind hasn't, as another server's copy of it or another
+/// rendition's may be: there's nothing new in it yet.
+fn next_from(last: Option<u64>, segments: &[Segment]) -> (u64, bool) {
+    let first = segments.first().map_or(0, |s| s.sequence);
+    let begun_again = |last: u64| segments.last().is_some_and(|s| s.sequence.saturating_add(segments.len().max(START_BACK) as u64) < last);
+    match last {
+        Some(l) if l + 1 >= first && !begun_again(l) => (l + 1, false),
+        was => (segments.iter().rev().nth(START_BACK - 1).or(segments.first()).map_or(0, |s| s.sequence), was.is_some()),
+    }
+}
+
+/// How long before a playlist's looked at again, whose newest segment lasts `lasts` seconds and was first seen `since` ago: until
+/// just before the next is due, then often till it's there; less and less, of one that has stopped. Not by the playlist's own target,
+/// which Twitch sets at three times what its segments last.
+fn look_again(lasts: f32, since: Duration) -> Duration {
+    let due = Duration::from_secs_f32(lasts.clamp(0.5, 10.0) * 0.9);
+    match due.checked_sub(since) {
+        Some(left) if left > OFTEN => left,
+        _ => (since.saturating_sub(due) / 4).clamp(OFTEN, Duration::from_secs(3)),
     }
 }
 
 /// Follows the playlist of the rendition `abr` chooses, queueing each new segment, until it's stopped or the stream ends.
 fn follow(playing: &Playing, agent: &net::Agent, variants: &[Variant], queue: &Queue) {
     let (mut last, mut said_rate, mut fails) = (None::<u64>, 0u32, 0u32);
+    // When its newest segment was first seen, and how long that one lasts.
+    let mut newest = (Instant::now(), 2.0);
     let end = |queue: &Queue| {
         if let Ok(mut q) = queue.inner.lock() {
             q.ended = true;
@@ -677,7 +920,7 @@ fn follow(playing: &Playing, agent: &net::Agent, variants: &[Variant], queue: &Q
             fails += 1;
             if fails >= 10 {
                 if !playing.said.shown.load(Ordering::Acquire) {
-                    playing.said.fail("its playlist couldn't be had".into());
+                    playing.said.gone.store(true, Ordering::Release);
                 }
                 return end(queue);
             }
@@ -685,6 +928,10 @@ fn follow(playing: &Playing, agent: &net::Agent, variants: &[Variant], queue: &Q
             continue;
         };
         fails = 0;
+        // On to another rendition while this one's was coming: that's the one to go by.
+        if playing.abr.lock().is_ok_and(|a| a.at != at) {
+            continue;
+        }
         let Ok(mut q) = queue.inner.lock() else { return };
         if let Some((number, date)) = q.resume.take() {
             // By when it starts, where both playlists say: a rendition's numbers are its own playlist's (hls.rs), and
@@ -697,17 +944,12 @@ fn follow(playing: &Playing, agent: &net::Agent, variants: &[Variant], queue: &Q
             };
             last = Some(from.saturating_sub(1));
         }
-        // From a few segments back from the newest to start with; and again if it's fallen out of the playlist's window,
-        // which is a break in the stream.
-        let first = media.segments.first().map_or(0, |s| s.sequence);
-        let (from, broken) = match last {
-            Some(l) if l + 1 >= first => (l + 1, false),
-            was => (media.segments.iter().rev().nth(START_BACK - 1).or(media.segments.first()).map_or(0, |s| s.sequence), was.is_some()),
-        };
+        let (from, broken) = next_from(last, &media.segments);
         for (n, segment) in media.segments.iter().filter(|s| s.sequence >= from).enumerate() {
             let mut segment = segment.clone();
             segment.discontinuity |= broken && n == 0;
             last = Some(segment.sequence);
+            newest = (began, segment.duration);
             q.segments.push_back((at, segment));
         }
         if media.ended {
@@ -718,27 +960,26 @@ fn follow(playing: &Playing, agent: &net::Agent, variants: &[Variant], queue: &Q
         if media.ended {
             return;
         }
-        // Twitch's playlists change with each segment, every 2 s: looked at twice as often.
-        let every = Duration::from_secs_f32((media.target / 2.0).clamp(0.5, 3.0));
-        if let Some(rest) = every.checked_sub(began.elapsed()) {
-            std::thread::sleep(rest);
-        }
+        std::thread::sleep(look_again(newest.1, newest.0.elapsed()));
     }
 }
 
 /// Hands `segment`'s `data` on to the engine: through MSE after its init segment, if that isn't the one in already; or into
 /// the byte stream, a new one at a discontinuity.
 fn hand_on(playing: &Playing, agent: &net::Agent, segment: &Segment, data: &[u8], inits: &mut Vec<(String, Vec<u8>)>) -> R<()> {
+    // Fetched before the source is held: others would wait for the network with it.
+    if let Some(map) = &segment.map
+        && !inits.iter().any(|(u, _)| u == map)
+    {
+        let (bytes, _) = net::get(agent, map, MOST).map_err(|e| format!("an init segment: {e}"))?;
+        inits.push((map.clone(), bytes));
+    }
     let mut source = playing.source.lock().map_err(|_| "the source's lock")?;
     match &mut source.0 {
         Source::Mse { buffer, init, .. } => {
             if let Some(map) = &segment.map
                 && init.as_ref() != Some(map)
             {
-                if !inits.iter().any(|(u, _)| u == map) {
-                    let (bytes, _) = net::get(agent, map, MOST).map_err(|e| format!("an init segment: {e}"))?;
-                    inits.push((map.clone(), bytes));
-                }
                 let bytes = &inits.iter().find(|(u, _)| u == map).ok_or("no init segment")?.1;
                 append(buffer, bytes, &playing.stop)?;
                 *init = Some(map.clone());
@@ -761,10 +1002,28 @@ fn append(buffer: &IMFSourceBuffer, data: &[u8], stop: &AtomicBool) -> R<()> {
     unsafe { buffer.Append(data) }.map_err(|e| format!("MSE wouldn't take a segment: {e}"))
 }
 
-/// Keeps it near the live edge, and its memory small: with MSE, to the start of what's buffered at first, back near the end
-/// when it's fallen too far behind, and what's long played let go of; with the byte stream, a new one from the newest
-/// segments when too much has piled up unread, and what's waiting put on if the one before never said it was over.
-fn keep_up(playing: &Playing) {
+/// How far behind the newest segment it may fall, with segments of `segment` seconds: more than what it starts with, and one more
+/// after it, or it would be told it had fallen behind for only starting.
+fn behind(segment: f32) -> f64 {
+    BEHIND.max(f64::from(segment) * (KEPT.max(START_BACK) as f64 + 2.0))
+}
+
+/// What put it behind, for the log, when the longest that nothing came for lately was `longest` seconds: segments of `segment` seconds
+/// come about as far apart as they're long.
+fn why_behind(longest: f32, segment: f32) -> String {
+    if longest > 2.0 * segment + 2.0 { format!("its video came late: none for {longest:.0} s") } else { format!("its video came as it should, {longest:.1} s apart at the most: it's the decoding that's slow") }
+}
+
+/// How much may wait for the stream before it to play out, with segments of `segment` seconds.
+fn waits(segment: f32) -> f32 {
+    WAITS.max(segment * (KEPT as f32 + 1.0))
+}
+
+/// Keeps it near the live edge, and its memory small, its segments being `segment` seconds long: with MSE, to the start of what's
+/// buffered at first, back near the end when it's fallen too far behind, and what's long played let go of; with the byte stream, a
+/// new one from the newest segments when too much has piled up unread, and what's waiting put on if the one before never said it
+/// was over.
+fn keep_up(playing: &Playing, segment: f32) {
     let Ok(mut source) = playing.source.lock() else { return };
     let engine = &playing.engine.0;
     match &mut source.0 {
@@ -776,21 +1035,22 @@ fn keep_up(playing: &Playing) {
             }
             let (Ok(start), Ok(end)) = (ranges.GetStart(0), ranges.GetEnd(n - 1)) else { return };
             let now = engine.GetCurrentTime();
-            if now < start || end - now > BEHIND {
+            if now < start || end - now > behind(segment) {
                 let _ = engine.SetCurrentTime(if now < start { start } else { end - 3.0 });
             } else if now - start > 3.0 * KEEP_PLAYED {
                 let _ = buffer.Remove(start, now - KEEP_PLAYED);
             }
         },
         Source::Bytes(ts) => {
-            if ts.next.as_ref().is_some_and(|next| next.ahead() > WAITS) {
+            if ts.next.as_ref().is_some_and(|next| next.ahead() > waits(segment)) {
                 // The one before should have played out by now.
                 let _ = ts.on(engine, &playing.said);
-            } else if ts.next.is_none() && f64::from(ts.feed.ahead()) > BEHIND {
+            } else if ts.next.is_none() && f64::from(ts.feed.ahead()) > behind(segment) {
+                let why = why_behind(ts.feed.longest_wait().as_secs_f32(), segment);
                 ts.feed.end();
                 let fresh = ts.again();
                 if ts.play(engine, &playing.said, fresh).is_ok() {
-                    playing.said.say("note engine: fallen behind: back to the live edge");
+                    playing.said.say(&format!("note engine: fallen behind: back to the live edge ({why})"));
                 }
             }
         }
@@ -803,11 +1063,66 @@ pub(crate) struct Upkeep {
     pub(crate) last_frame: Instant,
     started_again: Option<Instant>,
     told_to_fail: Instant,
+    timing: Timing,
+    /// Its clock's stopped, with nothing left to show: since when, and how much of the stream had come by then.
+    dry: Option<(Instant, f32)>,
+    /// When it last went on after that.
+    went_on: Option<Instant>,
+    /// How many frames have come of what it's reading, by when that began: it's going once a few have.
+    from: (Option<Instant>, u32),
+}
+
+/// How a stream's frames have come since it was last looked at (`on_time`).
+struct Timing {
+    since: Instant,
+    shown: u32,
+    /// How many the engine had let go of as too late, by then: None until it's settled.
+    dropped: Option<u32>,
+    /// How many looks in a row it's been behind.
+    behind: u32,
+    /// When it was last started again for being late, and how long after that it may be again.
+    again: Option<Instant>,
+    wait: Duration,
+}
+
+impl Timing {
+    /// Looked at from now on, once it's had time to settle.
+    fn settle(&mut self) {
+        (self.since, self.dropped, self.behind) = (Instant::now() + SETTLES, None, 0);
+    }
+}
+
+/// How a stream keeps up with its own clock.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Kept {
+    Up,
+    /// A good part of its frames come too late to be shown.
+    Behind,
+    /// Nearly all of them do: a picture that's frozen, but for one now and then.
+    Lost,
+}
+
+/// How one keeps up that showed `shown` frames a second and let go of `dropped`, where `wanted` were asked for of the `comes`
+/// there are.
+fn kept(shown: f32, dropped: f32, wanted: f32, comes: f32) -> Kept {
+    if dropped > comes / 2.0 && shown < wanted / 8.0 {
+        Kept::Lost
+    } else if dropped > comes / 5.0 && shown < wanted * 0.7 {
+        Kept::Behind
+    } else {
+        Kept::Up
+    }
 }
 
 impl Upkeep {
     pub(crate) fn new() -> Upkeep {
-        Upkeep { last_frame: Instant::now(), started_again: None, told_to_fail: Instant::now() }
+        let timing = Timing { since: Instant::now() + SETTLES, shown: 0, dropped: None, behind: 0, again: None, wait: LATE_AGAIN };
+        Upkeep { last_frame: Instant::now(), started_again: None, told_to_fail: Instant::now(), timing, dry: None, went_on: None, from: (None, 0) }
+    }
+
+    /// Whether it's had video to show for the last `while_`: a frame that's missing otherwise says nothing of how it's decoded.
+    pub(crate) fn supplied(&self, while_: Duration) -> bool {
+        self.dry.is_none() && self.went_on.is_none_or(|at| at.elapsed() > while_)
     }
 }
 
@@ -820,8 +1135,95 @@ pub(crate) fn tick(playing: &Playing, upkeep: &mut Upkeep) -> bool {
     let new = unsafe { (Interface::vtable(engine).OnVideoStreamTick)(Interface::as_raw(engine), &mut pts) }.0 == 0;
     if new {
         upkeep.last_frame = Instant::now();
+        upkeep.timing.shown += 1;
+        upkeep.from.1 += 1;
     }
     new
+}
+
+/// How many of the stream's frames the engine has let go of as too late, since it started: none if it won't say.
+fn dropped(engine: &IMFMediaEngine) -> u32 {
+    engine.cast::<IMFMediaEngineEx>().and_then(|e| unsafe { e.GetStatistics(MF_MEDIA_ENGINE_STATISTIC_FRAMES_DROPPED) }).map_or(0, |v| unsafe { v.Anonymous.Anonymous.Anonymous.ulVal })
+}
+
+/// Looks, every `LOOK`, at whether a stream's frames come in time for the engine's own clock, and says `late` of one that has
+/// lost it or keeps falling behind, for the daemon to have it play a smaller rendition if it goes on.
+///
+/// A stream whose segments start coming later than they did stays late: they come only as fast as they're played, and the engine's clock
+/// doesn't wait. So one that has lost it starts again from its last segments, with a few seconds in hand. (One that only a busy moment
+/// put behind catches up by itself, soft.rs.)
+fn on_time(playing: &Playing, upkeep: &mut Upkeep) {
+    let t = &mut upkeep.timing;
+    // Not one that isn't asked for all its frames.
+    if !VIDEO.load(Ordering::Relaxed) {
+        return t.settle();
+    }
+    let now = Instant::now();
+    let Some(took) = now.checked_duration_since(t.since) else { return };
+    let Some(before) = t.dropped else {
+        (t.since, t.shown, t.dropped) = (now, 0, Some(dropped(&playing.engine.0)));
+        return;
+    };
+    if took < LOOK {
+        return;
+    }
+    let (secs, comes, cap) = (took.as_secs_f32(), playing.frames_a_second(), FPS.load(Ordering::Relaxed) as f32);
+    let all = dropped(&playing.engine.0);
+    let gone = all.saturating_sub(before);
+    let how = kept(t.shown as f32 / secs, gone as f32 / secs, if cap > 0.0 { comes.min(cap) } else { comes }, comes);
+    (t.since, t.shown, t.dropped) = (now, 0, Some(all));
+    t.behind = if how == Kept::Up { 0 } else { t.behind + 1 };
+    if t.behind > 0 && t.behind.is_multiple_of(2) {
+        playing.said.say("late");
+    }
+    if how != Kept::Lost || t.again.is_some_and(|at| at.elapsed() < t.wait) {
+        return;
+    }
+    let Ok(mut source) = playing.source.lock() else { return };
+    let Source::Bytes(ts) = &mut source.0 else { return };
+    if ts.start_again(&playing.engine.0, &playing.said).is_ok() {
+        playing.said.say("note engine: its frames come too late for its clock: back a few seconds");
+        if t.behind == 1 {
+            playing.said.say("late");
+        }
+        t.wait = if t.again.is_some_and(|at| at.elapsed() < 2 * LATE_AGAIN_MOST) { (t.wait * 2).min(LATE_AGAIN_MOST) } else { LATE_AGAIN };
+        t.again = Some(now);
+        t.settle();
+    }
+}
+
+/// Stops the engine's clock when a stream's run out of video, and lets it go on once there's some again. For a byte stream the engine
+/// doesn't: its clock runs on, and it drops what comes after as late. (With a segment going in just now, it's looked at the next time:
+/// whoever draws doesn't wait.)
+fn run_dry(playing: &Playing, upkeep: &mut Upkeep) {
+    let Ok(source) = playing.source.try_lock() else { return };
+    let Source::Bytes(ts) = &source.0 else { return };
+    let engine = &playing.engine.0;
+    if upkeep.from.0 != Some(ts.since) {
+        upkeep.from = (Some(ts.since), 0);
+    }
+    match upkeep.dry {
+        // Not one that's only just started, or gone on, whose first frames are on their way: the first is there a while before the
+        // clock runs.
+        None if ts.next.is_none() && upkeep.last_frame.elapsed() > DRY && upkeep.from.1 > GOING && upkeep.went_on.is_none_or(|at| at.elapsed() > 4 * DRY) && ts.feed.ahead() == 0.0 => {
+            if unsafe { engine.Pause() }.is_ok() {
+                upkeep.dry = Some((Instant::now(), ts.feed.came()));
+                playing.said.say("buffering");
+            }
+        }
+        // Two segments, or one that's been there as long as it lasts: with less, the next to be a moment late would stop it again.
+        Some((since, had)) => {
+            let (came, segment) = (ts.feed.came() - had, ts.kept.back().map_or(2.0, |(_, s)| *s));
+            // Another source since: that one plays by itself.
+            if ts.next.is_some() || came < 0.0 || came > 1.5 * segment || (came > 0.0 && since.elapsed().as_secs_f32() > 2.0 * segment) {
+                let _ = unsafe { engine.Play() };
+                upkeep.dry = None;
+                (upkeep.went_on, upkeep.last_frame) = (Some(Instant::now()), Instant::now());
+                upkeep.timing.settle();
+            }
+        }
+        None => {}
+    }
 }
 
 /// Looks after a stream that's playing, between its frames: a stream that follows a break goes on once the one before has
@@ -839,7 +1241,8 @@ pub(crate) fn look_after(playing: &Playing, upkeep: &mut Upkeep) -> R<()> {
         upkeep.told_to_fail = Instant::now();
     }
     if shown && let Some(why) = playing.said.take_failed() {
-        let again = upkeep.started_again.is_none_or(|at| at.elapsed() > AGAIN_AFTER)
+        let again = !playing.mp4
+            && upkeep.started_again.is_none_or(|at| at.elapsed() > AGAIN_AFTER)
             && playing.source.lock().is_ok_and(|mut source| match &mut source.0 {
                 Source::Bytes(ts) => ts.start_again(engine, &playing.said).is_ok(),
                 Source::Mse { .. } => false,
@@ -850,8 +1253,13 @@ pub(crate) fn look_after(playing: &Playing, upkeep: &mut Upkeep) -> R<()> {
         playing.said.say(&format!("note engine: {why}: its stream starts again"));
         (upkeep.started_again, upkeep.last_frame) = (Some(Instant::now()), Instant::now());
     }
+    // The source of an MP4 stream is held for as long as a segment takes to go in, and none of this is for one.
+    if shown && !playing.mp4 {
+        run_dry(playing, upkeep);
+    }
     // What it was reading has played out: on to what's come since, if it's a stream of its own.
-    if (playing.said.ended.swap(false, Ordering::AcqRel) || upkeep.last_frame.elapsed() > PLAYED_OUT)
+    if !playing.mp4
+        && (playing.said.ended.swap(false, Ordering::AcqRel) || upkeep.last_frame.elapsed() > PLAYED_OUT)
         && let Ok(mut source) = playing.source.lock()
         && let Source::Bytes(ts) = &mut source.0
         && ts.played_out(upkeep.last_frame.elapsed())
@@ -875,6 +1283,10 @@ pub(crate) fn look_after(playing: &Playing, upkeep: &mut Upkeep) -> R<()> {
         if unsafe { engine.GetNativeVideoSize(Some(&mut width), Some(&mut height)) }.is_ok() && width > 0 {
             playing.said.say(&format!("playing {width} {height}"));
         }
+        upkeep.timing.settle();
+    }
+    if shown && !playing.mp4 {
+        on_time(playing, upkeep);
     }
     Ok(())
 }
@@ -920,8 +1332,8 @@ fn draw(playing: &Playing, frames: &Mutex<Frames>) {
 
 /// What a stream's told about itself, `word` with its `value`: its limits (`cap` and `floor`, as they stand, kept by whoever
 /// listens), whether it's muted, how loud. False if `word` is none of those.
-pub(crate) fn told(playing: &Playing, word: &str, value: u32, cap: &mut u32, floor: &mut u32) -> R<bool> {
-    let engine = &playing.engine.0;
+pub(crate) fn told(playing: &Arc<Playing>, word: &str, value: u32, cap: &mut u32, floor: &mut u32) -> R<bool> {
+    let (engine, fade) = (&playing.engine.0, &playing.said.fade);
     match word {
         "cap" | "floor" => {
             if word == "cap" {
@@ -929,22 +1341,31 @@ pub(crate) fn told(playing: &Playing, word: &str, value: u32, cap: &mut u32, flo
             } else {
                 *floor = value;
             }
-            // The fetching takes it up at its next segment.
+            // The fetching takes it up at its next segment (`fetch`).
             let (cap, floor) = (*cap, *floor);
             let _ = playing.abr.lock().map(|mut a| a.limits(cap, floor, Instant::now()));
         }
-        "mute" => {
-            playing.said.muted.store(value != 0, Ordering::Relaxed);
-            unsafe { engine.SetMuted(value != 0) }.map_err(w)?;
-            match playing.source.lock().as_deref_mut() {
-                Ok(Free(Source::Bytes(ts))) => ts.sounds(engine, &playing.said)?,
-                // Before its first frame the engine doesn't know the stream's tracks yet: `look_after` leaves a muted
-                // one's sound out once it does.
-                _ if playing.said.shown.load(Ordering::Acquire) => sound(engine, value == 0)?,
-                _ => {}
+        "mute" if value != 0 => {
+            if fade.is_on() {
+                goes(playing);
             }
         }
-        "volume" => unsafe { engine.SetVolume(f64::from(value.min(100)) / 100.0) }.map_err(w)?,
+        "mute" => {
+            if !fade.is_on() {
+                let _hands = fade.hands.lock();
+                // It may be on its way out still: then it's only to come back up. Said first, so that what `heard` starts again with its
+                // sound comes up from nothing.
+                fade.ask(true);
+                loud(engine, fade.loudness());
+                let done = heard(playing, true);
+                comes(engine, &playing.said, fade.ask(true));
+                done?;
+            }
+        }
+        "volume" => {
+            fade.set_volume(value);
+            loud(engine, fade.loudness());
+        }
         _ => return Ok(false),
     }
     Ok(true)
@@ -967,7 +1388,7 @@ pub(crate) fn told_all(word: &str, value: u32) -> bool {
 }
 
 /// What comes in on stdin, until it closes.
-fn listen(playing: &Playing, mut cap: u32, mut floor: u32) {
+fn listen(playing: &Arc<Playing>, mut cap: u32, mut floor: u32) {
     let mut told_no_controls = false;
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { break };
@@ -989,5 +1410,83 @@ fn listen(playing: &Playing, mut cap: u32, mut floor: u32) {
         if let Err(e) = done {
             playing.said.say(&format!("note {word}: {e}"));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_playlist_is_looked_at_as_its_next_segment_s_due_and_often_till_it_s_there() {
+        let secs = Duration::from_secs_f32;
+        // Just seen: when the next one's nearly due, by how long they last, whatever the playlist says of their longest.
+        assert!((look_again(2.0, Duration::ZERO).as_secs_f32() - 1.8).abs() < 0.01);
+        assert!((look_again(4.17, secs(0.5)).as_secs_f32() - 3.253).abs() < 0.01);
+        // Due, or a little late: often.
+        assert_eq!(look_again(2.0, secs(1.7)), OFTEN);
+        assert_eq!(look_again(2.0, secs(2.5)), OFTEN);
+        // A stream that's stopped coming is asked after less and less, and never less than every few seconds.
+        assert!(look_again(2.0, secs(8.0)) > 3 * OFTEN);
+        assert_eq!(look_again(2.0, secs(600.0)), Duration::from_secs(3));
+    }
+
+    /// Segments numbered from `from`, up to but not `to`.
+    fn segments(from: u64, to: u64) -> Vec<Segment> {
+        (from..to).map(|sequence| Segment { sequence, duration: 2.0, url: String::new(), map: None, discontinuity: false, ad: false, date: None }).collect()
+    }
+
+    #[test]
+    fn a_playlist_goes_on_from_the_last_segment_and_from_near_its_newest_when_it_s_begun_again() {
+        assert_eq!(next_from(None, &segments(100, 115)), (111, false), "a few back from the newest to start with");
+        assert_eq!(next_from(None, &segments(0, 2)), (0, false), "all there is, of a stream that's only just started");
+        assert_eq!(next_from(Some(114), &segments(101, 116)), (115, false));
+        assert_eq!(next_from(Some(114), &segments(100, 115)), (115, false), "nothing new");
+        assert_eq!(next_from(Some(50), &segments(100, 115)), (111, true), "it's fallen out of the window");
+        assert_eq!(next_from(Some(114), &segments(98, 113)), (115, false), "a copy that's a few behind");
+        assert_eq!(next_from(Some(5000), &segments(0, 1)), (0, true), "begun again, from nought");
+        assert_eq!(next_from(Some(5000), &segments(200, 215)), (211, true));
+        assert_eq!((next_from(None, &[]), next_from(Some(7), &[])), ((0, false), (8, false)));
+    }
+
+    #[test]
+    fn a_break_in_the_stream_isnt_lost_with_the_segment_that_said_it() {
+        let mut all = segments(0, 6);
+        all[1].discontinuity = true;
+        let (mut broken, came) = (false, [true, false, false, true, true, false]);
+        for (segment, came) in all.iter_mut().zip(came) {
+            carry(segment, &mut broken, came);
+        }
+        assert!(!all[0].discontinuity && all[3].discontinuity, "the first that comes after it starts the new run of times");
+        assert!(!all[4].discontinuity && !broken, "and the ones after follow on from that; so does one after another that never came");
+    }
+
+    #[test]
+    fn a_stream_of_long_segments_isnt_behind_for_starting_with_a_few_of_them() {
+        for segment in [1.0f32, 2.0, 4.17, 6.0] {
+            // What it starts with, or starts again with, and the next one, before any of it's been read.
+            let first = f64::from(segment) * (KEPT.max(START_BACK) + 1) as f64;
+            assert!(first < behind(segment), "{segment} s: {first} against {}", behind(segment));
+            assert!(segment * KEPT as f32 <= waits(segment), "{segment} s");
+        }
+        assert_eq!((behind(2.0), waits(2.0)), (BEHIND, WAITS), "Twitch's usual ones");
+    }
+
+    #[test]
+    fn a_stream_thats_fallen_behind_says_whether_its_the_network() {
+        assert_eq!(why_behind(11.0, 2.0), "its video came late: none for 11 s");
+        assert!(why_behind(2.6, 2.0).contains("2.6 s apart") && why_behind(2.6, 2.0).contains("decoding"));
+        assert!(why_behind(9.0, 4.0).contains("decoding"), "long segments come farther apart");
+    }
+
+    #[test]
+    fn a_stream_is_lost_when_nearly_all_its_frames_come_too_late_and_not_for_having_none() {
+        assert_eq!(kept(60.0, 0.0, 60.0, 60.0), Kept::Up);
+        assert_eq!(kept(0.6, 46.0, 60.0, 60.0), Kept::Lost, "one in each segment");
+        assert_eq!(kept(0.0, 0.0, 60.0, 60.0), Kept::Up, "nothing's come at all: there's nothing to go back to");
+        assert_eq!(kept(30.0, 0.0, 60.0, 60.0), Kept::Up, "30 a second in a stream that says 60");
+        assert_eq!(kept(30.0, 30.0, 30.0, 60.0), Kept::Up, "only 30 asked for");
+        assert_eq!(kept(35.0, 25.0, 60.0, 60.0), Kept::Behind);
+        assert_eq!(kept(50.0, 10.0, 60.0, 60.0), Kept::Up, "a few");
     }
 }

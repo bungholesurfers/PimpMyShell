@@ -16,6 +16,29 @@ pub const SIGNATURE: &str = "pms-update.json.sig";
 /// prints one, `pms-release pubkey` again from the secret file). Never a secret half: this file is public.
 pub const PUBLIC_KEYS: &[&str] = &["940d82074be3a2ab46657a0a0e4daa7f6fc4fd3d3711210e4035a0e694e7c68e"];
 
+/// The keys that approve a version to install itself, as hex: public halves again. The secret half is never on GitHub, nor on any
+/// machine that builds a release, and its holder signs each version by hand (package.rs). With none listed, nothing installs itself.
+/// A new key goes beside the old one, or takes its place, and each version is approved with both (`signed`) for as long as anybody
+/// has a copy that knows only the old.
+pub const APPROVAL_KEYS: &[&str] = &["64af804a96722de03c6093332e1b9f04495bfff9346310bf41df14f9c2d34cc9"];
+
+/// The most bytes a signature's file may have: one signature a line (`signed`), and room for seven.
+pub const MAX_SIGNATURES: u64 = 1024;
+
+/// The public halves of the keys that sign for a build made for trying updates out (`--features trial`): `[1; 32]` and `[2; 32]`, which
+/// are secret from nobody. No other build has these in it, and what makes and approves releases looks (`for_trials`).
+pub const TRIAL_KEYS: &[&str] = &["8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c", "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"];
+
+/// Whether `program` is of a build made for trying updates out.
+pub fn for_trials(program: &[u8]) -> bool {
+    TRIAL_KEYS.iter().any(|k| knows(program, k))
+}
+
+/// Whether `program` has `key` (a public half, in hex) in it, as one that takes what that key signs has to.
+pub fn knows(program: &[u8], key: &str) -> bool {
+    !key.is_empty() && program.windows(key.len()).any(|w| w == key.as_bytes())
+}
+
 /// What a manifest says.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Manifest {
@@ -35,24 +58,35 @@ pub fn manifest_json(m: &Manifest) -> String {
     serde_json::json!({ "version": m.version, "installer": m.installer, "size": m.size, "sha256": m.sha256 }).to_string()
 }
 
-/// The manifest in `bytes`, if one of `keys` (hex) verifies `signature` (hex) over exactly those bytes, and it is
-/// well formed: a plain version, the installer named for it, a SHA-256 in hex.
-pub fn verify(bytes: &[u8], signature: &str, keys: &[&str]) -> Result<Manifest, String> {
+/// Whether one of `signatures` (hex, one a line) is one of `keys`' (hex) over exactly `bytes`; why not, if none is. There may be several,
+/// so that a key can be changed for another: a copy that knows only the old one finds that one's, and one that knows only the new one
+/// finds its. A line that's no signature is passed over.
+pub fn signed(bytes: &[u8], signatures: &str, keys: &[&str]) -> Result<(), String> {
     use ed25519_dalek::{Signature, VerifyingKey};
     if keys.is_empty() {
         return Err("this build knows no release key, so it takes no updates".into());
     }
-    let sig: [u8; 64] = unhex(signature.trim()).and_then(|b| b.try_into().ok()).ok_or("the signature is not 64 bytes of hex")?;
-    let sig = Signature::from_bytes(&sig);
+    let one = |line: &str| unhex(line.trim()).and_then(|b| <[u8; 64]>::try_from(b).ok()).map(|b| Signature::from_bytes(&b));
+    let signatures: Vec<Signature> = signatures.lines().filter_map(one).collect();
+    if signatures.is_empty() {
+        return Err("the signature is not 64 bytes of hex".into());
+    }
     let trusted = keys.iter().any(|k| {
         unhex(k)
             .and_then(|b| <[u8; 32]>::try_from(b).ok())
             .and_then(|b| VerifyingKey::from_bytes(&b).ok())
-            .is_some_and(|key| key.verify_strict(bytes, &sig).is_ok())
+            .is_some_and(|key| signatures.iter().any(|s| key.verify_strict(bytes, s).is_ok()))
     });
     if !trusted {
         return Err("the update's signature does not match PimpMyShell's key".into());
     }
+    Ok(())
+}
+
+/// The manifest in `bytes`, if one of `keys` (hex) verifies `signature` (hex) over exactly those bytes, and it is
+/// well formed: a plain version, the installer named for it, a SHA-256 in hex.
+pub fn verify(bytes: &[u8], signature: &str, keys: &[&str]) -> Result<Manifest, String> {
+    signed(bytes, signature, keys)?;
     let v: serde_json::Value = serde_json::from_slice(bytes).map_err(|e| format!("the manifest is not JSON: {e}"))?;
     let text = |k: &str| v[k].as_str().map(str::to_string).ok_or(format!("the manifest has no {k}"));
     let m = Manifest {
@@ -108,9 +142,44 @@ mod tests {
     /// Every listed key is a public key: 32 bytes of hex that decode to a point.
     #[test]
     fn keys() {
-        for k in PUBLIC_KEYS {
+        for k in PUBLIC_KEYS.iter().chain(APPROVAL_KEYS) {
             let b: [u8; 32] = unhex(k).and_then(|b| b.try_into().ok()).expect("32 bytes of hex");
             assert!(ed25519_dalek::VerifyingKey::from_bytes(&b).is_ok(), "{k} is not a public key");
         }
+    }
+
+    /// No key is listed twice: the release's, which GitHub has, among those that approve would do away with the second signature, and a
+    /// trial's among either would let anybody sign.
+    #[test]
+    fn no_key_has_two_uses() {
+        let all: Vec<String> = PUBLIC_KEYS.iter().chain(APPROVAL_KEYS).chain(TRIAL_KEYS).map(|k| k.to_lowercase()).collect();
+        for (at, key) in all.iter().enumerate() {
+            assert!(!all[..at].contains(key), "{key} is listed twice");
+        }
+    }
+
+    #[test]
+    fn one_of_several_signatures_will_do() {
+        let key = |n: u8| ed25519_dalek::SigningKey::from_bytes(&[n; 32]);
+        let public = |n: u8| hex(&key(n).verifying_key().to_bytes());
+        let sign = |n: u8| hex(&key(n).sign(b"it").to_bytes());
+        // However the lines end, and whatever else is on one.
+        let both = format!("{}\r\n\nsomething newer\n {} \n", sign(7), sign(9));
+        for n in [7, 9] {
+            assert_eq!(signed(b"it", &both, &[&public(n)]), Ok(()));
+            assert_eq!(signed(b"it", &sign(n), &[&public(7), &public(9)]), Ok(()));
+            assert!(signed(b"that", &both, &[&public(n)]).is_err());
+        }
+        assert!(signed(b"it", &both, &[&public(8)]).is_err() && signed(b"it", &both, &[]).is_err());
+        for none in ["", "\n", "abcd", "something newer"] {
+            assert!(signed(b"it", none, &[&public(7)]).is_err(), "{none:?}");
+        }
+    }
+
+    #[test]
+    fn a_program_knows_the_keys_that_are_in_it() {
+        let program = format!("MZ..{}..", TRIAL_KEYS[0]);
+        assert!(knows(program.as_bytes(), TRIAL_KEYS[0]) && for_trials(program.as_bytes()));
+        assert!(!knows(program.as_bytes(), TRIAL_KEYS[1]) && !knows(program.as_bytes(), "") && !for_trials(b"MZ"));
     }
 }

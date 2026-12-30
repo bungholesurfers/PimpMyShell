@@ -11,6 +11,7 @@
 //! there's a newer one, and saying so (`twatch/mod.rs`, `notices::newer_streamlink`).
 
 use std::path::{Path, PathBuf};
+use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::wads::Download;
@@ -197,6 +198,10 @@ fn read(json: &str) -> Asked {
     let master = streams.values().find_map(|s| s["master"].as_str());
     let best = streams.get("best").and_then(|s| s["url"].as_str());
     let Some(master) = master.or(best) else { return Asked::Failed("no address for the stream".into()) };
+    // It goes to the player in a line of words.
+    if !master.starts_with("https://") || master.contains(|c: char| c.is_control() || c.is_whitespace()) {
+        return Asked::Failed("the stream's address isn't one".into());
+    }
     let text = |key: &str| v["metadata"][key].as_str().unwrap_or_default().to_string();
     Asked::Live(Stream { master: master.to_string(), title: text("title"), category: text("category"), session: None })
 }
@@ -249,12 +254,59 @@ fn is_run_config(name: &str) -> bool {
     name.strip_prefix("pms-").and_then(|n| n.strip_suffix(".conf")).is_some_and(|n| n.split('-').count() == 2 && n.split('-').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())))
 }
 
-/// Asks it about the Twitch channel `handle`, which must be one `live::valid` passes. Takes seconds: not on a thread that's drawing.
+/// How old one has to be to be nobody's: longer than any run lasts (`PATIENCE`).
+const LEFT: Duration = Duration::from_secs(2 * 60);
+
+/// Clears away the files of runs that never got to tidy up (a daemon that was ended, say): those that are ours, by their names, and
+/// too old for a run that's still going, whose file says which proxy it's to go through.
+fn clear_left(home: &Path, now: std::time::SystemTime) {
+    let Ok(entries) = std::fs::read_dir(home) else { return };
+    for entry in entries.flatten() {
+        let old = || entry.metadata().and_then(|m| m.modified()).is_ok_and(|at| now.duration_since(at).is_ok_and(|age| age > LEFT));
+        if entry.file_name().to_str().is_some_and(is_run_config) && entry.path().is_file() && old() {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// How many may run at once: each is a whole Python, and Twaterama opening can ask for a stream for every TV there. The rest wait for
+/// one of them to be done.
+const AT_ONCE: usize = 6;
+
+/// How many are running, and what says that one's done.
+static RUNNING: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
+
+/// One of them, for as long as it's held.
+struct Turn;
+
+impl Turn {
+    /// Waits until there are fewer than there may be.
+    fn wait() -> Turn {
+        let (running, done) = &RUNNING;
+        let mut running = running.lock().unwrap_or_else(PoisonError::into_inner);
+        while *running >= AT_ONCE {
+            running = done.wait(running).unwrap_or_else(PoisonError::into_inner);
+        }
+        *running += 1;
+        Turn
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        let (running, done) = &RUNNING;
+        *running.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
+        done.notify_one();
+    }
+}
+
+/// Asks it about the Twitch channel `handle`, which must be one `live::valid` passes. Takes seconds, and longer when there are
+/// others being asked about (`AT_ONCE`): not on a thread that's drawing.
 ///
 /// It runs as a helper (pms-spawn): in a job that ends with this process, as its only process, with no console and only its
-/// pipes. The proxy goes in a config file, not on its command line, where any program could read the password in it. Through the
-/// proxy, it goes as `session` if there's one (net::route_as): the stream it finds is then that somebody's, and what's found
-/// carries it, for its playlists and video to go as the same.
+/// pipes. Which channel, and the proxy, go in a config file, not on its command line, where any program could read them, and the
+/// password in the proxy's address. Through the proxy, it goes as `session` if there's one (net::route_as): the stream it finds is
+/// then that somebody's, and what's found carries it, for its playlists and video to go as the same.
 pub fn ask(handle: &str, session: Option<&crate::net::Session>) -> Asked {
     use std::sync::atomic::{AtomicU32, Ordering};
     static RUNS: AtomicU32 = AtomicU32::new(0);
@@ -262,18 +314,12 @@ pub fn ask(handle: &str, session: Option<&crate::net::Session>) -> Asked {
     let Some(python) = exe.parent().and_then(Path::parent).map(|b| b.join("Python").join("python.exe")).filter(|p| p.is_file()) else {
         return Asked::Failed("Streamlink's Python isn't where its build keeps it".into());
     };
+    let _turn = Turn::wait();
     let home = home();
     if let Err(e) = std::fs::create_dir_all(&home) {
         return Asked::Failed(format!("{}: {e}", crate::shown(&home)));
     }
-    // A run that never got to tidy up (a daemon that was ended, say) left its file: its own, by its name, and nothing else.
-    if let Ok(entries) = std::fs::read_dir(&home) {
-        for entry in entries.flatten() {
-            if entry.file_name().to_str().is_some_and(is_run_config) && entry.path().is_file() {
-                let _ = std::fs::remove_file(entry.path());
-            }
-        }
-    }
+    clear_left(&home, std::time::SystemTime::now());
     let config = home.join(format!("pms-{}-{}.conf", std::process::id(), RUNS.fetch_add(1, Ordering::Relaxed)));
     // Sandboxed, it may read its own folder, and its settings' folder here, and nothing else of yours; and through a proxy,
     // it goes by way of the relay in its container (relay.rs). Nothing's changed about any folder unless the sandbox is wanted.
@@ -290,11 +336,11 @@ pub fn ask(handle: &str, session: Option<&crate::net::Session>) -> Asked {
         (None, None)
     };
     // Through the proxy, if that's where finding streams goes: Streamlink takes socks5 and socks5h addresses as they are.
-    let said = relayed.or_else(|| crate::net::route_as(crate::net::Use::Streams, session)).map_or(String::new(), |proxy| format!("http-proxy={proxy}\n"));
-    if let Err(e) = std::fs::write(&config, said) {
+    let proxy = relayed.or_else(|| crate::net::route_as(crate::net::Use::Streams, session)).map_or(String::new(), |proxy| format!("http-proxy={proxy}\n"));
+    if let Err(e) = std::fs::write(&config, format!("{proxy}url=https://www.twitch.tv/{handle}\n")) {
         return Asked::Failed(format!("{}: {e}", crate::shown(&config)));
     }
-    let asked = run(&python, &home, &config, handle, sandbox);
+    let asked = run(&python, &home, &config, sandbox);
     let _ = std::fs::remove_file(&config);
     match asked {
         Asked::Live(stream) => Asked::Live(Stream { session: session.cloned(), ..stream }),
@@ -302,12 +348,12 @@ pub fn ask(handle: &str, session: Option<&crate::net::Session>) -> Asked {
     }
 }
 
-fn run(python: &Path, home: &Path, config: &Path, handle: &str, sandbox: Option<pms_spawn::Container>) -> Asked {
+fn run(python: &Path, home: &Path, config: &Path, sandbox: Option<pms_spawn::Container>) -> Asked {
     let command = pms_spawn::Command::new(python)
         .args(["-I", "-c", BOOT])
         .arg("--config")
         .arg(config)
-        .args(["--json", &format!("https://www.twitch.tv/{handle}")])
+        .arg("--json")
         // The one variable it's given besides what every helper has (pms-spawn's environment.rs): Streamlink looks there for
         // its settings, and without one it ends as it starts, unable to tell where home is. Nothing of yours reaches it: `-I`
         // has Python leave PYTHON* alone, but requests would take a proxy, a certificate bundle (CURL_CA_BUNDLE) or a file to
@@ -329,7 +375,8 @@ fn run(python: &Path, home: &Path, config: &Path, handle: &str, sandbox: Option<
     let Some(mut out) = child.stdout.take() else { return Asked::Failed("no output".into()) };
     let reading = std::thread::spawn(move || {
         let mut text = String::new();
-        let _ = std::io::Read::read_to_string(&mut out, &mut text);
+        // What it says is what Twitch answered it: some tens of KB, and never this much.
+        let _ = std::io::Read::read_to_string(&mut std::io::Read::take(&mut out, 4 << 20), &mut text);
         text
     });
     // Waited on, rather than looked at ten times a second.
@@ -352,6 +399,27 @@ mod tests {
         assert_eq!(agent_in("DEFAULT = \"Streamlink/9\"\n").as_deref(), Some("Streamlink/9"), "said outright");
         assert_eq!(agent_in("DEFAULT = OPERA\n"), None, "a name with nothing to it");
         assert_eq!(agent_in("FIREFOX = \"x\"\n"), None, "kept some other way by now");
+    }
+
+    #[test]
+    fn only_a_run_that_s_long_over_has_its_file_cleared_away() {
+        let home = std::env::temp_dir().join(format!("pms-streamlink-test-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        let files = ["pms-1-0.conf", "pms-22-7.conf", "config", "pms-mine.conf"].map(|name| home.join(name));
+        for file in &files {
+            std::fs::write(file, "").unwrap();
+        }
+        let there = || files.iter().map(|f| f.is_file()).collect::<Vec<_>>();
+        // Others' lookups, going on at the same time.
+        clear_left(&home, std::time::SystemTime::now());
+        assert_eq!(there(), [true; 4]);
+        clear_left(&home, std::time::SystemTime::now() + LEFT + Duration::from_secs(5));
+        assert_eq!(there(), [false, false, true, true], "and nothing that isn't a run's");
+        assert!(LEFT > 2 * PATIENCE);
+        for file in &files[2..] {
+            std::fs::remove_file(file).unwrap();
+        }
+        std::fs::remove_dir(&home).unwrap();
     }
 
     fn release(tag: &str, prerelease: bool, name: &str, uploader: &str, digest: &str, url: &str) -> String {

@@ -89,6 +89,10 @@ fn musical(stage: bool) {
 }
 
 fn main() {
+    // Tried by a version about to be switched to (pms's rehearsal.rs): it's here, and that's all.
+    if std::env::args_os().nth(1).is_some_and(|a| a == "--rehearse") {
+        std::process::exit(61);
+    }
     #[cfg(pms_pgo)]
     recording();
     for (asked, stage) in [("--stage", true), ("--arena", false)] {

@@ -10,53 +10,72 @@
 //! While it's up, the streams go up to its quality (`[twatch] twaterama_quality`), and only the TV it has the focus on has its
 //! sound on; each set's sound goes back to what it was when it's left.
 //!
+//! Put away (minimized: its key, another window in front, the hotkey), it goes on: every stream keeps coming, so that there's nothing
+//! to wait for when it's back, and the one with the focus is still heard. The sets on the taskbar are seen again, so they're drawn
+//! again; and once it's been away for a while (`RESTS`), nobody's looking, so its bigger pictures go, the taskbar's streams go back
+//! to what the settings say, and its own come as small as they go, till it's back.
+//!
 //! What it's told, a line each on its stdin (handles are its own, handed to it):
 //!
 //!   tv <id> <left> <top> <width> <height> <name>     a TV, its set's place on the screen in pixels, and who it's showing; 0 by 0
 //!                                                      for one with no set on the taskbar (a favorite it plays itself), which
 //!                                                      comes out of the void, and goes back into it
 //!   title <id> <text>                                  what they're playing
+//!   name <id> <channel's name>                         it's gone on to another channel
 //!   low <id> <handle> [<left> <top> <width> <height> <across> <down> | <across> <down>]   its picture as the set shows it (0: none any
 //!                                                      more), and the part of the surface that's its, where every set's picture is on
 //!                                                      one, or its shape
 //!   high <id> <handle> [<across> <down>]               its bigger picture (0: none any more), and its shape if it isn't 16:9
 //!   text <key> <text>                                  what it says in the user's language: `hint`, the note that Tab switches views,
 //!                                                      each view's name, by its key (`row`, `grid`, `mosaic`, `float`), `logo`, the
-//!                                                      name it shows as it opens, and its bar's `favorites` switch and `leave` key
+//!                                                      name it shows as it opens, and its bar's `favorites` switch, and its
+//!                                                      `minimize` and `leave` keys;
+//!                                                      and beside the bar, said again whenever they change: `live`, how many
+//!                                                      favorites are live, `traffic`, how fast the players' video is coming, and
+//!                                                      `decoding`, how many streams the graphics card decodes and the processor
+//!   about <id> <words>                                 what goes on the card for the TwaTV that's been right-clicked, with tabs between: who's
+//!                                                      on, the title, what it's filed under, then a label and what's said there by turns;
+//!                                                      said again as it changes, until it says the card's gone
 //!   favorites <0|1>                                    whether its switch for every live favorite is on: before `open`, and after
 //!   open <id> <view>                                   everything's said: open, on that TV, as `row`, `grid`, `mosaic` or `float`;
 //!                                                      with the favorites switch on, there may be no TV yet: they come after
 //!   gone <id>                                          that TV's gone (its set's off, or it's stopped playing)
+//!   place <id> <left> <top> <width> <height>           where that TV's set is on the taskbar now, for going home to and coming out of
+//!   minimize                                           be put away, as its own key does
+//!   restore [<id>]                                     come back from that, the focus on that TV if one's said
 //!   close                                              leave, as Esc does
 //!
 //! A `tv` after `open` is one that's come on since, which joins them.
 //!
 //! What it says, a line each, none of them long (`LONGEST`): `focus <id>` when another TV has the focus, `view <view>` when it's
 //! seen another way, `sizes <left> <top> <width> <height> <id>:<pixels>...` when the TVs have come to rest (the display they're on,
-//! and how tall each is seen), `favorites <0|1>` when its switch for every live favorite is flipped, `closing` as it starts to
-//! leave, and `note <text>` for the log. It ends once it's left.
+//! and how tall each is seen), `favorites <0|1>` when its switch for every live favorite is flipped, `about <id> <x> <y>` when a TV's right-clicked, there on the screen
+//! (a TV set's own remote comes up there, the TAP's; a TwaTV has a card of its own, `about` above), and `about 0 0 0` once that card's gone, `minimized` as it's put away and
+//! `restored` as it comes back, `closing` as it starts to leave, and `note <text>` for the log. It ends once it's left.
 //!
 //! With that switch on, the sets' thread gives it sets of its own (mod.rs's `own_sets`), as many as there are live favorites no
-//! set on the taskbar is showing, up to `MOST` TwaTVs in all; they play through the same player, and come and go with it.
+//! set on the taskbar is showing, up to as many TwaTVs in all as the settings say, `MOST` at most; they play through the same player, and come and go with it.
 //!
 //! The handles it's handed are only ever DirectComposition surfaces', from the sets' players, the studio or the daemon itself.
 
 use std::collections::HashMap;
-use std::fs::File;
-use std::io::{BufRead, Read, Write};
 use std::os::windows::io::RawHandle;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::sync::mpsc::{Receiver, TryRecvError, sync_channel};
 
 use windows::core::{HSTRING, w};
 
-use super::player::{Player, Quality, at_least};
+use crate::pipes::{Mouth, Quota, clipped, next_line};
+use crate::surfaces::{Passer, surface_to};
+
+use super::player::{Player, Quality, Tier, at_least, step_up};
 use super::{Feed, Set};
 
-/// Asked for from outside the sets' thread (the hotkey, `pms twaterama`): open it, or if it's open, leave it.
+/// Asked for from outside the sets' thread (the hotkey, `pms twaterama`): open it; or if it's open, put it away; or if it's away,
+/// have it back.
 static ASKED: AtomicBool = AtomicBool::new(false);
 
-/// Twaterama, opened or left, by the hotkey or `pms twaterama`: the sets' thread does it, next time it looks.
+/// Twaterama, opened, put away or brought back, by the hotkey or `pms twaterama`: the sets' thread does it, next time it looks.
 pub fn toggle() {
     ASKED.store(true, Ordering::Relaxed);
 }
@@ -80,7 +99,7 @@ pub fn listen() {
     });
 }
 
-/// `pms twaterama`: asks the daemon to open it, or leave it. What it opens may come to the front, as what was typed in is.
+/// `pms twaterama`: asks the daemon to open it, put it away or bring it back. What it opens may come to the front, as what was typed in is.
 pub fn ask_daemon() -> Result<(), String> {
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::Threading::{EVENT_MODIFY_STATE, OpenEventW, SetEvent};
@@ -95,15 +114,29 @@ pub fn ask_daemon() -> Result<(), String> {
 enum Heard {
     Focus(u32),
     Closing,
+    /// Put away, and back from that.
+    Minimized,
+    Restored,
     /// Seen another way now, which it opens as next time.
     View(String),
     /// Something for the log.
     Note(String),
     /// Its switch for every live favorite, flipped: on, or off.
     Favorites(bool),
+    /// A TV right-clicked, and where on the screen; or none any more (0).
+    About(u32, (i32, i32)),
+    /// Esc, with a TV set's remote up over it: that goes.
+    RemoteOff,
     /// How tall each TV's seen, in pixels, where it's come to rest, on the display that's at the first two (its size, the next).
     Sizes((i32, i32), (f32, f32), Vec<(u32, f32)>),
 }
+
+/// How much of what it's said may wait for the sets' thread, and is taken at one look (`tick`): it says a few things a second at most.
+/// One that says more waits for its turn: the thread that reads it does, and then it, its pipe full; nothing else. Once nobody's
+/// listening any more (`Rama` gone, and with it the process), that thread ends, whatever it was waiting for.
+const WAITING: usize = 256;
+/// The most lines in the log that are its own to cause, in a minute.
+const LINES: u32 = 300;
 
 /// How long a TV's new size must last before its stream's quality follows it: up soon, down only once it's plain that it's
 /// staying small, as a flick along the row would otherwise have every stream it passes go up and down again.
@@ -119,6 +152,8 @@ struct Tv {
     low: (u32, u64),
     high: (u32, u64),
     title: String,
+    /// Whose stream it's said to be.
+    who: String,
     /// Since when it hasn't been playing, if it hasn't.
     stopped: Option<std::time::Instant>,
     /// The quality its stream's been given for its size, and one it's to have if its new size lasts, since when.
@@ -128,6 +163,31 @@ struct Tv {
 
 /// How long a TwaTV may stop playing and stay: its stream's asked for again as its quality changes, which takes a moment.
 const STOPPED: std::time::Duration = std::time::Duration::from_secs(8);
+/// How long one that was asleep has besides, to start again.
+const WAKES: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// How long it gets to be gone once it's leaving: its TVs are home in a second or two. One that's still there, over every display and
+/// listening to nobody, is ended.
+const LEAVES: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// How long it's put away for before its streams are only as good as they need be with nobody looking: long enough that whoever's
+/// back from a look at something else finds them as they were.
+const RESTS: std::time::Duration = std::time::Duration::from_secs(30);
+/// How tall one of its own streams comes then: as small as there is; or the one with the focus, which is still heard, as good as has
+/// its sound whole.
+const UNSEEN: u32 = 160;
+const ONLY_HEARD: u32 = 480;
+/// How often it's told where the sets are on the taskbar while it's put away: they move as other windows' buttons come and go.
+const PLACES_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Tells the TV's remote `line`. On a thread of its own: it's built the first time it's asked for, and the sets go on meanwhile.
+fn remote(line: String) {
+    let _ = std::thread::Builder::new().name("remote".into()).spawn(move || {
+        if let Err(e) = crate::send(&line).and_then(|said| if said.starts_with("error") { Err(said) } else { Ok(()) }) {
+            crate::log(format!("Twaterama: a TV's remote didn't do as it was told: {e}"));
+        }
+    });
+}
 
 /// Whether set `s` is one to show: on, on the taskbar, and playing, with a picture to hand over.
 fn playing(s: &Set) -> bool {
@@ -157,47 +217,118 @@ struct Channel {
     high: u64,
 }
 
-/// A process that pictures are handed over from, opened to take handles out of it.
-struct Source(windows::Win32::Foundation::HANDLE);
+/// The TVs' sizes where they've come to rest: the corner and the size of the display they're on, and how tall each TV is, by its
+/// number, in pixels.
+struct Sizes {
+    at: (i32, i32),
+    display: (f32, f32),
+    tvs: Vec<(u32, f32)>,
+}
 
-impl Drop for Source {
-    fn drop(&mut self) {
-        let _ = unsafe { windows::Win32::Foundation::CloseHandle(self.0) };
+/// How long what's come is averaged over: a stream comes a segment at a time, one every two to four seconds or so.
+const TRAFFIC_OVER: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// How fast something that's only ever added to is going up.
+#[derive(Default)]
+struct Rate(std::collections::VecDeque<(std::time::Instant, u64)>);
+
+impl Rate {
+    /// It's `total` now: how much a second that's been, over the last `TRAFFIC_OVER` or as much of it as has been seen. None
+    /// till there's been a second of it.
+    fn now(&mut self, total: u64, now: std::time::Instant) -> Option<f64> {
+        self.0.push_back((now, total));
+        while self.0.get(1).is_some_and(|(at, _)| now.duration_since(*at) >= TRAFFIC_OVER) {
+            self.0.pop_front();
+        }
+        let &(since, was) = self.0.front()?;
+        let seconds = now.duration_since(since).as_secs_f64();
+        (seconds >= 1.0).then(|| total.saturating_sub(was) as f64 / seconds)
     }
 }
 
-/// What the settings call channel `channel`, as Settings lists them; one they don't, by its number.
-fn channel_name(channel: u32) -> String {
-    use crate::lang::settings as s;
-    let id = match channel {
-        2 => s::TV_CHANNELS_2,
-        3 => s::TV_CHANNELS_3,
-        4 => s::TV_CHANNELS_4,
-        5 => s::TV_CHANNELS_5,
-        37 => s::TV_CHANNELS_37,
-        304 => s::TV_CHANNELS_304,
-        401 => s::TV_CHANNELS_401,
-        1295 => s::TV_CHANNELS_1295,
-        _ => return channel.to_string(),
+/// What it shows beside its bar, as last said, how fast the video's coming, and when that was last looked at.
+#[derive(Default)]
+struct Counts {
+    live: String,
+    traffic: String,
+    decoding: String,
+    rate: Rate,
+    looked: Option<std::time::Instant>,
+}
+
+/// The TwaTV whose card's up: its number, what the card was last told, and when that was looked at.
+struct Asked {
+    id: u32,
+    said: String,
+    looked: std::time::Instant,
+}
+/// How often a card's looked at again.
+const ABOUT_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// What goes on the card of TwaTV `s`, seen `tall` pixels tall: only what it is, as Twaterama has it, in the user's language.
+fn about_words(s: &Set, setup: &super::Setup, tall: Option<u32>) -> String {
+    use crate::lang::twatch as t;
+    let (quality, why) = s.quality(setup);
+    let (title, filed) = s.stream.as_ref().map_or(("", ""), |stream| (stream.title.as_str(), stream.category.as_str()));
+    let decoder = match (s.fallback.is_some(), s.on_card) {
+        (true, _) => t::ABOUT_BY_WINDOWS.t(),
+        (false, Some(true)) => t::ABOUT_BY_CARD.t(),
+        (false, Some(false)) => t::ABOUT_BY_PROCESSOR.t(),
+        (false, None) => "",
     };
-    id.t().to_string()
+    let size = tall.filter(|tall| *tall > 0).map_or_else(String::new, |tall| format!("{} × {tall}", tall * 16 / 9));
+    let words = [
+        s.showing.as_deref().unwrap_or(&s.name),
+        title,
+        filed,
+        t::ABOUT_QUALITY.t(),
+        &quality,
+        "",
+        &why,
+        t::ABOUT_SIZE.t(),
+        &size,
+        t::ABOUT_DECODER.t(),
+        decoder,
+        t::ABOUT_SOUND.t(),
+        if s.muted { t::ABOUT_MUTED.t() } else { t::ABOUT_HEARD.t() },
+        t::ABOUT_SET.t(),
+        if s.rama_only { t::ABOUT_NO_SET.t() } else { &s.name },
+    ];
+    words.map(|word| one_line(word).replace('\t', " ")).join("\t")
 }
 
 pub(super) struct Rama {
     child: pms_spawn::Child,
-    stdin: File,
+    to: Mouth,
     heard: Receiver<Heard>,
+    /// What it may still have the log say.
+    lines: Quota,
+    /// Whose card is up, if a TwaTV's is.
+    asked: Option<Asked>,
     tvs: Vec<Tv>,
     channels: Vec<Channel>,
-    /// The processes the TV sets' pictures come from (the studio's), by their ids.
-    sources: HashMap<u32, Source>,
+    /// What hands it the TV sets' pictures.
+    passer: Passer,
     /// The number the next TV to join gets, and which has the focus.
     next: u32,
     focused: Option<u32>,
     /// It's said it's leaving: nothing more joins.
     leaving: bool,
+    /// When it said so, or was told to: it's gone soon after (`LEAVES`).
+    closing: Option<std::time::Instant>,
+    /// Since when it's been put away, if it is; whether that's been for so long that its streams have gone down (`RESTS`); and where
+    /// each set on the taskbar was last said to be, and when that was looked at.
+    away: Option<std::time::Instant>,
+    pub resting: bool,
+    /// How its process has been put among the others (`efficiency::put`).
+    power_set: Option<u32>,
+    placed: HashMap<u32, Place>,
+    places_looked: Option<std::time::Instant>,
     /// How far across the display it's on is, in millimetres, where it says, as found for the display at that corner.
     diagonal: Option<((i32, i32), Option<f32>)>,
+    /// The TVs' sizes as it last said them.
+    sizes: Option<Sizes>,
+    counts: Counts,
     /// Each set's sound as it was, to go back to.
     sound: Vec<(String, bool)>,
     pub quality: Quality,
@@ -208,8 +339,9 @@ pub(super) struct Rama {
     pub favorites: bool,
 }
 
-/// The most TwaTVs it has at once, its own and the taskbar's: each is a stream, and the mosaic tiles up to this many and more.
-pub(super) const MOST: usize = 16;
+/// The most TwaTVs it can have at once, its own and the taskbar's: as many as the player has slots for. What can't be decoded as it is
+/// beside the rest comes smaller (`Said::Crowded`), and with no room for them all then, there are fewer (`player::fits`).
+pub const MOST: usize = 32;
 
 /// The size of bigger picture asked of each player for `quality`: 16 to 9, as tall as it.
 fn big(quality: Quality) -> (u32, u32) {
@@ -233,6 +365,16 @@ fn lines_for(tall: f32, display: (f32, f32), diagonal: Option<f32>) -> u32 {
     (seen * 1.15).round() as u32
 }
 
+/// The most the focus alone has a stream go up to: no TV's picture is drawn any bigger (pms-twatch's wall.rs, `MOST_PREVIEW`).
+const FOCUS_MOST: u32 = 1080;
+
+/// How tall a rendition a TV's stream is to aim for, of `tiers`: as tall as its size wants, `lines`, and no less than `least`; and
+/// if it has the focus, a step more than that, whatever its size, as in a grid or a mosaic of equals it's no bigger than the rest.
+fn aim(tiers: &[Tier], lines: u32, least: u32, focused: bool) -> u32 {
+    let height = at_least(tiers, lines).max(least);
+    if focused { step_up(tiers, height, FOCUS_MOST) } else { height }
+}
+
 /// `sizes <left> <top> <width> <height> <id>:<pixels>...`, as Twaterama says it.
 fn sizes(rest: &str) -> Option<Heard> {
     let mut words = rest.split_whitespace();
@@ -240,6 +382,14 @@ fn sizes(rest: &str) -> Option<Heard> {
     let (left, top, wide, tall) = (n()?, n()?, n()?, n()?);
     let tvs = rest.split_whitespace().skip(4).filter_map(|w| w.split_once(':')).filter_map(|(id, px)| Some((id.parse().ok()?, px.parse().ok()?))).collect();
     Some(Heard::Sizes((left as i32, top as i32), (wide, tall), tvs))
+}
+
+/// `about <id> <x> <y>`, as Twaterama says it.
+fn about(rest: &str) -> Option<Heard> {
+    let mut words = rest.split_whitespace();
+    let id = words.next()?.parse().ok()?;
+    let mut n = || words.next()?.parse::<i32>().ok();
+    Some(Heard::About(id, (n()?, n()?)))
 }
 
 /// How far across the display at `at` on the screen is, corner to corner, in millimetres, as it says itself (its EDID).
@@ -301,24 +451,31 @@ fn diagonal_of(edid: &[u8]) -> Option<f32> {
     (100.0..=6000.0).contains(&across).then_some(across)
 }
 
-/// Where each screen's picture is on the screen, by name, as the TAP says: (left, top, width, height) in pixels.
-fn places() -> HashMap<String, (i64, i64, i64, i64)> {
-    let said = crate::send("places").unwrap_or_else(|e| {
+/// Where a set's picture is on the screen: (left, top, width, height) in pixels.
+type Place = (i64, i64, i64, i64);
+
+/// Where each screen's picture is, by name, as the TAP says.
+fn places() -> HashMap<String, Place> {
+    placed().unwrap_or_else(|e| {
         crate::log(format!("Twaterama: the taskbar didn't say where its sets are ({e}), so they come from its middle"));
-        String::new()
-    });
-    said.lines()
-        .filter_map(|line| {
-            let mut words = line.splitn(5, ' ');
-            let mut n = || words.next()?.parse::<i64>().ok();
-            let (left, top, width, height) = (n()?, n()?, n()?, n()?);
-            Some((words.next()?.to_string(), (left, top, width, height)))
-        })
-        .collect()
+        HashMap::new()
+    })
+}
+
+/// The same, or why it didn't say.
+fn placed() -> Result<HashMap<String, Place>, String> {
+    let said = crate::send("places")?;
+    let place = |line: &str| {
+        let mut words = line.splitn(5, ' ');
+        let mut n = || words.next()?.parse::<i64>().ok();
+        let (left, top, width, height) = (n()?, n()?, n()?, n()?);
+        Some((words.next()?.to_string(), (left, top, width, height)))
+    };
+    Ok(said.lines().filter_map(place).collect())
 }
 
 /// Where a set the taskbar didn't place comes from: the middle of the bottom of the main display.
-fn nowhere() -> (i64, i64, i64, i64) {
+fn nowhere() -> Place {
     use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
     let (wide, tall) = unsafe { (i64::from(GetSystemMetrics(SM_CXSCREEN)), i64::from(GetSystemMetrics(SM_CYSCREEN))) };
     (wide / 2 - 40, tall - 48, 80, 45)
@@ -329,108 +486,13 @@ fn one_line(text: &str) -> String {
     text.replace(['\r', '\n'], " ")
 }
 
-/// The longest line it says, in bytes: what it says is short (`sizes`, the longest, is a few words a TV). One that's longer is
-/// skipped; one that goes on past `ENDLESS` with no end is the last that's listened to.
-const LONGEST: usize = 4096;
-const ENDLESS: usize = 1 << 20;
-
-/// The next line it says (without its end), up to `LONGEST` bytes: `Some(None)` for one that's longer, skipped; None once it's
-/// said no more, or once a line's gone on past `ENDLESS`.
-fn next_line(from: &mut impl BufRead) -> Option<Option<String>> {
-    let mut line = Vec::new();
-    from.by_ref().take(LONGEST as u64 + 1).read_until(b'\n', &mut line).ok()?;
-    if line.is_empty() {
-        return None;
-    }
-    if line.len() <= LONGEST || line.ends_with(b"\n") {
-        while line.last().is_some_and(|b| *b == b'\n' || *b == b'\r') {
-            line.pop();
-        }
-        return Some(Some(String::from_utf8_lossy(&line).into_owned()));
-    }
-    // Too long: the rest of it's read and let go of, as far as its end.
-    let mut skipped = line.len();
-    loop {
-        let read = from.fill_buf().ok()?;
-        if read.is_empty() {
-            return None;
-        }
-        let (n, ended) = read.iter().position(|b| *b == b'\n').map_or((read.len(), false), |at| (at + 1, true));
-        from.consume(n);
-        if ended {
-            return Some(None);
-        }
-        skipped += n;
-        if skipped > ENDLESS {
-            return None;
-        }
-    }
-}
-
-/// What kind of kernel object a DirectComposition surface's handle is, as Windows 11 names it (as the TAP's screen.rs has it).
-const SURFACE_KIND: &str = "DxgkCompositionObject";
-
-/// What kind of kernel object `handle` (the daemon's) is, as Windows names it.
-fn kind_of(handle: usize) -> String {
-    #[link(name = "ntdll")]
-    unsafe extern "system" {
-        fn NtQueryObject(handle: *mut core::ffi::c_void, class: u32, info: *mut core::ffi::c_void, length: u32, returned: *mut u32) -> i32;
-    }
-    const OBJECT_TYPE_INFORMATION: u32 = 2;
-    // PUBLIC_OBJECT_TYPE_INFORMATION: its name (a UNICODE_STRING: its length in bytes, then a pointer to the name, which is in the
-    // same buffer) and more after.
-    let mut info = [0u64; 128];
-    let mut returned = 0;
-    if unsafe { NtQueryObject(handle as *mut _, OBJECT_TYPE_INFORMATION, info.as_mut_ptr().cast(), size_of_val(&info) as u32, &mut returned) } < 0 {
-        return "?".into();
-    }
-    let length = (info[0] & 0xFFFF) as usize / 2;
-    let (name, start) = (info[1] as usize, info.as_ptr() as usize);
-    if name < start || name + length * 2 > start + size_of_val(&info) || length > 64 {
-        return "?".into();
-    }
-    String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(name as *const u16, length) })
-}
-
-/// Hands Twaterama (`to`) `mine`, the daemon's own copy of what's to be a DirectComposition surface's handle, and closes it here
-/// whatever comes of that: what it's called there. A handle to anything else isn't handed over.
-fn surface_to(mine: usize, to: RawHandle) -> Result<usize, String> {
-    use windows::Win32::Foundation::{CloseHandle, HANDLE};
-    let kind = kind_of(mine);
-    let handed = if kind == SURFACE_KIND { pms_spawn::hand_to(to, mine) } else { Err(format!("its handle isn't a surface but a {kind}")) };
-    let _ = unsafe { CloseHandle(HANDLE(mine as *mut _)) };
-    handed
-}
-
 /// Hands Twaterama (`to`) `handle`, the surface it presents to, of `player`'s process: what it's called there.
 fn from_player(player: &Player, handle: u64, to: RawHandle) -> Result<usize, String> {
     let mine = player.pass(handle, unsafe { windows::Win32::System::Threading::GetCurrentProcess() }.0)?;
     surface_to(mine, to)
 }
 
-/// Whether `process` is the studio's: pms-studio.exe, beside the daemon's own program, started by the daemon.
-fn studio(process: windows::Win32::Foundation::HANDLE) -> bool {
-    use windows::Win32::System::Threading::{PROCESS_NAME_WIN32, QueryFullProcessImageNameW};
-    #[link(name = "ntdll")]
-    unsafe extern "system" {
-        fn NtQueryInformationProcess(process: *mut core::ffi::c_void, class: i32, to: *mut core::ffi::c_void, room: u32, filled: *mut u32) -> i32;
-    }
-    const BASIC_INFORMATION: i32 = 0;
-    // PROCESS_BASIC_INFORMATION, six words, the last of which is the process that started it.
-    let mut basic = [0usize; 6];
-    if unsafe { NtQueryInformationProcess(process.0, BASIC_INFORMATION, basic.as_mut_ptr().cast(), size_of_val(&basic) as u32, std::ptr::null_mut()) } != 0 || basic[5] != std::process::id() as usize {
-        return false;
-    }
-    let (mut image, mut len) = ([0u16; 1024], 1024u32);
-    if unsafe { QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, windows::core::PWSTR(image.as_mut_ptr()), &mut len) }.is_err() {
-        return false;
-    }
-    std::env::current_exe().is_ok_and(|ours| String::from_utf16_lossy(&image[..len as usize]).eq_ignore_ascii_case(&ours.with_file_name("pms-studio.exe").to_string_lossy()))
-}
-
 impl Rama {
-    /// Starts it on the sets that are playing and the TV's sets called `channels` that are on, the one called `first` first if
-    /// it's one of them, with the streams going up to `quality`, seen as `view`.
     /// Opens it on the sets that are playing and the TV's sets `channels` that are on, as `view`, the focus on `first`, with streams
     /// at `quality` at least, and every live favorite in if `favorites`: then it opens with none on yet if a favorite's live
     /// (`live`), as each of those comes from the void a moment later.
@@ -456,6 +518,14 @@ impl Rama {
         // file, with ffmpeg, which it may start then and only then (its PATH is only Windows' own: pms-spawn's environment); in it,
         // as stills in its container's own folder, the one place it may write.
         if let Ok(film) = std::env::var("PMS_TWATERAMA_FILM") {
+            // Or holds the view it opened as that many seconds, then leaves, for watching how the streams keep up.
+            if let Ok(hold) = std::env::var("PMS_TWATERAMA_HOLD") {
+                command = command.args(["--hold", &hold]);
+                // And is put away so many seconds in, and back so many after, meanwhile (`<from> <seconds>`).
+                if let Some((from, long)) = std::env::var("PMS_TWATERAMA_AWAY").ok().as_deref().and_then(|a| a.split_once(' ')) {
+                    command = command.args(["--away", from, long]);
+                }
+            }
             if let Some(folder) = &own_folder {
                 command = command.args(["--film-to", &folder.join("film").display().to_string()]);
             } else {
@@ -470,7 +540,8 @@ impl Rama {
         // Whatever asked for it (a click on the taskbar, the hotkey) may come to the front, and so it may, with its window.
         let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(child.id()) };
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else { return Err("pms-twaterama: no pipes".into()) };
-        let (tell, heard) = channel();
+        let to = Mouth::new(stdin, "Twaterama")?;
+        let (tell, heard) = sync_channel(WAITING);
         std::thread::spawn(move || {
             // A line at a time, each only so long: it's sandboxed, and what it says is only believed so far.
             let mut stdout = std::io::BufReader::new(stdout);
@@ -480,9 +551,13 @@ impl Rama {
                 let said = match word {
                     "focus" => rest.trim().parse().ok().map(Heard::Focus),
                     "closing" => Some(Heard::Closing),
+                    "minimized" => Some(Heard::Minimized),
+                    "restored" => Some(Heard::Restored),
                     "view" => Some(Heard::View(rest.trim().to_string())),
                     "note" => Some(Heard::Note(rest.to_string())),
                     "sizes" => sizes(rest),
+                    "about" => about(rest),
+                    "remote-off" => Some(Heard::RemoteOff),
                     "favorites" => match rest.trim() {
                         "1" => Some(Heard::Favorites(true)),
                         "0" => Some(Heard::Favorites(false)),
@@ -498,7 +573,7 @@ impl Rama {
             }
         });
         crate::log(format!("Twaterama: open (pid {}) on {} TwaTV{} and {} TV set{}", child.id(), playing.len(), if playing.len() == 1 { "" } else { "s" }, on.len(), if on.len() == 1 { "" } else { "s" }));
-        let mut rama = Rama { child, stdin, heard, tvs: Vec::new(), channels: Vec::new(), sources: HashMap::new(), next: 0, focused: None, leaving: false, diagonal: None, sound: sets.iter().map(|s| (s.name.clone(), s.muted)).collect(), quality, view: view.to_string(), favorites };
+        let mut rama = Rama { child, to, heard, lines: Quota::new("Twaterama: its lines in the log", LINES, std::time::Duration::from_secs(60)), asked: None, tvs: Vec::new(), channels: Vec::new(), passer: Passer::default(), next: 0, focused: None, leaving: false, closing: None, away: None, resting: false, power_set: None, placed: HashMap::new(), places_looked: None, diagonal: None, sizes: None, counts: Counts::default(), sound: sets.iter().map(|s| (s.name.clone(), s.muted)).collect(), quality, view: view.to_string(), favorites };
         for &i in &playing {
             rama.join_twatv(&mut sets[i], &places);
         }
@@ -509,7 +584,7 @@ impl Rama {
         rama.hand(sets);
         // Its words, in the language PimpMyShell speaks: it can't read the settings, or anything else of the user's.
         use crate::lang::twatch as t;
-        for (key, text) in [("hint", t::TWATERAMA_HINT), ("row", t::TWATERAMA_ROW), ("grid", t::TWATERAMA_GRID), ("mosaic", t::TWATERAMA_MOSAIC), ("float", t::TWATERAMA_FLOAT), ("logo", t::TWATERAMA_LOGO), ("favorites", t::TWATERAMA_FAVORITES), ("leave", t::TWATERAMA_LEAVE)] {
+        for (key, text) in [("hint", t::TWATERAMA_HINT), ("row", t::TWATERAMA_ROW), ("grid", t::TWATERAMA_GRID), ("mosaic", t::TWATERAMA_MOSAIC), ("float", t::TWATERAMA_FLOAT), ("logo", t::TWATERAMA_LOGO), ("favorites", t::TWATERAMA_FAVORITES), ("minimize", t::TWATERAMA_MINIMIZE), ("leave", t::TWATERAMA_LEAVE)] {
             rama.say(&format!("text {key} {}", one_line(text.t())));
         }
         rama.say(&format!("favorites {}", u8::from(favorites)));
@@ -520,37 +595,66 @@ impl Rama {
     }
 
     /// TwaTV `s` goes in: said where it is and who it's showing, and its player asked for a bigger picture.
-    fn join_twatv(&mut self, s: &mut Set, places: &HashMap<String, (i64, i64, i64, i64)>) {
+    fn join_twatv(&mut self, s: &mut Set, places: &HashMap<String, Place>) {
         let id = self.next;
         self.next += 1;
         // One of its own has no set on the taskbar to come out of: it comes out of the void (0 by 0).
         let (left, top, width, height) = if s.rama_only { (0, 0, 0, 0) } else { places.get(&s.name).copied().unwrap_or_else(nowhere) };
         let who = s.showing.clone().unwrap_or_else(|| s.name.clone());
         self.say(&format!("tv {id} {left} {top} {width} {height} {}", one_line(&who)));
-        self.tvs.push(Tv { name: s.name.clone(), id, low: (0, 0), high: (0, 0), title: String::new(), stopped: None, quality: self.quality, next: None });
-        s.big = Some(big(self.quality));
-        s.rama_best = Some(self.quality);
+        self.tvs.push(Tv { name: s.name.clone(), id, low: (0, 0), high: (0, 0), title: String::new(), who, stopped: None, quality: self.quality, next: None });
+        self.placed.insert(id, (left, top, width, height));
+        self.fit(s, id, self.quality);
         // Its sound as it was, to go back to, if it wasn't there when it opened; and off, unless it has the focus.
         if !self.sound.iter().any(|(n, _)| *n == s.name) {
             self.sound.push((s.name.clone(), s.muted));
         }
-        if self.focused.is_some() {
+        // (Put away, it's heard or not as its remote has it.)
+        if self.focused.is_some() && self.away.is_none() {
             s.mute(self.focused != Some(id));
         }
     }
 
+    /// What it needs now of TwaTV `s`, its number `id`, which plays at `quality` in it: a bigger picture, and a stream as good as that;
+    /// or, put away for long enough, neither.
+    fn fit(&self, s: &mut Set, id: u32, quality: Quality) {
+        // One of its own has no picture on the taskbar to be seen.
+        s.covered = self.away.is_none() || s.rama_only;
+        s.big = (!self.resting).then(|| big(quality));
+        s.rama_best = (!self.resting).then_some(quality);
+        s.unseen = (self.resting && s.rama_only).then_some(if self.focused == Some(id) { ONLY_HEARD } else { UNSEEN });
+    }
+
+    /// The same, of every TwaTV in it.
+    fn fit_all(&self, sets: &mut [Set]) {
+        for tv in &self.tvs {
+            if let Some(s) = sets.iter_mut().find(|s| s.name == tv.name) {
+                self.fit(s, tv.id, tv.quality);
+            }
+        }
+    }
+
+    /// How good one of its own sets' streams is to start, and how small if nobody's to see it (`Set::unseen`): as it'd be told to be once
+    /// it's in.
+    pub(super) fn starts(&self) -> (Option<Quality>, Option<u32>) {
+        if self.resting { (None, Some(UNSEEN)) } else { (Some(self.quality), None) }
+    }
+
     /// The TV's set called `name` goes in: said where it is and what channel it's on (and which set it is, of `several`), and its
     /// channel's feed asked for.
-    fn join_channel(&mut self, name: String, screen: pms_screen::Screen, places: &HashMap<String, (i64, i64, i64, i64)>, several: bool) {
+    fn join_channel(&mut self, name: String, screen: pms_screen::Screen, places: &HashMap<String, Place>, several: bool) {
         let id = self.next;
         self.next += 1;
         let (left, top, width, height) = places.get(&name).copied().unwrap_or_else(nowhere);
-        self.say(&format!("tv {id} {left} {top} {width} {height} {}", one_line(&channel_name(screen.status().channel))));
+        self.placed.insert(id, (left, top, width, height));
+        self.say(&format!("tv {id} {left} {top} {width} {height} {}", one_line(&crate::tv::channel_name(screen.status().channel))));
         if several {
             self.say(&format!("title {id} {}", one_line(&name)));
         }
-        screen.want_preview(FEED.0, FEED.1);
-        screen.watch();
+        if !self.resting {
+            screen.want_preview(FEED.0, FEED.1);
+            screen.watch();
+        }
         self.channels.push(Channel { name, id, shape: (width, height), screen, low: 0, high: 0 });
     }
 
@@ -561,12 +665,29 @@ impl Rama {
             return;
         }
         let now = std::time::Instant::now();
+        // One that's gone on to somebody else is said to be theirs, and is heard, or isn't, as the focus has it.
+        let mut others = Vec::new();
+        for tv in &mut self.tvs {
+            let Some(s) = sets.iter_mut().find(|s| s.name == tv.name) else { continue };
+            if let Some(who) = s.showing.as_ref().filter(|who| **who != tv.who) {
+                tv.who.clone_from(who);
+                others.push(format!("name {} {}", tv.id, one_line(who)));
+                if self.focused.is_some() && self.away.is_none() {
+                    s.mute(self.focused != Some(tv.id));
+                }
+            }
+        }
+        for line in others {
+            self.say(&line);
+        }
         let mut gone = Vec::new();
         for tv in &mut self.tvs {
             match sets.iter().find(|s| s.name == tv.name) {
                 Some(s) if s.on && !s.hidden => {
                     if playing(s) {
                         tv.stopped = None;
+                    } else if s.asleep {
+                        tv.stopped = Some(now + WAKES);
                     } else if now.duration_since(*tv.stopped.get_or_insert(now)) > STOPPED {
                         gone.push(tv.id);
                     }
@@ -577,14 +698,15 @@ impl Rama {
         gone.extend(self.channels.iter().filter(|c| !channel_on(&c.screen)).map(|c| c.id));
         for id in gone {
             self.say(&format!("gone {id}"));
+            self.placed.remove(&id);
             if let Some(at) = self.tvs.iter().position(|t| t.id == id) {
                 let tv = self.tvs.remove(at);
                 if let Some(s) = sets.iter_mut().find(|s| s.name == tv.name) {
                     s.big = None;
-                    s.rama_best = None;
-                    if let Some((_, muted)) = self.sound.iter().find(|(n, _)| *n == tv.name) {
-                        s.mute(*muted);
-                    }
+                    s.covered = false;
+                    // One of its own is still to come in at its quality, as it was found to (`own_sets`), should it play again.
+                    (s.rama_best, s.unseen) = if s.rama_only { self.starts() } else { (None, None) };
+                    // (Its sound stays as it is, for it may play again in here: it's as it was once Twaterama's left, `sound_back`.)
                 }
                 crate::log(format!("Twaterama: {} went", tv.name));
             }
@@ -614,8 +736,7 @@ impl Rama {
     }
 
     fn say(&mut self, line: &str) {
-        let _ = writeln!(self.stdin, "{line}");
-        let _ = self.stdin.flush();
+        self.to.say(format!("{line}\n"));
     }
 
     /// Whether it's to have every live favorite now, as it's switched. Its own sets stay while it leaves, still playing as they go
@@ -624,56 +745,257 @@ impl Rama {
         self.favorites
     }
 
+    /// Which TwaTV has the focus, if one does: not one of the TV's sets.
+    pub(super) fn with_the_focus(&self) -> Option<&str> {
+        self.tvs.iter().find(|t| self.focused == Some(t.id)).map(|t| t.name.as_str())
+    }
+
+    /// Whether it's put away.
+    pub(super) fn is_away(&self) -> bool {
+        self.away.is_some()
+    }
+
+    /// Puts it away, as its own key does.
+    pub(super) fn put_away(&mut self) {
+        self.say("minimize");
+    }
+
+    /// Has it back from that, the focus on the set called `first`, if it's one of those in it.
+    pub(super) fn bring_back(&mut self, first: Option<&str>) {
+        self.tell_places();
+        // Whatever asked for it (a click on the taskbar, the hotkey) may come to the front, and so it may, with its window.
+        let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(self.child.id()) };
+        let id = first.and_then(|f| self.tvs.iter().find(|t| t.name == f).map(|t| t.id).or_else(|| self.channels.iter().find(|c| c.name == f).map(|c| c.id)));
+        self.say(&id.map_or("restore".to_string(), |id| format!("restore {id}")));
+    }
+
+    /// Says where each TV's set is on the taskbar now, where it's moved.
+    fn tell_places(&mut self) {
+        self.places_looked = Some(std::time::Instant::now());
+        // Nothing's said of why it doesn't say (Explorer's just started again, say): they were somewhere a moment ago.
+        let Ok(now) = placed() else { return };
+        let names = self.tvs.iter().map(|t| (t.id, &t.name)).chain(self.channels.iter().map(|c| (c.id, &c.name)));
+        let moved: Vec<(u32, Place)> = names.filter_map(|(id, name)| now.get(name).map(|at| (id, *at))).filter(|(id, at)| self.placed.get(id) != Some(at)).collect();
+        for (id, at) in moved {
+            self.placed.insert(id, at);
+            self.say(&format!("place {id} {} {} {} {}", at.0, at.1, at.2, at.3));
+        }
+    }
+
+    /// It's been put away: the taskbar's sets are seen again, and everything goes on.
+    fn is_put_away(&mut self, sets: &mut [Set]) {
+        self.away = Some(std::time::Instant::now());
+        self.fit_all(sets);
+        self.tell_places();
+        if self.lines.another() {
+            crate::log("Twaterama: put away: its streams go on");
+        }
+    }
+
+    /// It's back: as it was, and the one with the focus heard again, alone.
+    fn is_back(&mut self, sets: &mut [Set]) {
+        let Some(since) = self.away.take() else { return };
+        self.resting = false;
+        // It's in front, so nothing else is: it isn't waited for till that's next looked at.
+        crate::pressure::told(crate::others::Way::Clear);
+        for tv in &mut self.tvs {
+            tv.next = None;
+        }
+        self.fit_all(sets);
+        if let Some(id) = self.focused {
+            self.focus(sets, id);
+        }
+        if self.lines.another() {
+            crate::log(format!("Twaterama: back, after {:.0} s put away", since.elapsed().as_secs_f32()));
+        }
+    }
+
+    /// While it's put away: where the sets are, now and then, and once it's been a while, no more of each stream than it needs.
+    fn while_away(&mut self, sets: &mut [Set]) {
+        let Some(since) = self.away else { return };
+        if self.places_looked.is_none_or(|at| at.elapsed() >= PLACES_EVERY) {
+            self.tell_places();
+        }
+        if !self.resting && since.elapsed() >= RESTS {
+            self.resting = true;
+            self.fit_all(sets);
+            // (Not a window of its own's, as in `end`.)
+            for ch in self.channels.iter().filter(|ch| !ch.screen.windowed_within(1_000)) {
+                ch.screen.want_preview(0, 0);
+            }
+            if self.lines.another() {
+                crate::log(format!("Twaterama: put away for {} s: its streams come smaller till it's back", RESTS.as_secs()));
+            }
+        }
+    }
+
+    /// A set's sound was switched on its remote while it's put away: as the sets are now is how they're to be once it's left.
+    pub(super) fn sound_switched(&mut self, sets: &[Set]) {
+        if self.away.is_some() {
+            for (name, muted) in &mut self.sound {
+                if let Some(s) = sets.iter().find(|s| s.name == *name) {
+                    *muted = s.muted;
+                }
+            }
+        }
+    }
+
     /// Leaves, as Esc does.
     pub(super) fn close(&mut self) {
+        self.closing.get_or_insert_with(std::time::Instant::now);
         self.say("close");
     }
 
-    /// What it's said, and what's new of the sets for it. False once it's ended: what it changed is put back (`end`).
-    pub(super) fn tick(&mut self, sets: &mut [Set], screens: &[(String, pms_screen::Screen)], several: bool) -> bool {
-        loop {
+    /// Whether there's nothing in it, and it isn't leaving already.
+    pub(super) fn empty(&self) -> bool {
+        self.tvs.is_empty() && self.channels.is_empty() && self.closing.is_none()
+    }
+
+    /// TV `id`'s been right-clicked, at `x` and `y` on the screen: a TV set's remote comes up there, and a TwaTV's card is told what to say, till
+    /// it's gone (`id` 0).
+    fn asked_about(&mut self, sets: &[Set], setup: &super::Setup, id: u32, (x, y): (i32, i32)) {
+        self.asked = None;
+        if let Some(ch) = self.channels.iter().find(|c| c.id == id) {
+            remote(format!("remote at {x} {y} {}", pms_tap::ipc::quote(&ch.name)));
+        } else if self.tvs.iter().any(|t| t.id == id) {
+            self.asked = Some(Asked { id, said: String::new(), looked: std::time::Instant::now() });
+            self.tell_about(sets, setup);
+        }
+    }
+
+    /// What the card that's up says, if that's changed.
+    fn tell_about(&mut self, sets: &[Set], setup: &super::Setup) {
+        let Some(asked) = &mut self.asked else { return };
+        asked.looked = std::time::Instant::now();
+        let id = asked.id;
+        let Some(s) = self.tvs.iter().find(|t| t.id == id).and_then(|tv| sets.iter().find(|s| s.name == tv.name)) else { return };
+        let tall = self.sizes.as_ref().and_then(|z| z.tvs.iter().find(|(n, _)| *n == id)).map(|(_, tall)| (*tall as u32).min(1 << 14));
+        let words = about_words(s, setup, tall);
+        if words != asked.said {
+            asked.said.clone_from(&words);
+            self.say(&format!("about {id} {words}"));
+        }
+    }
+
+    /// How many favorites are live, `live` of `all`, how fast every player's video is coming, and what's decoding it, said once a
+    /// second at most, and only when they've changed.
+    fn count(&mut self, live: usize, all: usize) {
+        let now = std::time::Instant::now();
+        if self.leaving || self.away.is_some() || self.counts.looked.is_some_and(|at| now.duration_since(at).as_secs_f32() < 1.0) {
+            return;
+        }
+        self.counts.looked = Some(now);
+        use crate::lang::twatch as t;
+        // With no favorites there's nothing to count.
+        let text = if all == 0 { String::new() } else { one_line(&t::TWATERAMA_LIVE.with(&[("n", &live), ("all", &all)])) };
+        if text != self.counts.live {
+            self.say(&format!("text live {text}"));
+            self.counts.live = text;
+        }
+        let a_second = self.counts.rate.now(super::player::traffic(), now).unwrap_or(0.0);
+        let text = one_line(&t::TWATERAMA_TRAFFIC.with(&[("n", &format!("{:.1}", a_second / (1024.0 * 1024.0)))]));
+        if text != self.counts.traffic {
+            self.say(&format!("text traffic {text}"));
+            self.counts.traffic = text;
+        }
+        let (card, processor) = super::player::decoding();
+        let text = if card + processor == 0 { String::new() } else { one_line(&t::TWATERAMA_DECODING.with(&[("card", &card), ("processor", &processor)])) };
+        if text != self.counts.decoding {
+            self.say(&format!("text decoding {text}"));
+            self.counts.decoding = text;
+        }
+    }
+
+    /// What it's said, and what's new of the sets for it, `live` of the `all` favorites live. False once it's ended: what it
+    /// changed is put back (`end`).
+    pub(super) fn tick(&mut self, sets: &mut [Set], setup: &super::Setup, screens: &[(String, pms_screen::Screen)], several: bool, (live, all): (usize, usize)) -> bool {
+        for _ in 0..WAITING {
             match self.heard.try_recv() {
                 // Once it's leaving, each set's sound has gone back to what it was (`sound_back`), and stays so.
                 Ok(Heard::Focus(id)) => {
-                    if !self.leaving {
+                    // Put away, it's only who'll be heard once it's back: nobody new starts talking out of nowhere.
+                    if self.away.is_some() {
+                        self.focused = Some(id);
+                    } else if !self.leaving {
                         self.focus(sets, id);
                     }
                 }
                 Ok(Heard::Closing) => {
                     self.leaving = true;
+                    self.closing.get_or_insert_with(std::time::Instant::now);
                     self.sound_back(sets);
+                    // Their pictures on the taskbar will be seen again in a moment.
+                    for s in sets.iter_mut() {
+                        s.covered = false;
+                    }
                 }
+                Ok(Heard::Minimized) if !self.leaving => self.is_put_away(sets),
+                Ok(Heard::Restored) => self.is_back(sets),
+                Ok(Heard::Minimized) => {}
                 Ok(Heard::View(view)) => self.view = view,
                 Ok(Heard::Favorites(on)) => {
-                    crate::log(format!("Twaterama: every live favorite {}", if on { "in" } else { "out, but those on the taskbar" }));
+                    if self.lines.another() {
+                        crate::log(format!("Twaterama: every live favorite {}", if on { "in" } else { "out, but those on the taskbar" }));
+                    }
                     self.favorites = on;
                 }
-                Ok(Heard::Note(note)) => crate::log(format!("Twaterama: {note}")),
-                Ok(Heard::Sizes(at, display, tvs)) => self.sized(sets, at, display, &tvs),
+                Ok(Heard::Note(note)) if self.lines.another() => crate::log(format!("Twaterama: it says: {}", clipped(&note, 500))),
+                Ok(Heard::Note(_)) => {}
+                Ok(Heard::About(id, at)) => self.asked_about(sets, setup, id, at),
+                Ok(Heard::RemoteOff) => remote("remote hide".into()),
+                Ok(Heard::Sizes(at, display, tvs)) => self.sizes = Some(Sizes { at, display, tvs }),
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => return false,
             }
         }
+        if self.to.stuck() {
+            crate::log("Twaterama: it's stopped reading what it's told: ended");
+            return false;
+        }
+        // (Filming, it finishes the film first, however long that takes.)
+        if self.closing.is_some_and(|since| since.elapsed() > LEAVES) && std::env::var_os("PMS_TWATERAMA_FILM").is_none() {
+            crate::log(format!("Twaterama: still there {} s after it was to leave: ended", LEAVES.as_secs()));
+            return false;
+        }
+        // On screen it's what's being watched, so not in efficiency mode; and behind other programs while they want the PC.
+        let power = crate::efficiency::behind(if self.resting { crate::efficiency::flags(crate::efficiency::Part::Twatch) } else { pms_spawn::power::WINDOWS });
+        if self.power_set != Some(power) && crate::efficiency::put(&self.child, power) {
+            self.power_set = Some(power);
+        }
+        self.count(live, all);
+        if self.asked.as_ref().is_some_and(|a| a.looked.elapsed() >= ABOUT_EVERY) {
+            self.tell_about(sets, setup);
+        }
         self.follow(sets, screens, several);
-        self.qualities(sets);
+        if self.away.is_some() {
+            self.while_away(sets);
+        } else {
+            self.sized(sets);
+            self.qualities(sets);
+        }
         self.hand(sets);
         true
     }
 
-    /// The TVs have come to rest `tvs` pixels tall on the display at `at`, `display` big: each TwaTV's stream is to be as good as
-    /// it needs at that size (`lines_for`), at least as good as Twaterama's quality, if the size lasts.
-    fn sized(&mut self, sets: &[Set], at: (i32, i32), display: (f32, f32), tvs: &[(u32, f32)]) {
+    /// Each TwaTV's stream is to be as good as it needs at the size it last came to rest at (`lines_for`), at least as good as
+    /// Twaterama's quality, and better with the focus on it (`aim`), if that lasts. Looked at each time, as the focus moves with
+    /// no TV changing size, and what a stream comes in is known only once it's been asked for.
+    fn sized(&mut self, sets: &[Set]) {
+        let Some(&Sizes { at, display, ref tvs }) = self.sizes.as_ref() else { return };
         if self.diagonal.is_none_or(|(was, _)| was != at) {
             let found = diagonal_at(at);
-            crate::log(format!("Twaterama: its display is {}", found.map_or("of no size it says".to_string(), |mm| format!("{:.0} inches across", mm / 25.4))));
+            if self.lines.another() {
+                crate::log(format!("Twaterama: its display is {}", found.map_or("of no size it says".to_string(), |mm| format!("{:.0} inches across", mm / 25.4))));
+            }
             self.diagonal = Some((at, found));
         }
         let diagonal = self.diagonal.and_then(|(_, d)| d);
         let now = std::time::Instant::now();
         for &(id, tall) in tvs {
+            let focused = self.focused == Some(id);
             let Some(tv) = self.tvs.iter_mut().find(|t| t.id == id) else { continue };
             let tiers = sets.iter().find(|s| s.name == tv.name).and_then(|s| s.pace.as_ref()).map_or(&[][..], |p| &p.tiers[..]);
-            let height = at_least(tiers, lines_for(tall, display, diagonal)).max(self.quality.height);
+            let height = aim(tiers, lines_for(tall, display, diagonal), self.quality.height, focused);
             let wanted = Quality { height, fps: self.quality.fps.max(60) };
             tv.next = if wanted == tv.quality {
                 None
@@ -693,7 +1015,7 @@ impl Rama {
                 continue;
             }
             (tv.quality, tv.next) = (wanted, None);
-            crate::log(format!("Twaterama: {} plays up to {}p{} for its size", tv.name, wanted.height, wanted.fps));
+            crate::log(format!("Twaterama: {} plays up to {}p{}{}", tv.name, wanted.height, wanted.fps, if self.focused == Some(tv.id) { ", with the focus on it" } else { " for its size" }));
             if let Some(s) = sets.iter_mut().find(|s| s.name == tv.name) {
                 s.rama_best = Some(wanted);
                 s.big = Some(big(wanted));
@@ -721,7 +1043,9 @@ impl Rama {
             let now = if low == 0 { (0, 0) } else { (pid, s.raw_offers.0) };
             if now != tv.low {
                 let theirs = player.filter(|_| low != 0).map_or(Ok(0), |p| from_player(p, low, to)).unwrap_or_else(|e| {
-                    crate::log(format!("Twaterama: {}'s picture couldn't be handed over: {e}", tv.name));
+                    if self.lines.another() {
+                        crate::log(format!("Twaterama: {}'s picture couldn't be handed over: {e}", tv.name));
+                    }
                     0
                 });
                 if theirs != 0 || (low != 0 && tv.low != (0, 0)) {
@@ -733,7 +1057,9 @@ impl Rama {
             let now = if high == 0 { (0, 0) } else { (pid, s.raw_offers.1) };
             if now != tv.high {
                 let theirs = player.filter(|_| high != 0).map_or(Ok(0), |p| from_player(p, high, to)).unwrap_or_else(|e| {
-                    crate::log(format!("Twaterama: {}'s bigger picture couldn't be handed over: {e}", tv.name));
+                    if self.lines.another() {
+                        crate::log(format!("Twaterama: {}'s bigger picture couldn't be handed over: {e}", tv.name));
+                    }
                     0
                 });
                 if theirs != 0 || tv.high != (0, 0) {
@@ -751,8 +1077,10 @@ impl Rama {
         // wanted, and it goes 3 s after the last look), and each new offer of their pictures handed over.
         let mut offers = Vec::new();
         for ch in &mut self.channels {
-            ch.screen.want_preview(FEED.0, FEED.1);
-            ch.screen.watch();
+            if !self.resting {
+                ch.screen.want_preview(FEED.0, FEED.1);
+                ch.screen.watch();
+            }
             // Each by its offer's number, 0 where there's none now; and whether it had one, which goes.
             let (n, from, handle, part) = ch.screen.surface();
             let n = if handle == 0 { 0 } else { n };
@@ -768,8 +1096,10 @@ impl Rama {
             ch.high = n;
         }
         for (id, high, had, from, handle, more) in offers {
-            let theirs = if handle == 0 { Ok(0) } else { self.pass_from(from, handle) }.unwrap_or_else(|e| {
-                crate::log(format!("Twaterama: a TV set's picture couldn't be handed over: {e}"));
+            let theirs = if handle == 0 { Ok(0) } else { self.passer.pass(from, handle, self.child.handle()) }.unwrap_or_else(|e| {
+                if self.lines.another() {
+                    crate::log(format!("Twaterama: a TV set's picture couldn't be handed over: {e}"));
+                }
                 0
             });
             if theirs != 0 || had {
@@ -779,29 +1109,6 @@ impl Rama {
         for line in lines {
             self.say(&line);
         }
-    }
-
-    /// Hands over `handle`, which is process `from`'s, to Twaterama: what it's called there. Whose a TV set's pictures are is what
-    /// its screen says, which the studio writes, and the studio's sandboxed for being what might not tell the truth: they're taken
-    /// only from the daemon itself (the TVs drawn here) or the studio, and only a DirectComposition surface's.
-    fn pass_from(&mut self, from: u32, handle: u64) -> Result<usize, String> {
-        use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcess, PROCESS_DUP_HANDLE, PROCESS_QUERY_LIMITED_INFORMATION};
-        let source = if from == std::process::id() {
-            unsafe { GetCurrentProcess() }
-        } else {
-            match self.sources.entry(from) {
-                std::collections::hash_map::Entry::Occupied(o) => o.get().0,
-                std::collections::hash_map::Entry::Vacant(v) => {
-                    let process = Source(unsafe { OpenProcess(PROCESS_DUP_HANDLE | PROCESS_QUERY_LIMITED_INFORMATION, false, from) }.map_err(|e| format!("pid {from}: {e}"))?);
-                    if !studio(process.0) {
-                        return Err(format!("pid {from} is neither the daemon nor its studio"));
-                    }
-                    v.insert(process).0
-                }
-            }
-        };
-        let mine = pms_spawn::pass(source.0, handle as usize, unsafe { GetCurrentProcess() }.0)?;
-        surface_to(mine, self.child.handle())
     }
 
     /// TV `id` has the focus: its sound on, and every other's off.
@@ -827,9 +1134,12 @@ impl Rama {
         self.sound_back(sets);
         for s in sets.iter_mut() {
             s.big = None;
-            s.rama_best = None;
+            s.covered = false;
+            (s.rama_best, s.unseen) = (None, None);
         }
-        for ch in &self.channels {
+        // (Not one with a window of its own, crate::pimper's, which may be asking for it too: left as it is, it goes by itself, 3 s after
+        // the last look.)
+        for ch in self.channels.iter().filter(|ch| !ch.screen.windowed_within(1_000)) {
             ch.screen.want_preview(0, 0);
         }
         crate::log("Twaterama: left");
@@ -846,6 +1156,45 @@ mod tests {
         assert_eq!(big(Quality { height: 1080, fps: 60 }), (1920, 1080));
         assert_eq!(big(Quality { height: 160, fps: 30 }), (640, 360));
         assert_eq!(big(Quality { height: 2160, fps: 60 }), (3840, 2160));
+    }
+
+    #[test]
+    fn a_right_click_says_which_tv_and_where() {
+        let read = |rest: &str| match about(rest) {
+            Some(Heard::About(id, at)) => Some((id, at)),
+            _ => None,
+        };
+        assert_eq!(read("7 -1200 340"), Some((7, (-1200, 340))), "a display on the left of the first");
+        assert_eq!(read("0 0 0"), Some((0, (0, 0))), "the card's gone");
+        assert_eq!((read("7 12"), read("x 1 2"), read("")), (None, None, None));
+    }
+
+    #[test]
+    fn how_fast_the_video_comes_is_over_the_last_few_seconds() {
+        let began = std::time::Instant::now();
+        let at = |s: u64| began + std::time::Duration::from_secs(s);
+        let mut rate = Rate::default();
+        assert_eq!(rate.now(5000, at(0)), None, "what came before it opened isn't counted");
+        assert_eq!(rate.now(5300, at(1)), Some(300.0));
+        // A segment every four seconds, 4000 bytes of it: 1000 a second, however long it's gone on, and never none between two.
+        let mut rate = Rate::default();
+        let seen: Vec<f64> = (0..60).filter_map(|s| rate.now(s / 4 * 4000, at(s))).skip(8).collect();
+        assert!(seen.iter().all(|r| (r - 1000.0).abs() < 1.0), "{seen:?}");
+        // And nothing, once it's stopped coming for as long as it looks back.
+        assert_eq!((60..70).filter_map(|s| rate.now(14 * 4000, at(s))).next_back(), Some(0.0));
+    }
+
+    #[test]
+    fn the_focused_tv_s_stream_aims_higher_than_the_others_however_big_they_are() {
+        let tiers: Vec<Tier> = [(230_000, 160, 30), (1_400_000, 480, 30), (3_400_000, 720, 60), (6_000_000, 1080, 60), (9_000_000, 1440, 60)].map(|(bandwidth, height, fps)| Tier { bandwidth, height, fps }).to_vec();
+        // Small, as in a grid: 720 for the rest, and a step up for it, with its renditions known or not yet.
+        assert_eq!((aim(&tiers, 400, 720, false), aim(&tiers, 400, 720, true)), (720, 1080));
+        assert_eq!((aim(&[], 400, 720, false), aim(&[], 400, 720, true)), (720, 936));
+        // As big as gets it 1080 already: that's as big as any's drawn. And bigger, for a size that wants it, all the same.
+        assert_eq!((aim(&tiers, 1000, 720, true), aim(&tiers, 1300, 720, true)), (1080, 1440));
+        // One that comes no better than the rest is left at its best.
+        assert_eq!((aim(&tiers[..3], 400, 720, true), aim(&tiers[..2], 400, 720, true)), (720, 720));
+        assert_eq!(aim(&tiers[..1], 400, 160, true), 160);
     }
 
     /// An EDID's first 128 bytes, with its own mode's size `mm` (none: no timing) and the base block's `cm`.
@@ -894,26 +1243,5 @@ mod tests {
         assert_eq!((at, display), ((-1920, 0), (1920.0, 1080.0)));
         assert_eq!(tvs, vec![(3, 540.0), (4, 0.0), (7, 1080.0)]);
         assert!(sizes("0 0 1920").is_none());
-    }
-
-    #[test]
-    fn a_line_too_long_is_skipped_and_one_that_never_ends_is_the_last() {
-        let said = format!("focus 3\r\n{}\nview grid\nclosing", "x".repeat(LONGEST + 10));
-        let mut from = std::io::BufReader::new(said.as_bytes());
-        assert_eq!(next_line(&mut from), Some(Some("focus 3".into())));
-        assert_eq!(next_line(&mut from), Some(None), "too long");
-        assert_eq!(next_line(&mut from), Some(Some("view grid".into())));
-        assert_eq!(next_line(&mut from), Some(Some("closing".into())));
-        assert_eq!(next_line(&mut from), None);
-        assert_eq!(next_line(&mut std::io::BufReader::new(std::io::repeat(b'y'))), None, "never ends");
-    }
-
-    #[test]
-    fn only_a_surface_s_handle_is_handed_over_and_only_from_the_studio_or_the_daemon() {
-        use windows::Win32::System::Threading::{CreateEventW, GetCurrentProcess};
-        let event = unsafe { CreateEventW(None, false, false, None) }.expect("an event");
-        assert_eq!(kind_of(event.0 as usize), "Event");
-        assert!(surface_to(event.0 as usize, unsafe { GetCurrentProcess() }.0).is_err_and(|e| e.contains("Event")), "closed here all the same");
-        assert!(!studio(unsafe { GetCurrentProcess() }), "the tests' own program is no studio, nor started by itself");
     }
 }

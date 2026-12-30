@@ -98,14 +98,25 @@ impl<const N: usize> Mix for [f32; N] {
     }
 }
 
-/// When a key's move starts, and how far through it `b` (in beats) is, eased. A move never starts before the key before it has
-/// landed (`before`): one that would is shortened to start there, so a key's move can't overtake the one before and snap past it.
-fn eased(at: f32, before: f32, ease: Ease, b: f32) -> (f32, f32) {
-    let (from, until) = match ease {
-        Ease::Hit => (at - 0.2, at + 0.2),
-        Ease::Glide => (before, at),
-        Ease::Over(n) | Ease::Steady(n) => (at - n, at),
-        Ease::Snap => (at, at),
+/// When key `i`'s move is over: on its beat, but a hit's, which swings through its beat, just after, or by the next key's.
+fn lands<T>(keys: &[(f32, T, Ease)], i: usize) -> f32 {
+    let (at, _, ease) = &keys[i];
+    match ease {
+        Ease::Hit => keys.get(i + 1).map_or(at + 0.2, |next| (at + 0.2).min(next.0)),
+        _ => *at,
+    }
+}
+
+/// When key `i`'s move starts, and how far through it `b` (in beats) is, eased. A move never starts before the key before it has
+/// landed: one that would is shortened to start there, so a key's move can't overtake the one before and snap past it.
+fn eased<T>(keys: &[(f32, T, Ease)], i: usize, b: f32) -> (f32, f32) {
+    let (at, ease, until) = (keys[i].0, keys[i].2, lands(keys, i));
+    let before = if i == 0 { at } else { lands(keys, i - 1) };
+    let from = match ease {
+        Ease::Hit => at - 0.2,
+        Ease::Glide => before,
+        Ease::Over(n) | Ease::Steady(n) => at - n,
+        Ease::Snap => at,
     };
     let from = from.max(before).min(at);
     let long = until - from;
@@ -123,9 +134,8 @@ fn eased(at: f32, before: f32, ease: Ease, b: f32) -> (f32, f32) {
 pub(super) fn track<T: Mix>(keys: &[(f32, T, Ease)], b: f32) -> T {
     let Some(first) = keys.first() else { panic!("a track has keys") };
     let mut now = None;
-    for (i, (at, _, ease)) in keys.iter().enumerate() {
-        let before = if i == 0 { *at } else { keys[i - 1].0 };
-        let (from, _) = eased(*at, before, *ease, b);
+    for i in 0..keys.len() {
+        let (from, _) = eased(keys, i, b);
         if from <= b {
             now = Some(i);
         } else if from > b + 4.0 {
@@ -136,9 +146,8 @@ pub(super) fn track<T: Mix>(keys: &[(f32, T, Ease)], b: f32) -> T {
     if i == 0 {
         return first.1;
     }
-    let (at, to, ease) = keys[i];
-    let (_, k) = eased(at, keys[i - 1].0, ease, b);
-    keys[i - 1].1.mix(to, k)
+    let (_, k) = eased(keys, i, b);
+    keys[i - 1].1.mix(keys[i].1, k)
 }
 
 /// A cycle (`interview::keyed`'s keys) `period` beats long, at beat `b`.

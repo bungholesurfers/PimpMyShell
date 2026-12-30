@@ -52,6 +52,10 @@ pub(crate) enum Moment {
     Console(ConsoleMoment),
     /// Number One: its main program, or what PTV's playing (iss/feed.rs).
     Iss(crate::iss::feed::Moment),
+    /// pH1: the song that's on, or that there's none (ph1/).
+    Ph1(crate::ph1::Moment),
+    /// H$N: what's for sale (shop/).
+    Shop(crate::shop::Moment),
 }
 
 /// The console as a set on its channel sees it: its process (another, and it's another console), how many of its own pictures
@@ -125,6 +129,11 @@ static SHARED: Mutex<Option<Shared>> = Mutex::new(None);
 static WAKE: Condvar = Condvar::new();
 /// Whether any set's card is up: a set without one says so every frame, with no lock taken.
 static ANY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether any set's feed is being drawn: its card's up, or the Media Pimper's window, or Twaterama.
+pub(crate) fn up() -> bool {
+    ANY.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 fn shared<T>(with: impl FnOnce(&mut Shared) -> T) -> T {
     let mut guard = SHARED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -267,7 +276,7 @@ impl Job {
         self.keep_only(&moment);
         let input = moment.input();
         let (parts, about) = match moment {
-            Moment::Thc(_) | Moment::Money(_) | Moment::Set(_) | Moment::Iss(_) | Moment::Tuning { component: false, .. } => {
+            Moment::Thc(_) | Moment::Money(_) | Moment::Set(_) | Moment::Iss(_) | Moment::Ph1(_) | Moment::Shop(_) | Moment::Tuning { component: false, .. } => {
                 if self.origin.is_none() {
                     self.origin = Origin::start(name);
                 }
@@ -503,6 +512,8 @@ struct Feeders {
     money: Option<crate::money::Feeder>,
     set: Option<crate::tv::feed::Feeder>,
     iss: Option<crate::iss::feed::Feeder>,
+    ph1: Option<crate::ph1::Feeder>,
+    shop: Option<crate::shop::Feeder>,
     said: Option<u64>,
     key: Option<i64>,
     tick: u64,
@@ -510,6 +521,10 @@ struct Feeders {
     thc_from: Option<i64>,
     /// The next picture's to go whole: another channel's begun.
     whole: bool,
+    /// Whether they're all in black and white.
+    gray: crate::shop::gray::Gray,
+    /// And whether there's film on the screen.
+    film: crate::shop::film::Film,
 }
 
 impl Feeders {
@@ -548,20 +563,33 @@ impl Feeders {
                 return None;
             }
         }
-        let again = self.tick != k as u64 && self.moving();
+        let again = self.tick != k as u64 && self.moves_on(k as u64);
         (self.said != Some(said) || self.key.is_some() || again).then(|| (moment.clone(), None))
     }
 
     /// Whether the channel that's on moves between the set's moments, to be drawn again on each tick.
     fn moving(&self) -> bool {
         // PTV's bug, fading from colour to gray over a second, at 60 a second (iss/feed.rs lays only the bug again for that).
-        self.iss.as_ref().is_some_and(crate::iss::feed::Feeder::fading)
+        self.gray.going() || self.film.going() || self.iss.as_ref().is_some_and(crate::iss::feed::Feeder::fading) || self.ph1.as_ref().is_some_and(crate::ph1::Feeder::moving) || self.shop.is_some()
+    }
+
+    /// And whether it's to be on the clock's tick `k`.
+    fn moves_on(&self, k: u64) -> bool {
+        if self.gray.going() || self.film.going() {
+            return true;
+        }
+        match (&self.ph1, &self.shop) {
+            (Some(f), _) => f.moves_on(k),
+            (_, Some(f)) => f.moves_on(k),
+            _ => self.moving(),
+        }
     }
 
     /// `moment` drawn (P&D's or THC's forecast as its 60th `key`), its set's `said`th, on the sets' tick `k`: what changed, as a
     /// `Drawn`.
     fn draw(&mut self, moment: Moment, key: Option<i64>, said: u64, k: u64) -> Drawn {
         self.keep_only(&moment);
+        let shop = matches!(moment, Moment::Shop(_));
         let at = moment.at();
         let drew = match &moment {
             Moment::Money(m) => m.tick(),
@@ -592,6 +620,16 @@ impl Feeders {
                 let changed = f.draw(&m).map(|r| vec![r]);
                 (changed, f.pixels(), Some(crate::iss::feed::about(&m)))
             }
+            Moment::Ph1(m) => {
+                let f = self.ph1.get_or_insert_with(crate::ph1::Feeder::new);
+                let changed = f.draw(&m).map(|r| vec![r]);
+                (changed, f.pixels(), Some(super::about(&crate::ph1::about(&m))))
+            }
+            Moment::Shop(m) => {
+                let f = self.shop.get_or_insert_with(crate::shop::Feeder::new);
+                let changed = Some(f.draw());
+                (changed, f.pixels(), Some(crate::shop::about(m)))
+            }
             Moment::Tuning { from, .. } => {
                 let f = self.set.get_or_insert_with(crate::tv::feed::Feeder::new);
                 let changed = f.draw(crate::tv::feed::Moment::Snow(from)).map(<[Rect]>::to_vec);
@@ -599,10 +637,10 @@ impl Feeders {
             }
             Moment::Console(_) => (None, &[], None),
         };
-        // Another channel's first picture goes whole, whatever it says changed.
-        let changed = if self.whole && !pixels.is_empty() { Some(Vec::new()) } else { changed };
+        // Another channel's first picture goes whole, whatever it says changed; and one that's losing its color, or getting it back.
+        let changed = if (self.whole | self.gray.step() | self.film.step()) && !pixels.is_empty() { Some(Vec::new()) } else { changed };
         self.whole &= changed.is_none();
-        let rows = changed.as_deref().map_or_else(Vec::new, |parts| Drawn::pack(pixels, parts));
+        let rows = changed.as_deref().map_or_else(Vec::new, |parts| Drawn::pack(&self.film.over(self.gray.over(pixels, SCREEN_W, shop)), parts));
         (self.said, self.key, self.tick) = (Some(said), key, k);
         if key.is_some() && thc_from.is_some() {
             self.thc_from = thc_from;
@@ -616,9 +654,9 @@ impl Feeders {
     fn keep_only(&mut self, moment: &Moment) {
         let (thc, money) = (matches!(moment, Moment::Thc(_)), matches!(moment, Moment::Money(_)));
         let set = matches!(moment, Moment::Set(_) | Moment::Tuning { .. });
-        let iss = matches!(moment, Moment::Iss(_));
+        let (iss, ph1, shop) = (matches!(moment, Moment::Iss(_)), matches!(moment, Moment::Ph1(_)), matches!(moment, Moment::Shop(_)));
         let went = (!thc && self.thc.take().is_some()) | (!money && self.money.take().is_some());
-        let others = (!set && self.set.take().is_some()) | (!iss && self.iss.take().is_some());
+        let others = (!set && self.set.take().is_some()) | (!iss && self.iss.take().is_some()) | (!ph1 && self.ph1.take().is_some()) | (!shop && self.shop.take().is_some());
         if went || others {
             (self.whole, self.key, self.thc_from) = (true, None, None);
         }
@@ -1141,7 +1179,7 @@ pub(super) fn above_the_sets() -> impl Drop {
 }
 
 /// This thread, below the sets': a set never waits on its feed.
-fn below_the_sets() {
+pub(crate) fn below_the_sets() {
     use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
     // In a test it stays at the usual priority: what's tested is what it draws and when it ends, and a whole test run keeping every
     // core busy would starve a thread below it for seconds at a time.
@@ -1369,7 +1407,7 @@ mod bench {
         type Kind = (&'static str, u32, fn(u64) -> Moment);
         let kinds: [Kind; 3] = [
             ("still", 4, |_| Moment::Set(Own::Bars)),
-            ("crab", 60, |i| Moment::Set(Own::Crab { x: (i as f32 * 0.004) % 1.0, y: (i as f32 * 0.003) % 1.0, color: 0 })),
+            ("crab", 60, |i| Moment::Set(Own::Crab { x: (i as f32 * 0.004) % 1.0, y: (i as f32 * 0.003) % 1.0, color: [255, 64, 129] })),
             ("static", 60, |i| Moment::Set(Own::Snow(i as u32 * 7919 + 1))),
         ];
         let measure = Duration::from_secs(std::env::var("PMS_BENCH_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(5));
@@ -1393,6 +1431,36 @@ mod bench {
             }
         }
         let _ = super::super::analog::take_asked();
+    }
+
+    /// P&D's card in real time, as the daemon has it, through a shot of each kind (`PMS_FEED_SHOT` for some of them): how many of its
+    /// 60ths a second are drawn and taken in, of the 60 it's to move at where the graphics card draws its studio.
+    #[test]
+    #[ignore = "measures"]
+    fn p_and_d_s_card_in_real_time() {
+        let screen = Arc::new(Screen::create(&format!("test-bench-money-{}", std::process::id())).unwrap());
+        let pick = std::env::var("PMS_FEED_SHOT").unwrap_or_default();
+        ON_GPU.store(true, Relaxed);
+        for (i, (shot, ms)) in crate::money::shots::each().into_iter().filter(|(n, _)| n.contains(pick.as_str())).enumerate() {
+            // The first with the shaders compiled before it.
+            let warm = if i == 0 { 8000 } else { 2000 };
+            crate::money::shots::put_on(ms, warm);
+            let (mc, fps, taken, _) = run_for(&format!("test-bench-money-{i}"), &screen, 60, &|_| Moment::Money(crate::money::shots::now()), Duration::from_millis(warm as u64), Duration::from_secs(3));
+            println!("{shot:30} {taken:5.1} drawn a second, {fps:5.1} put up, {mc:7.1} M cycles/s");
+        }
+    }
+
+    /// H$N's card in real time, its set saying what's up every 50 ms: how many a second of the 60 it's to move at are put up.
+    #[test]
+    #[ignore = "measures"]
+    fn the_shopping_channels_card_in_real_time() {
+        let screen = Arc::new(Screen::create(&format!("test-bench-shop-{}", std::process::id())).unwrap());
+        ON_GPU.store(true, Relaxed);
+        let set = crate::shop::Shop::default();
+        for i in 0..6 {
+            let (mc, fps, _, _) = run_for("test-bench-shop", &screen, 20, &|_| Moment::Shop(set.moment(pms_screen::now_ms() as i64)), Duration::from_secs(if i == 0 { 8 } else { 0 }), Duration::from_secs(5));
+            println!("{fps:5.1} put up a second, {mc:7.1} M cycles/s");
+        }
     }
 }
 
@@ -1599,11 +1667,11 @@ mod tests {
         use crate::tv::feed::{Feeder, Moment as Own};
         let mut f = Feeder::new();
         let mut s = Signal::new();
-        run("crab, moving", 240, Box::new(move |i| f.draw(Own::Crab { x: (i as f32 * 0.004) % 1.0, y: (i as f32 * 0.003) % 1.0, color: 0 }).map(<[Rect]>::to_vec).is_some_and(|p| !s.encode(f.pixels(), &p).is_empty())));
+        run("crab, moving", 240, Box::new(move |i| f.draw(Own::Crab { x: (i as f32 * 0.004) % 1.0, y: (i as f32 * 0.003) % 1.0, color: [255, 64, 129] }).map(<[Rect]>::to_vec).is_some_and(|p| !s.encode(f.pixels(), &p).is_empty())));
         let (mut f, mut s) = (Feeder::new(), Signal::new());
         run("static", 120, Box::new(move |i| f.draw(Own::Snow(i as u32 * 7919 + 1)).map(<[Rect]>::to_vec).is_some_and(|p| !s.encode(f.pixels(), &p).is_empty())));
         let (mut f, mut s) = (Feeder::new(), Signal::new());
-        run("captain midnight", 240, Box::new(move |i| f.draw(Own::Midnight { tape: i as u32 * 16, from: i as u32 * 31 + 5, rows: 48, wide: 64, message: true }).map(<[Rect]>::to_vec).is_some_and(|p| !s.encode(f.pixels(), &p).is_empty())));
+        run("captain midnight", 240, Box::new(move |i| f.draw(Own::Midnight { tape: i as u32 * 16, from: i as u32 * 31 + 5, rows: 48, wide: 64, says: crate::tv::Says::Hbo }).map(<[Rect]>::to_vec).is_some_and(|p| !s.encode(f.pixels(), &p).is_empty())));
         let (mut c, mut comp) = (super::super::console::Console::new(), Component::new());
         run("console, a whole frame", 120, Box::new(move |_| {
             let whole = c.black();

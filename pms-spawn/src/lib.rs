@@ -73,6 +73,9 @@ pub mod power {
     /// Never in efficiency mode: Windows is told so, rather than left to decide, as it may for a program with no window of its
     /// own, or on battery. For work somebody's sitting watching. Not one of Windows' flags: it's the first, asked for off.
     pub const FULL_SPEED: u32 = 0x1_0000;
+    /// Behind whatever else wants the processors: a priority below everybody's usual one. With any of the others. Not one of Windows'
+    /// flags for this either: it's the process's priority class.
+    pub const BEHIND: u32 = 0x2_0000;
 }
 
 /// Puts a process in efficiency mode (`power`, from `power`), or leaves it to Windows (`power::WINDOWS`): with a handle that
@@ -80,9 +83,13 @@ pub mod power {
 fn set_power(process: Handle, power: u32) -> bool {
     // Each call says all of it: what's left out of the mask is Windows' to decide again. Full speed is the clock's in the mask,
     // and off.
-    let (control, on) = if power & crate::power::FULL_SPEED != 0 { (crate::power::EFFICIENT, 0) } else { (power, power) };
+    let throttles = power & !crate::power::BEHIND;
+    let (control, on) = if power & crate::power::FULL_SPEED != 0 { (crate::power::EFFICIENT, 0) } else { (throttles, throttles) };
     let state = PowerThrottling { version: 1, control, state: on };
-    unsafe { SetProcessInformation(process, PROCESS_POWER_THROTTLING, (&raw const state).cast(), size_of::<PowerThrottling>() as u32) != 0 }
+    unsafe {
+        let placed = SetPriorityClass(process, if power & crate::power::BEHIND != 0 { BELOW_NORMAL_PRIORITY_CLASS } else { NORMAL_PRIORITY_CLASS }) != 0;
+        SetProcessInformation(process, PROCESS_POWER_THROTTLING, (&raw const state).cast(), size_of::<PowerThrottling>() as u32) != 0 && placed
+    }
 }
 
 /// What a process has asked for (or been put in): its `power` flags, or None if it can't be asked (a handle that may query
@@ -93,7 +100,8 @@ fn power_of(process: Handle) -> Option<u32> {
     let asked = unsafe { GetProcessInformation(process, PROCESS_POWER_THROTTLING, (&raw mut state).cast(), size_of::<PowerThrottling>() as u32) };
     // What's asked for on, and full speed where the clock's asked for off.
     let full = state.control & !state.state & crate::power::EFFICIENT != 0;
-    (asked != 0).then_some(state.state & state.control | if full { crate::power::FULL_SPEED } else { 0 })
+    let behind = unsafe { GetPriorityClass(process) } == BELOW_NORMAL_PRIORITY_CLASS;
+    (asked != 0).then_some(state.state & state.control | if full { crate::power::FULL_SPEED } else { 0 } | if behind { crate::power::BEHIND } else { 0 })
 }
 
 /// This process in efficiency mode, or left to Windows: whether Windows took it.
@@ -425,11 +433,25 @@ impl Shared {
 }
 
 /// Puts a copy of `handle`, this process's, in `process` (one this process started, so that it may), with the same rights: the number
-/// it has it by there. For handing a helper what it can't make or open itself, sandboxed: the screen it draws on, the console's
-/// process. Closed there with whatever takes it up.
+/// it has it by there. For handing a helper what it can't make or open itself, sandboxed: the screen it draws on (a process goes by
+/// `Child::hand_to`). Closed there with whatever takes it up.
 pub fn hand_to(process: RawHandle, handle: usize) -> Result<usize, String> {
     let mut theirs = null_mut();
     if unsafe { DuplicateHandle(GetCurrentProcess(), handle as Handle, process as Handle, &mut theirs, 0, 0, DUPLICATE_SAME_ACCESS) } == 0 {
+        return Err(format!("handing a handle over: {}", std::io::Error::last_os_error()));
+    }
+    Ok(theirs as usize)
+}
+
+/// Closes `handle`, which `hand_to` put in `process` and nothing there's been told of.
+pub fn take_back(process: RawHandle, handle: usize) {
+    unsafe { DuplicateHandle(process as Handle, handle as Handle, null_mut(), null_mut(), 0, 0, DUPLICATE_CLOSE_SOURCE) };
+}
+
+/// `hand_to`, with only the rights `access`.
+fn hand_with(process: RawHandle, handle: Handle, access: u32) -> Result<usize, String> {
+    let mut theirs = null_mut();
+    if unsafe { DuplicateHandle(GetCurrentProcess(), handle, process as Handle, &mut theirs, access, 0, 0) } == 0 {
         return Err(format!("handing a handle over: {}", std::io::Error::last_os_error()));
     }
     Ok(theirs as usize)
@@ -471,9 +493,11 @@ impl Child {
         self.pid
     }
 
-    /// Its job, for handing over with it (`hand_to`): valid for as long as this is.
-    pub fn job(&self) -> RawHandle {
-        self.job.0
+    /// Puts its process and its job in `process` (one this process started), for `adopt` there: what they may be used for is to wait
+    /// for it and to end it. Not with this process's own rights, which would let whoever has them write in it, whatever sandbox
+    /// they're in themselves.
+    pub fn hand_to(&self, process: RawHandle) -> Result<(usize, usize), String> {
+        Ok((hand_with(process, self.process.0, SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION)?, hand_with(process, self.job.0, JOB_OBJECT_TERMINATE)?))
     }
 
     /// Its process, for asking about (how much memory, its token): valid for as long as this is.
@@ -679,7 +703,11 @@ const DETACHED_PROCESS: u32 = 0x0000_0008;
 const CREATE_UNICODE_ENVIRONMENT: u32 = 0x0000_0400;
 const EXTENDED_STARTUPINFO_PRESENT: u32 = 0x0008_0000;
 const CREATE_SUSPENDED: u32 = 0x0000_0004;
+const NORMAL_PRIORITY_CLASS: u32 = 0x0000_0020;
+const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
 const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+const SYNCHRONIZE: u32 = 0x0010_0000;
+const JOB_OBJECT_TERMINATE: u32 = 0x0008;
 /// ProcessPowerThrottling, of PROCESS_INFORMATION_CLASS.
 const PROCESS_POWER_THROTTLING: u32 = 4;
 const STARTF_USESTDHANDLES: u32 = 0x100;
@@ -687,6 +715,7 @@ const STARTF_FORCEOFFFEEDBACK: u32 = 0x80;
 const SEM_FAILCRITICALERRORS: u32 = 0x0001;
 const SEM_NOGPFAULTERRORBOX: u32 = 0x0002;
 const SEM_NOOPENFILEERRORBOX: u32 = 0x8000;
+const DUPLICATE_CLOSE_SOURCE: u32 = 1;
 const DUPLICATE_SAME_ACCESS: u32 = 2;
 const GENERIC_READ: u32 = 0x8000_0000;
 const GENERIC_WRITE: u32 = 0x4000_0000;
@@ -821,6 +850,8 @@ unsafe extern "system" {
     fn ResumeThread(thread: Handle) -> u32;
     fn OpenProcess(access: u32, inherit: i32, pid: u32) -> Handle;
     fn SetProcessInformation(process: Handle, class: u32, info: *const c_void, size: u32) -> i32;
+    fn SetPriorityClass(process: Handle, class: u32) -> i32;
+    fn GetPriorityClass(process: Handle) -> u32;
     fn GetProcessInformation(process: Handle, class: u32, info: *mut c_void, size: u32) -> i32;
 }
 
@@ -942,6 +973,36 @@ mod tests {
         assert_eq!(child.wait_timeout(std::time::Duration::from_secs(10)), Some(1));
     }
 
+    /// What `handle` may be used for: its access rights, as the kernel has them.
+    fn allows(handle: Handle) -> u32 {
+        #[link(name = "ntdll")]
+        unsafe extern "system" {
+            fn NtQueryObject(handle: Handle, class: i32, info: *mut c_void, len: u32, got: *mut u32) -> i32;
+        }
+        // OBJECT_BASIC_INFORMATION: 56 bytes, whose second number is the rights.
+        let mut info = [0u32; 14];
+        assert_eq!(unsafe { NtQueryObject(handle, 0, info.as_mut_ptr().cast(), 56, null_mut()) }, 0);
+        info[1]
+    }
+
+    /// One handed to another process can be waited for and ended there, and nothing else done to it.
+    #[test]
+    fn whoevers_handed_one_may_wait_for_it_and_end_it_and_no_more() {
+        let cmd = PathBuf::from(std::env::var("ComSpec").unwrap_or_else(|_| r"C:\Windows\System32\cmd.exe".into()));
+        let mut child = Command::new(&cmd).stdin(Stdio::Piped).stdout(Stdio::Piped).mitigations(mitigate::THEIRS).spawn().unwrap();
+        // To this process itself, as if it were the other.
+        let (process, job) = child.hand_to(unsafe { GetCurrentProcess() } as RawHandle).unwrap();
+        let (process, job) = (Owned(process as Handle), Owned(job as Handle));
+        // What each allows, as Windows has it: nothing that writes in it, starts code in it or lets it out of its job. (A stronger one
+        // made from it is up to who asks: this process may, as it may open any of its own; one in a sandbox may not.)
+        assert_eq!(allows(process.0), SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION);
+        assert_eq!(allows(job.0), JOB_OBJECT_TERMINATE);
+        assert_eq!(unsafe { WaitForSingleObject(process.0, 0) }, 0x102, "still going");
+        assert_ne!(unsafe { TerminateJobObject(job.0, 7) }, 0);
+        assert_eq!(unsafe { WaitForSingleObject(process.0, 10_000) }, 0);
+        assert_eq!(child.wait_timeout(std::time::Duration::from_secs(10)), Some(7));
+    }
+
     /// What a helper really starts with, asked of one (cmd's `set`): the short list and what it's given, whatever this process
     /// has. The block's own tests are environment.rs's.
     #[test]
@@ -1015,6 +1076,10 @@ mod tests {
             assert_eq!(child.power(), Some(power::EFFICIENT), "what's left out isn't kept from before");
             assert!(child.set_power(power::FULL_SPEED));
             assert_eq!(child.power(), Some(power::FULL_SPEED), "asked never to be in it");
+            assert!(child.set_power(power::EFFICIENT | power::BEHIND));
+            assert_eq!(child.power(), Some(power::EFFICIENT | power::BEHIND), "and behind everybody, as well");
+            assert!(child.set_power(power::EFFICIENT));
+            assert_eq!(child.power(), Some(power::EFFICIENT), "and no longer");
             assert!(child.set_power(power::WINDOWS));
             assert_eq!(child.power(), Some(power::WINDOWS), "and left to Windows again");
         }

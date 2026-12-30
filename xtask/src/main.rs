@@ -38,12 +38,14 @@ cargo xtask <task>:
   pgo [SECONDS]        the whole PGO pass: pgo-instrument, pgo-train, pgo-merge, pgo-build (about 20 minutes)
   pgo-instrument       the instrumented build (the daemon, the TAP, pms-fetch, the settings, Twatch TV's player,
                        NOVIDEO's tracers, and the PIMPBOX's) into target/pgo-instrumented
-  pgo-train [SECONDS]  runs it on this taskbar for SECONDS (default 240, and about 265 at least) with pgo/train.toml:
+  pgo-train [SECONDS]  runs it on this taskbar for SECONDS (default 240, and about 325 at least) with
+                       pgo/pms_config_pgo_training.toml:
                        every kind of meter, three TVs (THC's box crashing, PTV's shows, a news flash and a flush from a
                        staged tank, Number One's park, the Media Pimper's picture), Twatch TV on a stand-in stream from
                        this PC, the hot-mic alert, notifications and every kind of card, every page of the settings,
-                       NOVIDEO tracing a stand-in for Lena, Freedoom fetched (through your proxy, as your settings say)
-                       and played in the PIMPBOX; then a minute and a half more drawing on the processor. A running
+                       NOVIDEO tracing a stand-in for Lena, channel 1 with a stand-in player's song (played quietly),
+                       H$N, Twaterama, Freedoom fetched (through your proxy, as your settings say) and played in the
+                       PIMPBOX; then nearly two minutes more drawing on the processor. A running
                        daemon is stopped first and started again after. Leave the PC alone meanwhile.
   pgo-merge            merge what it recorded into pgo/pms.profdata and pms-pimpbox/pgo/pimpbox.profdata (needs: rustup
                        component add llvm-tools)
@@ -74,6 +76,15 @@ cargo xtask <task>:
                        unless --now's given. Only Cargo's hashed units and caches,
                        never the exes copied up to target/release. build, check, installer and the pgo tasks do it after
                        themselves, with 7 days; --dry-run lists what would go
+  approval-key FILE    makes the key a version that installs itself has to be approved with, into FILE, sealed with a passphrase
+                       you're asked for (pms-approve). Once, on your own PC; keep a copy of it elsewhere
+  approve --check VERSION
+                       before a release is installed to be tried: whether GitHub built it of the source that's here. Needs no key,
+                       and leaves the installer it looked at in target/checked, to install that one
+  approve VERSION FILE [FOLDER]
+                       approves a published release to install itself, with that key: checks it, and that it's the copy that
+                       was tried (the installed one, or the one in FOLDER), shows it, asks for the passphrase, and writes
+                       update/vVERSION.sig, to commit with update/stable.txt
   help                 this
 ";
 
@@ -136,12 +147,12 @@ fn stamp(code: &str) -> Result {
 }
 
 /// What the installer ships, from target/release.
-const SHIPPED: &[&str] = &["pmsd.exe", "pms.exe", "pms-studio.exe", "pms-gui.exe", "pms_tap.dll", "pms-pimpbox.exe", "pms-poom.exe", "pms-rock.exe", "pms-twatch.exe", "pms-fetch.exe", "pms-novideo.exe", "pms-novideo-gpu.exe", "pms-twaterama.exe"];
+const SHIPPED: &[&str] = &["pmsd.exe", "pms.exe", "pms-studio.exe", "pms-gui.exe", "pms_tap.dll", "pms-pimpbox.exe", "pms-poom.exe", "pms-rock.exe", "pms-twatch.exe", "pms-fetch.exe", "pms-novideo.exe", "pms-novideo-gpu.exe", "pms-twaterama.exe", "pms-ears.exe"];
 /// What the PIMPBOX's workspace makes: the console, and its game.
 const PIMPBOX_EXES: [&str; 2] = ["pms-pimpbox.exe", "pms-poom.exe"];
 /// The packages that make the rest of what ships (`SHIPPED`), for every build of them, everyday or optimised: one list, so that
 /// an exe added to one build isn't left out of the other.
-const SHIPPED_PACKAGES: [&str; 16] = ["-p", "pms", "-p", "pms-gui", "-p", "pms-tap-dll", "-p", "pms-twatch", "-p", "pms-fetch", "-p", "pms-novideo", "-p", "pms-novideo-gpu", "-p", "pms-twaterama"];
+const SHIPPED_PACKAGES: [&str; 18] = ["-p", "pms", "-p", "pms-gui", "-p", "pms-tap-dll", "-p", "pms-twatch", "-p", "pms-fetch", "-p", "pms-novideo", "-p", "pms-novideo-gpu", "-p", "pms-twaterama", "-p", "pms-ears"];
 
 type Result<T = ()> = std::result::Result<T, String>;
 
@@ -169,6 +180,9 @@ fn main() {
         Some("pgo-build") => pgo_build(),
         Some("sweep") => sweep::task(&rest),
         Some("look") => look::task(&rest),
+        Some("approval-key") => approve_tool("key", &rest, 1..=1),
+        Some("approve") if rest.first() == Some(&"--check") => approve_tool("check", &rest[1..], 1..=1),
+        Some("approve") => approve_tool("sign", &rest, 2..=3),
         Some("help" | "--help" | "-h") | None => {
             print!("{USAGE}{}", look::USAGE);
             Ok(())
@@ -183,6 +197,17 @@ fn main() {
         eprintln!("xtask: {e}");
         std::process::exit(1);
     }
+}
+
+/// Builds pms-approve and runs it, at this console: its passphrase is typed there.
+fn approve_tool(what: &str, rest: &[&str], takes: std::ops::RangeInclusive<usize>) -> Result {
+    if !takes.contains(&rest.len()) {
+        return Err(format!("cargo xtask help says what {} takes", if what == "key" { "approval-key" } else { "approve" }));
+    }
+    run(cargo().args(["build", "--release", "--locked", "--quiet", "-p", "pms-approve"]))?;
+    // Not in the workspace's folder: a file named on the command line is where it was named from.
+    let status = Command::new(root().join("target/release/pms-approve.exe")).arg(what).args(rest).status().map_err(|e| format!("pms-approve: {e}"))?;
+    if status.success() { Ok(()) } else { Err(if what == "check" { "don't install it" } else { "nothing was approved or made" }.into()) }
 }
 
 /// The workspace root, wherever cargo xtask was run from.
@@ -345,6 +370,7 @@ fn check() -> Result {
     helpers_through_the_door()?;
     step("what ships");
     shipped_lists_agree()?;
+    updates_can_be_tried_and_trusted()?;
     step("clippy");
     run(cargo().args(["clippy", "--release", JSON, "--workspace", "--all-targets", "--", "-D", "warnings"]))?;
     step("building the tests");
@@ -408,17 +434,26 @@ fn pimpbox_target() -> PathBuf {
 /// The files that may reach the network, and how, by what they call. Anything that goes online is listed on the settings'
 /// Network page with the programs that do it (net::USES, and pms-gui's copy::programs): a file not here that starts to
 /// reach the network fails the check, as the reminder to put it on that page (and to say whether the proxy can carry it).
-const NETWORK_FILES: &[&str] = &["pms/src/net.rs", "pms/src/relay.rs", "pms-twatch/src/net.rs", "pms-twatch/src/winrt.rs", "pms-fetch/src/main.rs", "pms-fetch/src/broker.rs", "pms-fetch/src/relay.rs"];
+const NETWORK_FILES: &[&str] = &["pms/src/net.rs", "pms/src/relay.rs", "pms-twatch/src/net.rs", "pms-twatch/src/winrt.rs", "pms-fetch/src/main.rs", "pms-fetch/src/broker.rs", "pms-fetch/src/relay.rs", "pms/src/outage.rs"];
 /// Tools for trying things, never shipped, that serve this PC alone: they listen on 127.0.0.1 and reach nothing, so nothing of
 /// theirs goes online and they aren't on the Network page. The check holds them to it: every address one listens on is
 /// 127.0.0.1's, and it connects to nothing.
 const LOOPBACK_TOOLS: &[&str] = &["pms-twatch/examples/stand_in_stream.rs"];
-const NETWORK_CALLS: &[&str] = &["ureq::", "TcpStream", "UdpSocket", "TcpListener", "socket2", "AdaptiveMediaSource", "WinHttp", "InternetOpen", "URLDownloadToFile", "HttpClient", "reqwest", "WSASocket"];
+const NETWORK_CALLS: &[&str] = &["ureq::", "TcpStream", "UdpSocket", "TcpListener", "socket2", "AdaptiveMediaSource", "WinHttp", "InternetOpen", "URLDownloadToFile", "HttpClient", "reqwest", "WSASocket", "ResolveIpNetEntry2", "SendARP", "IcmpSendEcho"];
+
+/// Our crates' folders, as the workspace has them, and the PIMPBOX's, in their own: not xtask, and not those in `but`. From the
+/// workspace itself, so that a new crate is looked at by the checks from the day it's there.
+fn crates(but: &[&str]) -> Result<Vec<String>> {
+    let manifest = std::fs::read_to_string(root().join("Cargo.toml")).map_err(|e| format!("Cargo.toml: {e}"))?;
+    let members = manifest.lines().find_map(|l| l.strip_prefix("members = [")).ok_or("Cargo.toml has no `members = [` line")?;
+    let ours = members.split('"').skip(1).step_by(2).filter(|m| !m.contains('/') && *m != "xtask");
+    Ok(ours.chain(["pms-pimpbox/src", "pms-pimpbox/boot/src", "pms-pimpbox/poom/src"]).filter(|m| !but.contains(m)).map(str::to_string).collect())
+}
 
 fn network_in_its_place() -> Result {
     let (mut found, mut wide) = (Vec::new(), Vec::new());
     let mut files = Vec::new();
-    for top in ["pms", "pms-gui", "pms-tap", "pms-twatch", "pms-fetch", "pms-novideo", "pms-novideo-gpu", "pms-livinginabox", "pms-skate", "pms-draw", "pms-screen", "pms-ui", "pms-art", "pms-recon", "pms-lang", "pms-pimpbox/src", "pms-pimpbox/boot/src", "pms-pimpbox/poom/src"] {
+    for top in crates(&[])? {
         rust_files(&root().join(top), &mut files);
     }
     for file in &files {
@@ -525,22 +560,26 @@ fn threads_kept() -> Result {
 /// by file, with what they are. One more of them, or one in a file that isn't here, fails the check: that's the reminder to
 /// start a helper through pms-spawn, not a count to quietly raise.
 const LAUNCHES: &[(&str, usize, &str)] = &[
+    ("pms-gui/src/main.rs", 1, "the settings of the version that runs, handed over to"),
     ("pms-gui/src/model.rs", 8, "Explorer (a folder, a file, a link), the daemon, the settings again (the other look, the welcome)"),
     ("pms-gui/src/winui.rs", 1, "the settings again, at Twatch TV's page"),
     ("pms-pimpbox/engine/src/doom/i_system.rs", 2, "the engine's own, as it came (zenity, on Linux): the game may start nothing, and is told -nogui"),
     ("pms/src/daemon.rs", 2, "the settings (welcome, what's new); the watchdog's drill"),
     ("pms/src/explorer.rs", 1, "Explorer, restarted"),
-    ("pms/src/main.rs", 2, "the daemon and the settings, from the command line"),
+    ("pms/src/handover.rs", 1, "a later version's supervisor"),
+    ("pms/src/main.rs", 3, "the daemon and the settings, from the command line; and the version that runs's own command line"),
     ("pms/src/notices.rs", 3, "Explorer (a file), Notepad"),
     ("pms/src/novideo.rs", 1, "NOVIDEO's window, which is the settings' program (pms-gui --novideo)"),
+    ("pms/src/rehearsal.rs", 1, "a version about to be switched to, each of its programs, to see that Windows lets it start: it ends at once"),
     ("pms/src/speaks.rs", 1, "the tests' own program again, for a test that changes the language, in a process of its own"),
-    ("pms/src/supervisor.rs", 1, "the daemon itself, supervised"),
+    ("pms/src/supervisor.rs", 2, "the daemon itself, supervised; and the installed supervisor, where a version's own is started by hand"),
     ("pms/src/toasts.rs", 3, "whatever opens a notification's link: yours to choose"),
     ("pms/src/tray.rs", 3, "the settings, their questions, Notepad"),
     ("pms/src/tv.rs", 1, "the settings, at a TV's page"),
     ("pms/src/twatch/mod.rs", 1, "the browser, for a channel's page"),
     ("pms/src/update.rs", 1, "the installer"),
     ("pms/src/watchdog.rs", 1, "Explorer, after a crash that Windows didn't bring it back from"),
+    ("pms-twaterama/src/film.rs", 1, "ffmpeg, to film it for a look, which only its command line asks for (`--film`)"),
 ];
 /// What starts a program some other way than pms-spawn's.
 const LAUNCH_CALLS: &[&str] = &["Command::new(", "CreateProcess", "ShellExecute", "WinExec"];
@@ -578,6 +617,53 @@ fn shipped_lists_agree() -> Result {
             wrong.push(format!("{tag} installed {name}, which isn't installed now, nor taken away by [InstallDelete]"));
         }
     }
+    // What it keeps, and puts back if an install fails (`IsOurs`), is all of that.
+    let kept: std::collections::BTreeSet<String> = iss.lines().skip_while(|l| !l.starts_with("function IsOurs(")).skip(1).take_while(|l| l.trim() != "end;").flat_map(|l| l.split('\'').skip(1).step_by(2)).flat_map(|names| names.split('|')).filter(|name| !name.is_empty()).map(str::to_string).collect();
+    let now: std::collections::BTreeSet<String> = now.iter().map(|name| name.to_lowercase()).collect();
+    if kept != now {
+        let apart: Vec<&String> = kept.symmetric_difference(&now).collect();
+        wrong.push(format!("installer/pms.iss's IsOurs isn't what [Files] installs and [InstallDelete] takes away: {apart:?}"));
+    }
+    if wrong.is_empty() { Ok(()) } else { Err(wrong.join("\n")) }
+}
+
+/// Where each program that ships starts. ROCK's isn't here: it's C++, and is only started to see that Windows lets it.
+const MAINS: &[(&str, &str)] = &[
+    ("pmsd.exe", "pms/src/bin/pmsd.rs"),
+    ("pms.exe", "pms/src/main.rs"),
+    ("pms-studio.exe", "pms/src/bin/pms-studio.rs"),
+    ("pms-gui.exe", "pms-gui/src/main.rs"),
+    ("pms-pimpbox.exe", "pms-pimpbox/src/main.rs"),
+    ("pms-poom.exe", "pms-pimpbox/poom/src/main.rs"),
+    ("pms-twatch.exe", "pms-twatch/src/main.rs"),
+    ("pms-fetch.exe", "pms-fetch/src/main.rs"),
+    ("pms-novideo.exe", "pms-novideo/src/main.rs"),
+    ("pms-novideo-gpu.exe", "pms-novideo-gpu/src/main.rs"),
+    ("pms-twaterama.exe", "pms-twaterama/src/main.rs"),
+    ("pms-ears.exe", "pms-ears/src/main.rs"),
+];
+
+/// Versions that install themselves (pms's rehearsal.rs, update.rs): every program that ships answers a rehearsal, or a version with one
+/// that doesn't would never be switched to; and no release is a build that takes versions signed with the trial's keys.
+fn updates_can_be_tried_and_trusted() -> Result {
+    let read = |file: &str| std::fs::read_to_string(root().join(file)).map_err(|e| format!("{file}: {e}"));
+    let mut wrong = Vec::new();
+    for exe in SHIPPED.iter().filter(|n| n.ends_with(".exe") && **n != "pms-rock.exe") {
+        let Some((_, main)) = MAINS.iter().find(|(name, _)| name == exe) else {
+            wrong.push(format!("{exe} ships, and xtask's MAINS doesn't say where it starts"));
+            continue;
+        };
+        if !["\"--rehearse\"", "rehearsal::if_asked()", "rehearsal::REHEARSE"].iter().any(|how| read(main).is_ok_and(|text| text.contains(how))) {
+            wrong.push(format!("{main}: {exe} doesn't answer --rehearse"));
+        }
+    }
+    // (The feature's own line in pms's Cargo.toml, and its example's, are where it's made.)
+    let asks = |line: &str| !line.trim_start().starts_with('#') && line.contains("trial") && (line.contains("features") || line.contains("default"));
+    for file in crates(&[])?.into_iter().map(|c| format!("{}/Cargo.toml", c.trim_end_matches("/src"))).chain([".github/workflows/release.yml".into(), ".github/workflows/ci.yml".into()]) {
+        for (n, line) in read(&file).unwrap_or_default().lines().enumerate().filter(|(_, l)| asks(l) && !l.starts_with("required-features")) {
+            wrong.push(format!("{file}:{}: a build that takes the trial's keys is never a release's: {}", n + 1, line.trim()));
+        }
+    }
     if wrong.is_empty() { Ok(()) } else { Err(wrong.join("\n")) }
 }
 
@@ -603,7 +689,9 @@ fn installed(iss: &str) -> impl Iterator<Item = String> + '_ {
 
 fn helpers_through_the_door() -> Result {
     let mut files = Vec::new();
-    for top in ["pms", "pms-gui", "pms-tap", "pms-twatch", "pms-fetch", "pms-novideo", "pms-novideo-gpu", "pms-livinginabox", "pms-skate", "pms-draw", "pms-screen", "pms-ui", "pms-lang", "pms-pimpbox/src", "pms-pimpbox/boot/src", "pms-pimpbox/poom/src", "pms-pimpbox/engine/src"] {
+    // Not the tools that never ship, nor pms-spawn, which is the door (looked at below).
+    let engine = "pms-pimpbox/engine/src".to_string();
+    for top in crates(&["pms-art", "pms-recon", "pms-pgo", "pms-release", "pms-approve", "pms-spawn"])?.into_iter().chain([engine]) {
         rust_files(&root().join(top), &mut files);
     }
     let (mut found, mut total): (Vec<String>, usize) = (Vec::new(), 0);
@@ -741,6 +829,13 @@ fn iscc() -> Result<PathBuf> {
     places.into_iter().find(|p| p.exists()).ok_or("Inno Setup 6 not found; winget install --id JRSoftware.InnoSetup --scope user".into())
 }
 
+/// The keys only a build made for trying updates out takes (signing.rs's TRIAL_KEYS), whose secret halves anybody knows.
+fn trial_keys() -> Result<Vec<String>> {
+    let text = std::fs::read_to_string(root().join("pms/src/signing.rs")).map_err(|e| format!("signing.rs: {e}"))?;
+    let keys: Vec<String> = text.lines().find(|l| l.starts_with("pub const TRIAL_KEYS")).into_iter().flat_map(|l| l.split('"').skip(1).step_by(2)).map(str::to_string).collect();
+    if keys.is_empty() || keys.iter().any(|k| k.len() != 64) { Err("signing.rs's TRIAL_KEYS couldn't be read".into()) } else { Ok(keys) }
+}
+
 fn installer(no_build: bool, pgo: bool, install: bool) -> Result {
     if rock::skipped() {
         return Err("the installer ships ROCK (pms-rock.exe): it's built without --no-rock".into());
@@ -755,6 +850,10 @@ fn installer(no_build: bool, pgo: bool, install: bool) -> Result {
     let dir = root().join("target").join("release");
     if let Some(missing) = SHIPPED.iter().find(|n| !dir.join(n).exists()) {
         return Err(format!("{missing} isn't built; run cargo xtask installer without --no-build"));
+    }
+    let keys = trial_keys()?;
+    if let Some(trial) = SHIPPED.iter().find(|n| std::fs::read(dir.join(n)).is_ok_and(|b| keys.iter().any(|k| b.windows(k.len()).any(|w| w == k.as_bytes())))) {
+        return Err(format!("{trial} is of a build for trying updates out (--features trial), which takes versions anybody could sign: build it again without"));
     }
     run(Command::new(iscc()?).current_dir(root().join("installer")).args(["/Q", &format!("/DAppVersion={v}"), "pms.iss"]))?;
     let setup = root().join("target").join("installer").join(format!("pms-setup-{v}.exe"));
@@ -788,9 +887,10 @@ fn seconds(rest: &[&str]) -> Result<u64> {
 /// reason there's no `--target` here: it changes every crate's hash too. Not for the PIMPBOX, whose game came out otherwise.
 const NO_LTO: &str = "-Clto=off -Clinker-plugin-lto=no -Cembed-bitcode=no";
 
-/// A release takes every last percent: fat LTO over one codegen unit, and no incremental compilation.
+/// A release takes every last percent: fat LTO over one codegen unit, and no incremental compilation. And its symbols, kept for reading
+/// a crash by, are whole.
 fn release_profile(cmd: &mut Command) -> &mut Command {
-    cmd.env("CARGO_PROFILE_RELEASE_LTO", "fat").env("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "1").env("CARGO_PROFILE_RELEASE_INCREMENTAL", "false")
+    cmd.env("CARGO_PROFILE_RELEASE_LTO", "fat").env("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "1").env("CARGO_PROFILE_RELEASE_INCREMENTAL", "false").env("CARGO_PROFILE_RELEASE_DEBUG", "true")
 }
 
 fn profiles_dir() -> PathBuf {
@@ -849,7 +949,7 @@ fn warn(what: &str) {
 
 /// The crates whose code the main profile measures: what ships and what that's made of, and the training's programs (pms-pgo),
 /// which say what it measures; not xtask or the dev tools.
-const PROFILED: [&str; 19] = ["pms", "pms-gui", "pms-tap", "pms-tap/dll", "pms-twatch", "pms-twaterama", "pms-fetch", "pms-novideo", "pms-novideo-gpu", "pms-livinginabox", "pms-skate", "pms-draw", "pms-xaml", "pms-screen", "pms-res", "pms-ui", "pms-lang", "pms-spawn", "pms-pgo"];
+const PROFILED: [&str; 20] = ["pms", "pms-gui", "pms-tap", "pms-tap/dll", "pms-twatch", "pms-twaterama", "pms-fetch", "pms-novideo", "pms-novideo-gpu", "pms-ears", "pms-livinginabox", "pms-skate", "pms-draw", "pms-xaml", "pms-screen", "pms-res", "pms-ui", "pms-lang", "pms-spawn", "pms-pgo"];
 
 /// A SHA-256 of the Rust that `kept` measures, as it is now, for its note: the main profile's crates' src folders, or the
 /// PIMPBOX's workspace (but not ROCK's folder, C that has no profile). Every file by its path from the repository and its
@@ -925,10 +1025,11 @@ fn pgo_instrument() -> Result {
         let to = instrumented().join(exe);
         std::fs::copy(poom.join("release").join(exe), &to).map_err(|e| format!("{}: {e}", to.display()))?;
     }
-    // The notifications come from toast_lab, and Twatch TV's stream from stand_in_stream, which aren't what's measured: ordinary
-    // builds.
+    // The notifications come from toast_lab, Twatch TV's stream from stand_in_stream and channel 1's songs from stand_in_player, which
+    // aren't what's measured: ordinary builds.
     run(cargo().args(["build", "--release", JSON, "-p", "pms", "--example", "toast_lab"]))?;
     run(cargo().args(["build", "--release", JSON, "-p", "pms-twatch", "--example", "stand_in_stream"]))?;
+    run(cargo().args(["build", "--release", JSON, "-p", "pms-ears", "--example", "stand_in_player"]))?;
     // Build scripts and proc macros were instrumented too, and ran: what they recorded is no use.
     fresh(&profiles_dir())?;
     fresh(&pimpbox_profiles_dir())
@@ -959,8 +1060,8 @@ fn gone(image: &str, patience: std::time::Duration) -> bool {
     }
 }
 
-/// What the training does, and when (seconds from the daemon starting). It takes about four and a half minutes whatever's asked
-/// for, the time asked for beyond that being everyday running, which is most of what people do; then a minute and a half more of
+/// What the training does, and when (seconds from the daemon starting). It takes about five and a half minutes whatever's asked
+/// for, the time asked for beyond that being everyday running, which is most of what people do; then nearly two minutes more of
 /// the daemon drawing on the processor.
 fn pgo_train(seconds: u64) -> Result {
     use std::time::{Duration, Instant};
@@ -969,6 +1070,7 @@ fn pgo_train(seconds: u64) -> Result {
     let (hold, poke) = (dir.join("hold_mic.exe"), dir.join("pgo_poke.exe"));
     let lab = root().join("target").join("release").join("examples").join("toast_lab.exe");
     let stand_in = root().join("target").join("release").join("examples").join("stand_in_stream.exe");
+    let player = root().join("target").join("release").join("examples").join("stand_in_player.exe");
     if !daemon.exists() || !poke.exists() {
         return Err(format!("no instrumented build at {}; cargo xtask pgo-instrument first", dir.display()));
     }
@@ -979,7 +1081,7 @@ fn pgo_train(seconds: u64) -> Result {
     let poom_home = home.join("poom");
     std::fs::create_dir_all(&home).map_err(|e| format!("{}: {e}", home.display()))?;
     let config = home.join("pms.toml");
-    let settings = std::fs::read_to_string(root().join("pgo").join("train.toml")).map_err(|e| format!("pgo/train.toml: {e}"))?;
+    let settings = std::fs::read_to_string(root().join("pgo").join("pms_config_pgo_training.toml")).map_err(|e| format!("pgo/pms_config_pgo_training.toml: {e}"))?;
     std::fs::write(&config, &settings).map_err(|e| format!("{}: {e}", config.display()))?;
     let _ = std::fs::remove_file(home.join("tv.txt"));
     // The game, fetched each time as the settings fetch it (through your proxy, if you have one), so that's measured too. If that
@@ -1148,7 +1250,7 @@ fn pgo_train(seconds: u64) -> Result {
     until(150);
     poke(&["tune", "TV 2", "401"]);
     println!("every kind of card");
-    for kind in ["standard", "pimped", "ptv-fill", "ptv-drain"] {
+    for kind in ["standard", "pimped", "ptv-fill", "ptv-drain", "ptv-over"] {
         pms(&["card", kind]);
         pause(5000);
     }
@@ -1186,13 +1288,44 @@ fn pgo_train(seconds: u64) -> Result {
     poke(&["press", "TV", "game"]);
     pms(&["bump", "break", "TV 3"]);
     // 230 s: NOVIDEO's window, as the settings' P&D page opens it, with Lena here: the room traced on the graphics card, watched
-    // (on a card that can, racing the processor). Then everyday running, for the rest of the time asked for.
+    // (on a card that can, racing the processor).
     until(230);
     println!("NOVIDEO, on the graphics card");
     poke(&["novideo"]);
     until(262);
     poke(&["close-novideo"]);
-    until(seconds.max(265));
+    // 265 s: channel 1 on the second set and in the Media Pimper, with a song on: a stand-in player's, quiet, but loud enough for
+    // the listener. The shopping channel on the third, the same way, and then Captain Midnight.
+    until(265);
+    println!("channel 1 with a song, and the shopping channel");
+    let song = |seconds: &str| {
+        let playing = Command::new(&player).arg(seconds).spawn();
+        if let Err(e) = &playing {
+            println!("warning: no stand-in player ({}: {e}), so channel 1 is trained with nothing on", player.display());
+        }
+        playing.ok()
+    };
+    let mut playing = song("34");
+    poke(&["tune", "TV 2", "1"]);
+    poke(&["tune", "TV 3", "99"]);
+    pause(5_000);
+    poke(&["pimper", "TV 2", "16"]);
+    poke(&["pimper", "TV 3", "8"]);
+    poke(&["tune", "TV 3", "1295"]);
+    // 302 s: Twaterama: every TV flown out over the display, watched a while, and back. Then everyday running, for the rest of the time
+    // asked for.
+    until(302);
+    println!("Twaterama");
+    pms(&["twaterama"]);
+    pause(14_000);
+    poke(&["close-twaterama"]);
+    if !gone("pms-twaterama.exe", Duration::from_secs(8)) {
+        println!("warning: Twaterama didn't end, so it may not have written its profile");
+    }
+    if let Some(playing) = &mut playing {
+        let _ = playing.wait();
+    }
+    until(seconds.max(325));
 
     // Then the daemon again, drawing everything on the processor (PMS_SOLID=cpu), as it does on a PC with no graphics card it can
     // use: what only runs there (the park's light baked on the processor, the sets and the Media Pimper's picture drawn by
@@ -1217,7 +1350,18 @@ fn pgo_train(seconds: u64) -> Result {
     poke(&["novideo"]);
     until(78);
     poke(&["close-novideo"]);
+    // 82 s: channel 1 with its song, and the shopping channel, drawn by the processor.
     until(82);
+    let mut playing = song("20");
+    poke(&["tune", "TV 2", "1"]);
+    poke(&["tune", "TV 3", "99"]);
+    pause(4_000);
+    poke(&["pimper", "TV 2", "8"]);
+    poke(&["pimper", "TV 3", "6"]);
+    if let Some(playing) = &mut playing {
+        let _ = playing.wait();
+    }
+    until(106);
 
     println!("writing the profiles");
     if !quietly(&cli, &["pgo-dump"]) {
@@ -1454,7 +1598,7 @@ mod tests {
         // Every crate of the workspace but the build tasks and the dev tools is in what the main profile's note hashes.
         let manifest = std::fs::read_to_string(super::root().join("Cargo.toml")).unwrap();
         let members = manifest.lines().find_map(|l| l.strip_prefix("members = [")).unwrap();
-        let mut shipped: Vec<&str> = members.split('"').skip(1).step_by(2).filter(|m| !["xtask", "pms-art", "pms-recon", "pms-release"].contains(m)).collect();
+        let mut shipped: Vec<&str> = members.split('"').skip(1).step_by(2).filter(|m| !["xtask", "pms-art", "pms-recon", "pms-release", "pms-approve"].contains(m)).collect();
         let mut profiled = super::PROFILED.to_vec();
         shipped.sort();
         profiled.sort();

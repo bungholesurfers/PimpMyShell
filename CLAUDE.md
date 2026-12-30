@@ -1,7 +1,7 @@
 # Working on PimpMyShell
 
-Notes for whoever works on this code, people and coding agents alike. What PimpMyShell is: README.md. How it works
-inside: ARCHITECTURE.md. This file is the rules that aren't obvious from either.
+Notes for whoever works on this code, people and coding agents alike. What PimpMyShell is: README.md, which stays
+short: what there is to know of each part is in docs. How it works inside: ARCHITECTURE.md. This file is the rules that aren't obvious from either.
 
 ## Before saying something's done
 
@@ -41,6 +41,23 @@ inside: ARCHITECTURE.md. This file is the rules that aren't obvious from either.
   that says anything about a person goes on the Logs page (`LOG_CONTENTS`).
 - No secrets on a command line or in an environment variable: any program of the user's can read them. Hand them over
   a pipe.
+
+## Updates that install themselves
+
+- Anything that converts a settings file raises `config_version`: that's how going back from a new version knows to put the settings back
+  as they were (`config::put_settings_back`). A file it doesn't cover (`config::files`) can't be converted in place.
+- Every program that ships, but ROCK, answers `--rehearse` by ending at once with 61 (rehearsal.rs), before it does anything else.
+- What names a place in the program's folder says which: this version's own (`current_exe`), or the installed one's
+  (`versions::Place`), for what outlives a version (autostart, sandboxes' names).
+- After touching the supervisor, `handover.rs`, `versions.rs`, `unpack.rs`, `package.rs` or `update.rs`: `cargo run --release -p pms --features trial
+  --example switching_drill`, with PimpMyShell exited.
+- The installed supervisor is only ever replaced by an installer. A version that installs itself brings its own, which takes over once
+  that version's proven (`handover.rs`), so a fault in a supervisor can be mended by an update; but not one in `handover.rs`, nor in what
+  the two say to each other: keep that file small, and never change `--supervise`'s arguments or what's answered.
+- An installed supervisor stays for years, and reads what later versions write: `state.txt` (give it no new key, and keep its format: what's
+  new goes in a file of its own), a version's list of files, and the names and exit codes the tests in `handover.rs` hold still. One of those
+  tests failing means that what you changed would break updates for whoever has an older installer's copy.
+- The approval key is its owner's: never make it, ask for its passphrase, or run `cargo xtask approve` for them.
 
 ## Helper processes
 

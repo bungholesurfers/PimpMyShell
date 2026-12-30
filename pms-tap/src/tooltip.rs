@@ -420,6 +420,10 @@ fn tapped(i: usize) {
     }
     let meter = TIPS.with_borrow(|s| s.as_ref().and_then(|t| t.zones.get(i)).map(|z| z.meter));
     if let Some(source) = meter.and_then(crate::meters::screen_source) {
+        // Every click on the microwave's one more, however quick, and its card stays: there's nothing for it to wait on.
+        if crate::oven::is_oven(&source) {
+            return crate::screen::click(&source);
+        }
         crate::remote::clicked();
         let this = CLICK.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
         let wait = Duration::from_millis(u64::from(unsafe { GetDoubleClickTime() }).clamp(100, 900));
@@ -444,6 +448,9 @@ fn double_tapped(i: usize) {
     CLICK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let meter = TIPS.with_borrow(|s| s.as_ref().and_then(|t| t.zones.get(i)).map(|z| z.meter));
     if let Some(source) = meter.and_then(crate::meters::screen_source) {
+        if crate::oven::is_oven(&source) {
+            return crate::screen::click(&source);
+        }
         crate::screen::press(&source, pms_screen::Button::Twaterama);
     }
 }

@@ -15,15 +15,16 @@
 //! This file runs them. One thread owns every set, and anything slow (a look, asking Streamlink, a picture) happens on a thread of
 //! its own and comes back as an `Event`, so that nothing that's drawing ever waits for the net.
 
-mod faces;
+pub(crate) mod faces;
 pub mod live;
 mod look;
 mod player;
 mod rama;
+pub use rama::MOST as MOST_IN_TWATERAMA;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -32,6 +33,7 @@ use std::time::{Duration, Instant};
 use pms_screen::{BUTTONS, Button, Screen, Status};
 
 use crate::config::{Config, MeterSpec, Style};
+use crate::others::Way;
 use crate::pressure::Pressure;
 use crate::streamlink::{self, Asked as Answer, Stream};
 use crate::tv::Canvas;
@@ -114,6 +116,8 @@ static NO_STREAMLINK: Mutex<(bool, bool)> = Mutex::new((false, false));
 /// You've been told there's no Streamlink. Once is enough: the set says so whenever you look at it. It goes once Streamlink is here,
 /// so that losing it again is news.
 const TOLD_NO_STREAMLINK: &str = "streamlink-told.txt";
+/// How long after a player's bigger picture couldn't be made, or was lost, it's asked for again.
+const PREVIEW_AGAIN: Duration = Duration::from_secs(5);
 /// What's been asked for that only the daemon can do.
 static ASKED: Mutex<Asked> = Mutex::new(Asked { add_set: false, more_sets: None, removed: Vec::new(), quality: Vec::new(), volume: Vec::new(), went_live: Vec::new() });
 
@@ -265,6 +269,11 @@ pub fn with_more_sets(config: &Config) -> Option<Config> {
     Some(out)
 }
 
+/// Whether there's a set in the settings, for another to go beside.
+pub fn has_set(config: &Config) -> bool {
+    config.meters.iter().any(is_twatch)
+}
+
 /// One more set for good, after the last one there is.
 pub fn add_set(config: &mut Config) {
     let Some(at) = config.meters.iter().rposition(is_twatch) else { return };
@@ -363,6 +372,8 @@ struct Setup {
     rama_view: String,
     /// Whether Twaterama plays every live favorite it can (`[twatch] twaterama_favorites`).
     rama_favorites: bool,
+    /// The most TwaTVs it has at once (`[twatch] twaterama_most`).
+    rama_most: usize,
     /// The TV's sets (tv.rs's), which go into Twaterama too.
     channels: Vec<String>,
     notify: bool,
@@ -466,11 +477,32 @@ impl Setup {
         }
     }
 
-    /// Whether a set with this mute stops for now: nobody can see it, and it isn't being listened to.
-    fn dozes(&self, muted: bool, wants_video: bool) -> bool {
-        self.dark && (muted || self.shows(wants_video) != Shows::Video)
+    /// Whether a set with this mute stops for now: nobody can see it, and it isn't being listened to. One that's in Twaterama
+    /// (`in_rama`), put away behind the window that covers the taskbar, goes on, so that there's nothing to wait for on the way back:
+    /// unless what's in that window wants all of the PC.
+    fn dozes(&self, muted: bool, wants_video: bool, in_rama: bool) -> bool {
+        let unseen = self.dark || self.pressure.hidden && !(in_rama && self.pressure.way < Way::Small);
+        unseen && (muted || self.shows(wants_video) != Shows::Video)
+    }
+
+    /// At most how many frames a second a set shows, in Twaterama or not: as the settings say, and fewer while something else wants all
+    /// of the PC.
+    fn frames(&self, in_rama: bool) -> u32 {
+        let most = if in_rama { SMALL_BIG_FPS } else { SMALL_FPS };
+        match self.pressure.way {
+            Way::Small if self.fps == 0 => most,
+            Way::Small => self.fps.min(most),
+            _ => self.fps,
+        }
     }
 }
+
+/// While something else wants all of the PC (others.rs), at most how tall a stream comes, and how many frames a second of it are shown:
+/// on the taskbar, and in Twaterama where it can be seen.
+const SMALL: Quality = Quality { height: 160, fps: 30 };
+const SMALL_BIG: Quality = Quality { height: 360, fps: 30 };
+const SMALL_FPS: u32 = 15;
+const SMALL_BIG_FPS: u32 = 30;
 
 fn setup(config: &Config, resting: bool, battery: bool, busy: bool, dark: bool) -> Setup {
     let mine = config.twatch.clone().unwrap_or_default();
@@ -484,7 +516,7 @@ fn setup(config: &Config, resting: bool, battery: bool, busy: bool, dark: bool) 
     let (pictures, more, more_on) = (Pictures::parse(&mine.pictures), more_sets_kept(config), more_sets_on(config));
     let best = Quality::parse(&mine.top_quality).unwrap_or(Quality::USUAL);
     let rama_best = Quality::parse(&mine.twaterama_quality).unwrap_or(Quality { height: 720, fps: 60 });
-    Setup { sets, favorites: live::tidy(&mine.favorites), faces: mine.faces, pictures, best, top: mine.top_quality, rama_best, rama_keys: mine.twaterama_key, rama_view: mine.twaterama_view, rama_favorites: mine.twaterama_favorites, channels: crate::tv::set_names(config), notify: mine.notify_live, more, more_on, stay: mine.higher_favorite == "stay", check, check_extra, battery, metered: false, volume: mine.volume.min(100), fps: if mine.frame_rate == 0 { 0 } else { mine.frame_rate.clamp(5, 60) }, power: crate::efficiency::flags_in(config, crate::efficiency::Part::Twatch), media: MediaControls::parse(&mine.media_controls), busy, resting, dark, pressure: Pressure::default() }
+    Setup { sets, favorites: live::tidy(&mine.favorites), faces: mine.faces, pictures, best, top: mine.top_quality, rama_best, rama_keys: mine.twaterama_key, rama_view: mine.twaterama_view, rama_favorites: mine.twaterama_favorites, rama_most: rama::MOST.min(mine.twaterama_most as usize), channels: crate::tv::set_names(config), notify: mine.notify_live, more, more_on, stay: mine.higher_favorite == "stay", check, check_extra, battery, metered: false, volume: mine.volume.min(100), fps: if mine.frame_rate == 0 { 0 } else { mine.frame_rate.clamp(5, 60) }, power: crate::efficiency::flags_in(config, crate::efficiency::Part::Twatch), media: MediaControls::parse(&mine.media_controls), busy, resting, dark, pressure: Pressure::default() }
 }
 
 /// Favorite `handle`'s own picture, for showing beside its name: its file, if the settings have the favorites' pictures on and
@@ -516,12 +548,19 @@ fn automatic_info(more: u32, on: bool) -> String {
     format!("how\t{}\nsets\t{more}\t{}\t1\t{MOST_MORE_SETS}\nsets_words\t{words}\n", clean(&says), u8::from(on))
 }
 
-/// What comes back from the slow work.
+/// The next number for what a set's asked for: no two are ever the same, whichever set's. A set's found by it, as where it is among
+/// the others changes when one comes or goes.
+fn next_id() -> u64 {
+    static IDS: AtomicU64 = AtomicU64::new(0);
+    IDS.fetch_add(1, Ordering::Relaxed) + 1
+}
+
+/// What comes back from the slow work, for the set that asked for it, by the number it did (`next_id`).
 pub enum Event {
     Looked { handle: String, live: Result<bool, String> },
-    Found { set: usize, id: u64, asked: Answer, tiers: Vec<Tier> },
-    Still { set: usize, id: u64, picture: Result<Option<Picture>, String> },
-    Player { set: usize, id: u64, said: Said },
+    Found { id: u64, asked: Answer, tiers: Vec<Tier> },
+    Still { id: u64, picture: Result<Option<Picture>, String> },
+    Player { id: u64, said: Said },
     /// How looking for a newer Streamlink went: which one there is, if there is.
     Newer(Result<Option<String>, String>),
 }
@@ -580,6 +619,8 @@ struct Set {
     evicted: Option<&'static str>,
     /// It stopped for the dark with a picture up, which stays up until there's a new one.
     dozing: bool,
+    /// It's stopped for now, whether it had a picture up or not (`Setup::dozes`).
+    asleep: bool,
     /// Its player has been told not to bother with the picture.
     video_off: bool,
     /// How loud its player's been told to be.
@@ -632,15 +673,24 @@ struct Set {
     rate: u32,
     /// Windows' MediaPlayer is playing it, Windows' Media Engine having failed to (how): its light and its remote say so.
     fallback: Option<Fallback>,
+    /// Whether the graphics card decodes its stream, or the processor, once its player's said.
+    on_card: Option<bool>,
     /// The size of bigger picture the set's remote wants (it's up), as the player was last told: the player draws one, and
     /// its surface is offered through the set's screen.
     preview_told: Option<(u32, u32)>,
+    /// When it's to be told again: the player couldn't make it, or lost it.
+    preview_again: Option<Instant>,
     /// The size of bigger picture Twaterama wants of it, while it's in Twaterama: asked of the player whatever the remote wants.
     big: Option<(u32, u32)>,
+    /// Twaterama's in front of its picture on the taskbar, which so nobody sees; and whether its player's been told.
+    covered: bool,
+    covered_told: bool,
     /// The quality Twaterama wants of its stream for how big it's shown there, while it's in Twaterama; and the most its stream
     /// may go up to, as it was last told.
     rama_best: Option<Quality>,
     best_told: Option<Quality>,
+    /// How tall a stream does while nobody sees it, for one of Twaterama's own, put away for a while.
+    unseen: Option<u32>,
     /// The surfaces its player presents to, as the player has them (0: none): the picture's and the part of it that's this set's,
     /// and the bigger picture's; and the numbers the set's screen gave their offers, which no other offer of its has. For
     /// Twaterama, which is handed them, and tells a new one by its number, as a handle's own may come again.
@@ -662,14 +712,96 @@ struct Set {
     px: Vec<u8>,
 }
 
-/// Writes how Twaterama was left into the settings (`[twatch] twaterama_view`), so that it opens that way the next time. Only one
-/// of the four ways it has: it's said by a sandboxed process, and nothing else of what it says goes into a file.
+/// Two sets' streams, each now the other's, just as they are: nothing's asked for again, and nothing stops. What a set is, and what
+/// you've set it to, stays with it.
+fn trade(a: &mut Set, b: &mut Set) {
+    use std::mem::swap;
+    swap(&mut a.showing, &mut b.showing);
+    swap(&mut a.feed, &mut b.feed);
+    // What the player and the threads that ask say is told to whoever has its number.
+    swap(&mut a.id, &mut b.id);
+    swap(&mut a.tries, &mut b.tries);
+    swap(&mut a.retry_at, &mut b.retry_at);
+    swap(&mut a.stream, &mut b.stream);
+    swap(&mut a.pace, &mut b.pace);
+    swap(&mut a.rate, &mut b.rate);
+    swap(&mut a.fallback, &mut b.fallback);
+    swap(&mut a.no_engine, &mut b.no_engine);
+    swap(&mut a.on_card, &mut b.on_card);
+    swap(&mut a.gave_up, &mut b.gave_up);
+    swap(&mut a.still, &mut b.still);
+    swap(&mut a.still_at, &mut b.still_at);
+    swap(&mut a.shown, &mut b.shown);
+    swap(&mut a.frame_at, &mut b.frame_at);
+    swap(&mut a.surface_raw, &mut b.surface_raw);
+    swap(&mut a.preview_raw, &mut b.preview_raw);
+    swap(&mut a.preview_again, &mut b.preview_again);
+    // What each player's been told: it's told what its new set would have it be where that isn't so.
+    swap(&mut a.direct, &mut b.direct);
+    swap(&mut a.preview_told, &mut b.preview_told);
+    swap(&mut a.covered_told, &mut b.covered_told);
+    swap(&mut a.best_told, &mut b.best_told);
+    swap(&mut a.volume_told, &mut b.volume_told);
+    swap(&mut a.fps_told, &mut b.fps_told);
+    swap(&mut a.power_set, &mut b.power_set);
+    swap(&mut a.media_told, &mut b.media_told);
+    swap(&mut a.video_off, &mut b.video_off);
+    a.moved_in();
+    b.moved_in();
+}
+
+/// Each of `sets` is to show `who` it's dealt: one whose new channel is playing on another set, which is to show somebody else or
+/// nobody, is given that set's stream, as it is.
+fn pass_on(sets: &mut [Set], who: &[Option<String>]) {
+    for i in 0..sets.len().min(who.len()) {
+        if who[i].is_none() || sets[i].showing == who[i] {
+            continue;
+        }
+        let has_it = |j: &usize| *j != i && sets[*j].showing == who[i] && who.get(*j).is_none_or(|w| *w != who[i]) && matches!(sets[*j].feed, Feed::Playing(_) | Feed::Asking);
+        let Some(j) = (0..sets.len()).find(has_it) else { continue };
+        crate::log(format!("{}: carries on with {}'s stream", sets[i].name, sets[j].name));
+        if sets[i].a_stranger(who[i].as_ref()) {
+            sets[i].hush();
+        }
+        if let Ok([a, b]) = sets.get_disjoint_mut([i, j]) {
+            trade(a, b);
+            a.was_showing = a.showing.clone();
+        }
+    }
+}
+
 /// Writes Twaterama's favorites switch, as it was left, into the settings (`[twatch] twaterama_favorites`).
 fn remember_favorites(on: bool) {
     let Some(path) = crate::config::running() else { return };
     match crate::config::set_in_table(path, "twatch", "twaterama_favorites", if on { "true" } else { "false" }) {
         Ok(()) => crate::log(format!("Twaterama: left with every live favorite {}, which it opens with now", if on { "in" } else { "out" })),
         Err(e) => crate::log(format!("Twaterama: couldn't keep its favorites switch in the settings: {e}")),
+    }
+}
+
+/// A set, as `to_switch` goes by it: whether it's one of Twaterama's own, on, showing nobody, and the one with the focus; and whether
+/// what it's showing is apart from the streams there's room for so many of (`Set::among_the_streams`).
+#[derive(Clone, Copy)]
+struct OwnSet {
+    own: bool,
+    on: bool,
+    idle: bool,
+    focused: bool,
+    apart: bool,
+}
+
+/// Which of Twaterama's own sets are to go off, or come back on, for there to be `room` of them on, if there are that many. One that's
+/// apart takes no room, and going off would make none.
+fn to_switch(sets: &[OwnSet], room: usize) -> Vec<usize> {
+    let takes_room = |s: &OwnSet| s.own && s.on && !s.apart;
+    let on = sets.iter().filter(|s| takes_room(s)).count();
+    if on > room {
+        let mut off: Vec<usize> = (0..sets.len()).rev().filter(|&i| takes_room(&sets[i]) && !sets[i].focused).collect();
+        off.sort_by_key(|&i| !sets[i].idle);
+        off.truncate(on - room);
+        off
+    } else {
+        (0..sets.len()).filter(|&i| sets[i].own && !sets[i].on).take(room - on).collect()
     }
 }
 
@@ -682,6 +814,8 @@ fn own_set(n: usize) -> String {
 /// What Twaterama's own sets are called, followed by a number.
 const OWN_SETS: &str = "Twaterama's own";
 
+/// Writes how Twaterama was left into the settings (`[twatch] twaterama_view`), so that it opens that way the next time. Only one
+/// of the four ways it has: it's said by a sandboxed process, and nothing else of what it says goes into a file.
 fn remember_view(view: &str) {
     if !["row", "grid", "mosaic", "float"].contains(&view) {
         return;
@@ -753,17 +887,22 @@ impl Set {
             showing: None,
             pinned: None,
             feed: Feed::Nothing,
-            id: 0,
+            id: next_id(),
             tries: 0,
             retry_at: now,
             stream: None,
             pace: None,
             rate: 0,
             fallback: None,
+            on_card: None,
             preview_told: None,
+            preview_again: None,
             big: None,
+            covered: false,
+            covered_told: false,
             rama_best: None,
             best_told: None,
+            unseen: None,
             surface_raw: (0, None),
             preview_raw: 0,
             raw_offers: (0, 0),
@@ -774,6 +913,7 @@ impl Set {
             shown: 0,
             frame_at: now,
             dozing: false,
+            asleep: false,
             video_off: false,
             still: None,
             still_at: None,
@@ -784,16 +924,19 @@ impl Set {
 
     /// Lets go of whatever it's getting its picture from.
     fn stop(&mut self) {
-        self.id += 1;
+        self.id = next_id();
         self.feed = Feed::Nothing;
         self.stream = None;
         self.pace = None;
         self.rate = 0;
         self.fallback = None;
+        self.on_card = None;
         if self.preview_told.take().is_some() {
             self.screen.offer_preview(0, 0);
         }
         self.preview_raw = 0;
+        self.preview_again = None;
+        self.covered_told = false;
         self.shown = 0;
         self.video_off = false;
         self.volume_told = None;
@@ -856,17 +999,37 @@ impl Set {
     /// player's told.
     fn follow_preview(&mut self) {
         let wanted = self.big.or_else(|| self.screen.preview_wanted());
-        if wanted != self.preview_told
+        if (wanted != self.preview_told || (wanted.is_some() && self.preview_again.is_some_and(|at| Instant::now() >= at)))
             && let Feed::Playing(player) = &mut self.feed
         {
             let (width, height) = wanted.unwrap_or((0, 0));
             player.tell(&format!("preview {width} {height}"));
-            self.preview_told = wanted;
+            (self.preview_told, self.preview_again) = (wanted, None);
+        }
+        if self.covered != self.covered_told
+            && let Feed::Playing(player) = &mut self.feed
+        {
+            player.tell(&format!("covered {}", u8::from(self.covered)));
+            self.covered_told = self.covered;
         }
     }
 
-    /// The most its stream may go up to: as the settings say, or more in Twaterama, as big as it's shown there.
+    /// The most its stream may go up to: as `wanted`, or as little as does while something else wants all of the PC.
     fn best(&self, setup: &Setup) -> Quality {
+        let best = self.wanted(setup);
+        if setup.pressure.way < Way::Small {
+            return best;
+        }
+        let most = if self.rama_best.is_some() { SMALL_BIG } else { SMALL };
+        Quality { height: best.height.min(most.height), fps: best.fps.min(most.fps) }
+    }
+
+    /// The most its stream would go up to with the PC to itself: as the settings say, or more in Twaterama, as big as it's shown there;
+    /// or as little as does while nobody sees it.
+    fn wanted(&self, setup: &Setup) -> Quality {
+        if let Some(height) = self.unseen {
+            return Quality { height, fps: 30 };
+        }
         match self.rama_best {
             Some(r) if (r.height, r.fps) > (setup.best.height, setup.best.fps) => r,
             _ => setup.best,
@@ -910,6 +1073,42 @@ impl Set {
         self.showing = who;
     }
 
+    /// The bigger picture's surface, as its player has it (`handle`, 0 none), offered to Explorer through the set's screen.
+    fn offer_bigger(&mut self, handle: u64) {
+        self.preview_raw = handle;
+        let pid = if let Feed::Playing(player) = &self.feed { player.pid() } else { 0 };
+        self.raw_offers.1 = self.screen.offer_preview(if handle == 0 { 0 } else { pid }, if pid == 0 { 0 } else { handle });
+    }
+
+    /// Whether `who` would be somebody new, that you didn't ask for: who comes in quietly, as a stranger shouldn't start talking out of
+    /// nowhere. Coming back to what it was showing, starting up, or a set kept to one channel finding it live isn't that.
+    fn a_stranger(&self, who: Option<&String>) -> bool {
+        who.is_some() && who != self.showing.as_ref() && self.was_showing.is_some() && who != self.was_showing.as_ref() && self.only.is_none()
+    }
+
+    /// Muted, by itself, as somebody new comes on.
+    fn hush(&mut self) {
+        if !self.muted {
+            self.mute(true);
+            self.auto_muted = true;
+        }
+    }
+
+    /// Its stream was another set's until now (`trade`): its pictures are shown through this set's screen from here on, and it's heard as
+    /// this set is.
+    fn moved_in(&mut self) {
+        (self.dozing, self.wants_video, self.drawn, self.over_drawn) = (false, false, None, None);
+        self.number = if self.showing.is_some() { NUMBER } else { 0 };
+        let muted = self.muted;
+        if let Feed::Playing(player) = &mut self.feed {
+            player.tell(&format!("mute {}", u8::from(muted)));
+        }
+        // (What Explorer has up stays until it's taken this one.)
+        let ((handle, part), bigger) = (self.surface_raw, self.preview_raw);
+        if handle != 0 && matches!(self.feed, Feed::Playing(_)) { self.offer_surface(handle, part) } else { self.withdraw_surface() }
+        self.offer_bigger(bigger);
+    }
+
     fn trouble(&mut self, why: &str) {
         crate::log(format!("{}: {why}", self.name));
         let wait = RETRIES[self.tries.min(RETRIES.len() - 1)];
@@ -918,6 +1117,18 @@ impl Set {
         self.feed = Feed::Trouble;
         self.tries += 1;
         self.retry_at = Instant::now() + wait;
+    }
+
+    /// Whether its stream is one of the one player's (`player::fits` counts those), or is about to be: not one in a player of its own,
+    /// a picture, or a stream that won't come, tried more than once, till it does. Counted, those would leave the player short of as
+    /// many streams as fit for as long as they last, and it only finds that there's room for more when it has that many.
+    fn among_the_streams(&self) -> bool {
+        let failing = self.tries > 1;
+        match &self.feed {
+            Feed::Playing(player) => player.walled() && (!failing || self.shown != 0),
+            Feed::Nothing | Feed::Asking | Feed::Trouble => !failing && (self.no_engine.is_none() || self.no_engine != self.showing),
+            Feed::Stills => false,
+        }
     }
 
     /// Lets go of the stream until the display's back.
@@ -1174,6 +1385,7 @@ impl Set {
             Some(Why::Busy) => t::LOWERED_BUSY.t(),
             Some(Why::Stalling) => t::LOWERED_STALLING.t(),
             None if pace.below(self.rate, Instant::now()) => t::LOWERED_NETWORK.t(),
+            None if self.best(setup) != self.wanted(setup) => t::LOWERED_OTHERS.t(),
             None => "",
         };
         (now, why.to_string())
@@ -1187,10 +1399,16 @@ fn look(handle: &str) -> Result<bool, String> {
     }
     let url = format!("{PREVIEWS}live_user_{handle}-320x180.jpg");
     let got = crate::fetch::fetch(crate::net::Use::Live, crate::fetch::Kind::Head, &url, Duration::from_secs(10), 0, 0)?;
-    match got.status {
-        200 => Ok(true),
-        301 | 302 | 404 => Ok(false),
-        other => Err(format!("{url}: {other}")),
+    says_live(got.status).ok_or_else(|| format!("{url}: {}", got.status))
+}
+
+/// What Twitch's answer for a channel's preview, by its status, says of the channel: live, or not (it sends whoever asks to a stand-in
+/// then, or says it isn't there). None if it says nothing of it: too many asked, or something's wrong there.
+fn says_live(status: u16) -> Option<bool> {
+    match status {
+        200 => Some(true),
+        301 | 302 | 404 => Some(false),
+        _ => None,
     }
 }
 
@@ -1200,8 +1418,10 @@ fn still(handle: &str) -> Result<Option<Picture>, String> {
     let url = format!("{PREVIEWS}live_user_{handle}-320x180.jpg?t={time}");
     // Fetched and decoded by pms-fetch.exe, away from here: what comes back is plain pixels.
     let got = crate::fetch::fetch(crate::net::Use::Live, crate::fetch::Kind::Jpeg, &url, Duration::from_secs(20), 0, 4 << 20)?;
-    if got.status != 200 {
-        return Ok(None);
+    match says_live(got.status) {
+        Some(true) => {}
+        Some(false) => return Ok(None),
+        None => return Err(format!("its picture couldn't be had: HTTP {}", got.status)),
     }
     if got.width == 0 || got.body.len() != got.width * got.height * 3 {
         return Err("a picture that isn't the size it says".into());
@@ -1228,12 +1448,19 @@ fn find(handle: &str, label: &str) -> (Answer, Vec<Tier>) {
             asked => asked,
         },
     };
+    // Its renditions, asked for once more if they don't come: with none known, nothing can hold it to a quality.
+    let renditions = |stream: &Stream| -> Result<Vec<Tier>, String> {
+        let got = crate::fetch::fetch_as(crate::net::Use::Video, &session, crate::fetch::Kind::Get, &stream.master, Duration::from_secs(15), 3, 1 << 20)?;
+        if got.status != 200 {
+            return Err(format!("HTTP {}", got.status));
+        }
+        Ok(player::tiers(&String::from_utf8_lossy(&got.body)))
+    };
     let tiers = match &asked {
-        Answer::Live(stream) => crate::fetch::fetch_as(crate::net::Use::Video, &session, crate::fetch::Kind::Get, &stream.master, Duration::from_secs(15), 3, 1 << 20)
-            .ok()
-            .filter(|got| got.status == 200)
-            .and_then(|got| String::from_utf8(got.body).ok())
-            .map_or_else(Vec::new, |text| player::tiers(&text)),
+        Answer::Live(stream) => renditions(stream).or_else(|_| renditions(stream)).unwrap_or_else(|why| {
+            crate::log(format!("Twatch TV {label}: its renditions couldn't be had, so nothing holds it to a quality: {why}"));
+            Vec::new()
+        }),
         _ => Vec::new(),
     };
     (asked, tiers)
@@ -1302,10 +1529,10 @@ struct Cell {
 }
 
 impl Running {
-    /// Twaterama opened on set `first` (or the first that's playing), or left if it's open.
+    /// Twaterama opened on set `first` (or the first that's playing); or put away if it's open, or brought back if it's away.
     fn twaterama(&mut self, setup: &Setup, first: Option<String>) {
         if let Some(r) = &mut self.rama {
-            r.close();
+            if r.is_away() { r.bring_back(first.as_deref()) } else { r.put_away() }
             return;
         }
         // As it was last left, which is what the settings say once they've been read again; or as they say, if they've changed since.
@@ -1323,7 +1550,8 @@ impl Running {
             }
             _ => setup.rama_favorites,
         };
-        let live = self.live().len();
+        // A favorite that's live is a TV to come only if it can be played.
+        let live = if self.can_play(setup, Instant::now()) { self.live().len() } else { 0 };
         match rama::Rama::open(&mut self.sets, first.as_deref(), setup.rama_best, &view, &setup.channels, favorites, live) {
             Ok(r) => self.rama = Some(r),
             Err(e) => crate::log(format!("Twaterama: not opened: {e}")),
@@ -1332,8 +1560,18 @@ impl Running {
 
     /// What Twaterama's said, and what's new for it; once it's ended, the sets as they were.
     fn follow_twaterama(&mut self, setup: &Setup) {
+        if self.rama.is_none() {
+            return;
+        }
+        let can_play = self.can_play(setup, Instant::now());
+        let live = (self.live().len(), self.watches.len());
         let Some(r) = &mut self.rama else { return };
-        if !r.tick(&mut self.sets, &self.channel_screens, setup.channels.len() > 1)
+        // With its favorites switch on it stays open with no TV in it, for the next to come: with nothing that can play, none will.
+        if r.empty() && !can_play {
+            crate::log("Twaterama: no TV is on, and no stream can be played now: leaving");
+            r.close();
+        }
+        if !r.tick(&mut self.sets, setup, &self.channel_screens, setup.channels.len() > 1, live)
             && let Some(r) = self.rama.take()
         {
             if r.favorites != setup.rama_favorites {
@@ -1347,6 +1585,12 @@ impl Running {
                 self.rama_view = Some((r.view.clone(), setup.rama_view.clone()));
             }
             r.end(&mut self.sets);
+            // The taskbar's sets are dealt your favorites by themselves again, and one that's to go on to somebody its own were playing
+            // has that stream, as it is, before they go.
+            if !setup.resting {
+                let who = self.deal(false);
+                pass_on(&mut self.sets, &who);
+            }
         }
     }
 
@@ -1404,19 +1648,49 @@ impl Running {
     /// found until that ends (so that none is asked for again as another comes), and start at Twaterama's quality, as they'd
     /// otherwise start low and be asked for again as they join it.
     fn own_sets(&mut self, own: &[String]) {
-        let quality = self.rama.as_ref().map(|r| r.quality);
+        let (quality, unseen) = self.rama.as_ref().map_or((None, None), rama::Rama::starts);
         for name in own {
             if self.sets.iter().any(|s| s.name == *name) {
                 continue;
             }
             match Set::new(name, true, true) {
                 Ok(mut set) => {
-                    (set.rama_only, set.muted, set.boot, set.rama_best) = (true, true, 0, quality);
+                    (set.rama_only, set.muted, set.boot, set.rama_best, set.unseen) = (true, true, 0, quality, unseen);
                     self.sets.push(set);
                 }
                 Err(e) => crate::log(format!("Twaterama: `{name}`: {e}")),
             }
         }
+    }
+
+    /// Has as many of Twaterama's own sets on as the PC keeps up with beside the taskbar's (`player::fits`): it goes off, and out of
+    /// Twaterama, when there are too many, and comes back on when there's room. Never the one with the focus, and the last there are
+    /// first, which show who's lowest on your list.
+    fn as_many_as_fit(&mut self) {
+        let bar = self.sets.iter().filter(|s| !s.rama_only && s.on && s.showing.is_some() && s.among_the_streams()).count();
+        let room = player::fits().saturating_sub(bar);
+        let focused = self.rama.as_ref().and_then(rama::Rama::with_the_focus);
+        let own: Vec<OwnSet> = self.sets.iter().map(|s| OwnSet { own: s.rama_only, on: s.on, idle: s.showing.is_none(), focused: focused == Some(s.name.as_str()), apart: s.showing.is_some() && !s.among_the_streams() }).collect();
+        for i in to_switch(&own, room) {
+            let s = &mut self.sets[i];
+            s.on = !s.on;
+            crate::log(format!("{}: {}", s.name, if s.on { "on again: there's room for another stream" } else { "off: this PC can't keep up with as many streams" }));
+            if !s.on {
+                s.pinned = None;
+                s.tune(None);
+            }
+        }
+    }
+
+    /// Who each set should show, given who's live. A set on standby counts as on: it's to come on again for somebody.
+    ///
+    /// Twaterama's own are as the sets that come out for the overflow. While it has every live favorite (`favorites`), each set stays with
+    /// who it's showing: another that goes live gets a set of its own, and dealing it to one that's playing would have two streams asked for
+    /// again. (With no room for another, one higher up your list waits for one to end.) While it hasn't, they're to show nobody, and those
+    /// on the taskbar have the best there are.
+    fn deal(&self, favorites: bool) -> Vec<Option<String>> {
+        let slots: Vec<Slot> = self.sets.iter().map(|s| Slot { fixed: s.fixed && !s.rama_only, on: (s.on || s.slept) && (favorites || !s.rama_only), showing: s.showing.clone(), pinned: s.pinned.clone().or_else(|| s.showing.clone().filter(|_| s.held || favorites)), only: s.only.clone() }).collect();
+        live::assign(&slots, &self.live())
     }
 
     fn live(&self) -> Vec<String> {
@@ -1474,22 +1748,23 @@ impl Running {
                     }
                 }
             }
-            Event::Found { set, id, asked, tiers } => {
+            Event::Found { id, asked, tiers } => {
                 let events = self.events.clone();
-                let Some(s) = self.sets.get_mut(set).filter(|s| s.id == id) else { return };
+                let Some(s) = self.sets.iter_mut().find(|s| s.id == id) else { return };
                 let best = s.best(setup);
                 s.best_told = Some(best);
                 match asked {
                     Answer::Live(stream) => {
                         let pace = Pace::new(tiers, best, Instant::now());
                         let own_player = s.no_engine.is_some() && s.no_engine == s.showing;
-                        match Player::start(&stream.master, stream.session.as_ref(), &pace, own_player, set, id, events) {
+                        match Player::start(&stream.master, stream.session.as_ref(), &pace, own_player, s.rama_only, id, events) {
                             Ok(mut player) => {
                                 s.fallback = own_player.then_some(s.gave_up);
                                 player.tell(&format!("mute {}", u8::from(s.muted)));
                                 player.tell(&format!("volume {}", setup.volume));
-                                player.tell(&format!("fps {}", setup.fps));
-                                s.fps_told = Some(setup.fps);
+                                let fps = setup.frames(s.rama_best.is_some());
+                                player.tell(&format!("fps {fps}"));
+                                s.fps_told = Some(fps);
                                 let who = s.showing.clone().unwrap_or_default();
                                 let what = if stream.title.is_empty() { who } else { format!("{who}: {}", stream.title) };
                                 player.tell(&format!("title {}", what.replace(['\r', '\n'], " ")));
@@ -1530,8 +1805,8 @@ impl Running {
                     Err(e) => crate::log(format!("Twatch TV: a newer Streamlink: {e}")),
                 }
             }
-            Event::Still { set, id, picture } => {
-                let Some(s) = self.sets.get_mut(set).filter(|s| s.id == id) else { return };
+            Event::Still { id, picture } => {
+                let Some(s) = self.sets.iter_mut().find(|s| s.id == id) else { return };
                 match picture {
                     Ok(Some(picture)) => {
                         s.still = Some(picture);
@@ -1548,17 +1823,23 @@ impl Running {
                     Err(e) => s.trouble(&e),
                 }
             }
-            Event::Player { set, id, said } => {
-                let Some(s) = self.sets.get_mut(set).filter(|s| s.id == id) else { return };
+            Event::Player { id, said } => {
+                let Some(s) = self.sets.iter_mut().find(|s| s.id == id) else { return };
                 match said {
                     Said::Playing => s.tries = 0,
-                    Said::Buffering if s.shown != 0 => {
+                    Said::Buffering | Said::Late if s.shown != 0 => {
                         if let Some(pace) = &mut s.pace {
                             pace.stalled(Instant::now());
                         }
                     }
-                    Said::Buffering => {}
+                    Said::Buffering | Said::Late => {}
+                    Said::Crowded(at) => {
+                        if let Some(pace) = &mut s.pace {
+                            pace.crowded(at);
+                        }
+                    }
                     Said::Rate(rate) => s.rate = rate,
+                    Said::On(card) => s.on_card = Some(card),
                     Said::Note(note) => crate::log(format!("{}: {note}", s.name)),
                     // The stream's over where it was (a player that ended, or one of the streams of the one player for every
                     // set): another player, of its own, at once, and not counted as a stream in trouble.
@@ -1575,9 +1856,9 @@ impl Running {
                     }
                     Said::Surface(handle, part) => s.offer_surface(handle, part),
                     Said::Preview(handle) => {
-                        s.preview_raw = handle;
-                        let pid = if let Feed::Playing(player) = &s.feed { player.pid() } else { 0 };
-                        s.raw_offers.1 = s.screen.offer_preview(if handle == 0 { 0 } else { pid }, if pid == 0 { 0 } else { handle });
+                        s.offer_bigger(handle);
+                        // None, and it's wanted: asked for again in a while.
+                        s.preview_again = (handle == 0 && s.preview_told.is_some()).then(|| Instant::now() + PREVIEW_AGAIN);
                     }
                     Said::Failed(why) => s.trouble(&format!("the player: {why}")),
                     // Nothing wrong with the stream, or with Windows' Media Engine: the card was reset under it. It starts
@@ -1604,6 +1885,7 @@ impl Running {
         let live = self.live();
         let mut changed = false;
         let mut sound_on = None;
+        let mut sound = false;
         let mut rama_on = None;
         for (i, s) in self.sets.iter_mut().enumerate() {
             for (n, button) in BUTTONS.iter().enumerate() {
@@ -1650,6 +1932,7 @@ impl Running {
                         ask(|a| a.removed.push((name, fixed)));
                     }
                     Button::Mute => {
+                        sound = true;
                         s.muted = !s.muted;
                         s.auto_muted = false;
                         if let Feed::Playing(player) = &mut s.feed {
@@ -1716,9 +1999,10 @@ impl Running {
                 channel_on = Some(name.clone());
             }
         }
-        // A set's TWATERAMA key (its remote's, or a double click on it), the hotkey, or `pms twaterama`.
+        // A set's TWATERAMA key (its remote's, or a double click on it), the hotkey, or `pms twaterama`. (With it in front, a set's key was
+        // the click that opened it, twice.)
         if let Some(name) = rama_on.map(|i: usize| self.sets[i].name.clone()).or(channel_on) {
-            if self.rama.is_none() {
+            if self.rama.as_ref().is_none_or(rama::Rama::is_away) {
                 self.twaterama(setup, Some(name));
             }
         } else if rama::asked() {
@@ -1763,6 +2047,9 @@ impl Running {
                 }
             }
         }
+        if sound && let Some(r) = &mut self.rama {
+            r.sound_switched(&self.sets);
+        }
         if changed {
             self.save();
         }
@@ -1785,6 +2072,12 @@ impl Running {
                 have
             }
         }
+    }
+
+    /// Whether a stream that's asked for can be played now: nothing rules video out (the settings, the battery, memory), and what it
+    /// takes is here.
+    fn can_play(&mut self, setup: &Setup, now: Instant) -> bool {
+        setup.shows(true) == Shows::Video && self.has_streamlink(now) && self.player_here
     }
 
     /// What a set with nobody to show says.
@@ -1830,20 +2123,21 @@ impl Running {
             self.left_out = 0;
         } else {
             self.look_around(setup, now);
+            self.as_many_as_fit();
             let live = self.live();
-            // A set on standby counts as on: it's to come on again for somebody.
-            // Twaterama's own are as the sets that come out for the overflow: one of yours whose channel ends takes their stream.
-            let slots: Vec<Slot> = self.sets.iter().map(|s| Slot { fixed: s.fixed && !s.rama_only, on: s.on || s.slept, showing: s.showing.clone(), pinned: s.pinned.clone().or_else(|| s.showing.clone().filter(|_| s.held)), only: s.only.clone() }).collect();
-            let who = live::assign(&slots, &live);
+            let favorites = self.rama.as_ref().is_some_and(rama::Rama::wants_favorites);
+            let who = self.deal(favorites);
             // Those the taskbar's sets show, Twaterama's own being after them all.
             let on_bar: Vec<&String> = who.iter().zip(&self.sets).filter(|(_, s)| !s.rama_only).filter_map(|(w, _)| w.as_ref()).collect();
             let bar = self.sets.iter().filter(|s| !s.rama_only).count();
-            // Twaterama with every live favorite: a set of its own for each that no set on the taskbar shows, up to its most. Never
-            // fewer while it's open, but none once there's nobody left for them: one whose favorite has ended waits, idle, for the
-            // next to go live, rather than another's stream being asked for again as they're dealt out anew.
-            let favorites = self.rama.as_ref().is_some_and(rama::Rama::wants_favorites);
+            let bar_on = self.sets.iter().filter(|s| !s.rama_only && (s.on || s.slept)).count();
+            // Twaterama with every live favorite: a set of its own for each that no set on the taskbar shows, up to its most, those of
+            // the taskbar's that are on (or will be again, by themselves) being among them. Never fewer while it's open, but none once
+            // there's nobody left for them: one whose favorite has ended waits, idle, for the next to go live, rather than another's stream
+            // being asked for again as they're dealt out anew.
             let off_bar = live.iter().filter(|h| !on_bar.contains(h)).count();
-            let own = if favorites { off_bar.min(rama::MOST.saturating_sub(bar)) } else { 0 };
+            // And none where there's no video to be had (on battery, say): they have no taskbar to show a picture on.
+            let own = if favorites && setup.shows(true) == Shows::Video { off_bar.min(setup.rama_most.saturating_sub(bar_on)) } else { 0 };
             // A set you've turned off is room already, and it's for you to turn it on again. While Twaterama has its own sets, those
             // are the room: the taskbar's don't come out behind it for the same favorites.
             let room_for_more = bar < MOST_SETS && self.sets.iter().filter(|s| !s.rama_only).all(|s| s.on) && !favorites;
@@ -1856,6 +2150,7 @@ impl Running {
                 self.announced_until = Some(now + ANNOUNCED);
             }
             self.left_out = left_out;
+            pass_on(&mut self.sets, &who);
             for (i, (s, who)) in self.sets.iter_mut().zip(who).enumerate() {
                 s.pinned = s.pinned.take().filter(|p| live.contains(p));
                 if s.slept && !s.on && who.is_some() {
@@ -1863,15 +2158,8 @@ impl Running {
                     s.slept = false;
                     s.power();
                 }
-                // Somebody new, that you didn't ask for, comes in quietly: a stranger shouldn't start talking out of nowhere. Coming
-                // back to what it was showing, starting up, or a set kept to one channel finding it live isn't that.
-                let somebody_else = who.is_some() && who != s.showing && s.was_showing.is_some() && who != s.was_showing && s.only.is_none();
-                if somebody_else && !s.muted {
-                    s.muted = true;
-                    s.auto_muted = true;
-                    if let Feed::Playing(player) = &mut s.feed {
-                        player.tell("mute 1");
-                    }
+                if s.a_stranger(who.as_ref()) {
+                    s.hush();
                 }
                 if s.showing != who {
                     s.tune(who);
@@ -1886,11 +2174,16 @@ impl Running {
             }
             let has_streamlink = self.has_streamlink(now);
             let has_player = self.player_here;
+            // Not in efficiency mode while Twaterama's open: it's what you're watching then, and every stream's a big one. (Put away for a
+            // while, it isn't.)
+            let power = crate::efficiency::behind(if self.rama.as_ref().is_some_and(|r| !r.resting) { pms_spawn::power::WINDOWS } else { setup.power });
+            // Opening Twaterama is asking for video, of every set, as a click on one is of that one: until it's left.
+            let asked = self.rama.is_some();
             for (i, s) in self.sets.iter_mut().enumerate() {
                 // Nobody to come back to: its old picture shouldn't stay up.
                 s.dozing &= s.showing.is_some();
                 s.evicted = setup.pressure.twatch().filter(|_| s.showing.is_some());
-                let shows = setup.shows(s.wants_video);
+                let shows = setup.shows(s.wants_video || asked);
                 // Video wanted, and what it takes missing: the player first (it's ours, and a reinstall away), then Streamlink.
                 let wants = s.on && s.showing.is_some() && shows == Shows::Video;
                 let (needs_player, needs) = (wants && !has_player, wants && has_player && !has_streamlink);
@@ -1906,12 +2199,13 @@ impl Running {
                     s.drawn = None;
                 }
                 (s.needs_streamlink, s.needs_player) = (needs, needs_player);
+                s.asleep = shows != Shows::Nothing && setup.dozes(s.muted, s.wants_video || asked, asked);
                 if shows == Shows::Nothing {
                     if !matches!(s.feed, Feed::Nothing) {
                         s.stop();
                     }
                     s.dozing = false;
-                } else if setup.dozes(s.muted, s.wants_video) {
+                } else if s.asleep {
                     s.doze();
                 } else {
                     feed(s, i, setup, shows == Shows::Pictures, has_streamlink && has_player, &self.events, now);
@@ -1921,14 +2215,15 @@ impl Running {
                             player.tell(&format!("volume {}", setup.volume));
                             s.volume_told = Some(setup.volume);
                         }
-                        if s.fps_told != Some(setup.fps) {
-                            player.tell(&format!("fps {}", setup.fps));
-                            s.fps_told = Some(setup.fps);
+                        let fps = setup.frames(s.rama_best.is_some());
+                        if s.fps_told != Some(fps) {
+                            player.tell(&format!("fps {fps}"));
+                            s.fps_told = Some(fps);
                         }
-                        // Started as the settings were then: as they are now, from now on.
-                        if s.power_set != Some(setup.power) {
-                            player.power(setup.power);
-                            s.power_set = Some(setup.power);
+                        // Started as the settings were then: as they are now, from now on. (Asked for again till it's all been done:
+                        // a player that's just started has nothing on the graphics card yet.)
+                        if s.power_set != Some(power) && player.power(power) {
+                            s.power_set = Some(power);
                         }
                         let media = setup.media.shows(s.muted);
                         if s.media_told != Some(media) {
@@ -2163,7 +2458,7 @@ fn feed(s: &mut Set, index: usize, setup: &Setup, pictures: bool, has_streamlink
             std::thread::spawn(move || {
                 // Its login's labelled by which TwaTV it is, counted from 1, for the settings to say.
                 let (asked, tiers) = find(&handle, &(index + 1).to_string());
-                let _ = events.send(Event::Found { set: index, id, asked, tiers });
+                let _ = events.send(Event::Found { id, asked, tiers });
             });
             return;
         }
@@ -2182,7 +2477,7 @@ fn feed(s: &mut Set, index: usize, setup: &Setup, pictures: bool, has_streamlink
         let id = s.id;
         let handle = s.showing.clone().unwrap_or_default();
         std::thread::spawn(move || {
-            let _ = events.send(Event::Still { set: index, id, picture: still(&handle) });
+            let _ = events.send(Event::Still { id, picture: still(&handle) });
         });
     }
 }
@@ -2213,6 +2508,8 @@ fn run(stop: &AtomicBool, setup: &Mutex<Option<Arc<Setup>>>, events: Sender<Even
         if began.duration_since(thought) >= Duration::from_secs(1) {
             thought = began;
             group.think(&setup, began);
+            HEARD.store(group.sets.iter().any(|s| s.on && !s.muted && matches!(s.feed, Feed::Playing(_))), Ordering::Relaxed);
+            TWATERAMA.store(group.rama.is_some(), Ordering::Relaxed);
         }
         let dt = last.elapsed().as_millis().min(250) as i64;
         last = began;
@@ -2242,10 +2539,16 @@ fn run(stop: &AtomicBool, setup: &Mutex<Option<Arc<Setup>>>, events: Sender<Even
         h.clear();
     }
     group.save();
+    HEARD.store(false, Ordering::Relaxed);
+    TWATERAMA.store(false, Ordering::Relaxed);
     // The sets' streams first, then the player that had them all.
     drop(group);
     player::end_wall();
 }
+
+/// Whether a set has its sound on, and whether Twaterama's open, as of the thread's last thought.
+static HEARD: AtomicBool = AtomicBool::new(false);
+static TWATERAMA: AtomicBool = AtomicBool::new(false);
 
 /// The sets, and the thread that looks after them.
 #[derive(Default)]
@@ -2258,6 +2561,15 @@ pub struct Group {
 }
 
 impl Group {
+    /// Whether somebody may be listening: a set's playing with its sound on.
+    pub fn heard(&self) -> bool {
+        HEARD.load(Ordering::Relaxed)
+    }
+
+    pub fn twaterama_open(&self) -> bool {
+        TWATERAMA.load(Ordering::Relaxed)
+    }
+
     pub fn stop(&mut self) {
         self.faces.stop();
         self.stop.store(true, Ordering::Relaxed);
@@ -2307,13 +2619,115 @@ mod tests {
     }
 
     #[test]
+    fn twaterama_s_own_sets_go_off_when_there_are_too_many_but_never_the_one_with_the_focus() {
+        let bar = OwnSet { own: false, on: true, idle: false, focused: false, apart: false };
+        let own = OwnSet { own: true, ..bar };
+        let off = OwnSet { on: false, ..own };
+        let sets = [bar, own, own, own, own];
+        assert!(to_switch(&sets, usize::MAX).is_empty());
+        assert!(to_switch(&sets, 4).is_empty());
+        assert_eq!(to_switch(&sets, 2), [4, 3], "the last first");
+        assert_eq!(to_switch(&[bar, own, own, own, OwnSet { focused: true, ..own }], 2), [3, 2]);
+        assert_eq!(to_switch(&[bar, own, OwnSet { idle: true, ..own }, own], 1), [2, 3], "one that's showing nobody before any that is");
+        assert_eq!(to_switch(&[OwnSet { focused: true, ..own }], 0), [] as [usize; 0]);
+        // Back on as there's room, the first first; never one of the taskbar's, whose going on and off is yours.
+        assert_eq!(to_switch(&[OwnSet { on: false, ..bar }, own, off, off, off], 3), [2, 3]);
+        assert_eq!(to_switch(&[own, off], usize::MAX), [1]);
+        // One whose stream won't come, or is in a player of its own, takes the place of none that would play.
+        let apart = OwnSet { apart: true, ..own };
+        assert_eq!(to_switch(&[own, apart, off], 2), [2]);
+        assert_eq!(to_switch(&[own, apart, own], 1), [2]);
+    }
+
+    /// A set called `name`, playing `who`'s stream, which has number `id`.
+    fn playing(name: &str, who: &str, id: u64) -> Set {
+        let mut s = Set::new(&format!("twatch-{name}-{}", std::process::id()), true, false).unwrap();
+        (s.showing, s.was_showing, s.id, s.shown, s.tries) = (Some(who.into()), Some(who.into()), id, id * 100, id as usize);
+        s.feed = Feed::Playing(Box::new(Player::stand_in()));
+        s.stream = Some(Stream { master: String::new(), title: format!("{who}'s"), category: String::new(), session: None });
+        s
+    }
+
+    #[test]
+    fn a_set_that_s_to_show_who_another_is_playing_has_that_stream_as_it_is() {
+        let who = |names: &[&str]| -> Vec<Option<String>> { names.iter().map(|n| Some(n.to_string()).filter(|n| !n.is_empty())).collect() };
+        let title = |s: &Set| s.stream.as_ref().map(|t| t.title.clone()).unwrap_or_default();
+        // Two on the taskbar, one of them heard, and two of Twaterama's own, going: the taskbar's are to have the best two.
+        let mut sets = [playing("a", "lobster", 1), playing("b", "crab", 2), playing("c", "shrimp", 3), playing("d", "krill", 4)];
+        for s in &mut sets[2..] {
+            (s.rama_only, s.muted, s.direct) = (true, true, true);
+        }
+        (sets[0].muted, sets[0].wants_video, sets[1].muted) = (false, true, false);
+        pass_on(&mut sets, &who(&["shrimp", "crab", "", ""]));
+        assert_eq!((sets[0].showing.as_deref(), sets[0].id, sets[0].shown, sets[0].tries, title(&sets[0]).as_str()), (Some("shrimp"), 3, 300, 3, "shrimp's"));
+        assert!(matches!(sets[0].feed, Feed::Playing(_)) && !sets[0].rama_only, "the stream moved, and the set's what it was");
+        assert!(sets[0].muted && sets[0].auto_muted, "somebody you didn't ask for comes in quietly");
+        assert!(sets[0].number > 0 && !sets[0].wants_video && sets[0].was_showing.as_deref() == Some("shrimp"));
+        // What it had is where the other was, for that to end; and those that stay are left alone.
+        assert_eq!((sets[2].showing.as_deref(), sets[2].id), (Some("lobster"), 1));
+        assert_eq!((sets[1].showing.as_deref(), sets[1].id, sets[1].muted), (Some("crab"), 2, false));
+        assert_eq!((sets[3].showing.as_deref(), sets[3].id), (Some("krill"), 4));
+        // One that was off, on coming back: what's playing elsewhere comes to it, and it's nobody new if it had them last.
+        sets[1].tune(None);
+        (sets[1].was_showing, sets[1].muted) = (Some("krill".into()), false);
+        pass_on(&mut sets, &who(&["shrimp", "krill", "", ""]));
+        assert_eq!((sets[1].showing.as_deref(), sets[1].id, sets[1].muted), (Some("krill"), 4, false));
+        assert!(sets[3].showing.is_none() && matches!(sets[3].feed, Feed::Nothing));
+    }
+
+    #[test]
+    fn a_stream_isn_t_taken_from_a_set_that_keeps_it_nor_one_that_isn_t_coming() {
+        let mut sets = [playing("e", "lobster", 1), playing("f", "crab", 2)];
+        // Two kept to the one channel each have a stream of their own.
+        pass_on(&mut sets, &[Some("crab".into()), Some("crab".into())]);
+        assert_eq!((sets[0].id, sets[1].id), (1, 2));
+        // And one in trouble is no better than asking.
+        sets[1].feed = Feed::Trouble;
+        pass_on(&mut sets, &[Some("crab".into()), None]);
+        assert_eq!((sets[0].id, sets[0].showing.as_deref()), (1, Some("lobster")));
+        // Being asked for already is.
+        sets[1].feed = Feed::Asking;
+        pass_on(&mut sets, &[Some("crab".into()), None]);
+        assert_eq!((sets[0].id, sets[0].showing.as_deref()), (2, Some("crab")));
+    }
+
+    #[test]
+    fn one_of_twaterama_s_own_comes_small_while_nobody_sees_it() {
+        let c = config(SET);
+        let mut s = playing("g", "crab", 1);
+        let settings = setup(&c, false, false, false, false);
+        s.rama_best = Some(Quality { height: 1080, fps: 60 });
+        assert_eq!(s.best(&settings), Quality { height: 1080, fps: 60 });
+        (s.rama_best, s.unseen) = (None, Some(160));
+        assert_eq!(s.best(&settings), Quality { height: 160, fps: 30 });
+        s.unseen = None;
+        assert_eq!(s.best(&settings), settings.best);
+        // Of what there is, that's the smallest; and of a stream with only its source, that.
+        let tiers = [(230_000, 160, 30), (1_400_000, 480, 30), (6_000_000, 1080, 60)].map(|(bandwidth, height, fps)| Tier { bandwidth, height, fps });
+        let at = |tiers: &[Tier], height| Pace::new(tiers.to_vec(), Quality { height, fps: 30 }, Instant::now()).limit();
+        assert_eq!((at(&tiers, 160), at(&tiers, 480), at(&tiers[2..], 160)), (230_000, 1_400_000, 6_000_000));
+    }
+
+    /// Too many asked, or a server that's failing, says nothing of the channel: it isn't off for that, nor live again after it.
+    #[test]
+    fn only_an_answer_about_the_channel_says_whether_its_live() {
+        assert_eq!([200, 301, 302, 404].map(says_live), [Some(true), Some(false), Some(false), Some(false)]);
+        assert_eq!([0, 400, 403, 429, 500, 503].map(says_live), [None; 6]);
+    }
+
+    #[test]
     fn in_the_dark_only_a_set_with_something_to_hear_keeps_going() {
         let c = config(SET);
-        assert!(setup(&c, false, false, false, true).dozes(true, false));
-        assert!(!setup(&c, false, false, false, true).dozes(false, false));
-        assert!(!setup(&c, false, false, false, false).dozes(true, false));
+        assert!(setup(&c, false, false, false, true).dozes(true, false, false));
+        assert!(!setup(&c, false, false, false, true).dozes(false, false, false));
+        assert!(!setup(&c, false, false, false, false).dozes(true, false, false));
+        // The taskbar covered: the same, but for Twaterama's, put away, until what covers it wants all of the PC.
+        let covered = |way| Setup { pressure: Pressure { hidden: true, way, ..Default::default() }, ..setup(&c, false, false, false, false) };
+        assert!(covered(Way::Clear).dozes(true, false, false) && !covered(Way::Clear).dozes(false, false, false));
+        assert!(!covered(Way::Behind).dozes(true, false, true) && covered(Way::Small).dozes(true, false, true));
+        assert!(!covered(Way::Small).dozes(false, false, true), "what's listened to goes on");
         // Pictures have no sound.
-        assert!(setup(&c, false, true, false, true).dozes(false, false));
+        assert!(setup(&c, false, true, false, true).dozes(false, false, false));
     }
 
     #[test]
@@ -2533,6 +2947,21 @@ mod tests {
         assert_eq!(pressed(&with("initial"), fine).shows(true), Shows::Video);
         assert_eq!(pressed(&with("initial"), short).shows(true), Shows::Pictures, "a click doesn't bring it back while memory's short");
         assert_eq!(pressed(&with("always"), fine).shows(true), Shows::Pictures);
+    }
+
+    #[test]
+    fn streams_come_small_while_something_else_wants_the_pc() {
+        let c = config(&format!("{SET}[twatch]\ntop_quality = \"720p60\"\nframe_rate = 30\n"));
+        let with = |way| pressed(&c, Pressure { way, ..Default::default() });
+        let mut set = Set::new("Twatch TV small", true, false).unwrap();
+        let usual = set.wanted(&with(Way::Clear));
+        assert_eq!((set.best(&with(Way::Clear)), set.best(&with(Way::Behind))), (usual, usual), "going second changes nothing you'd see");
+        assert_eq!((set.best(&with(Way::Small)), with(Way::Small).frames(false)), (SMALL, SMALL_FPS));
+        set.rama_best = Some(Quality { height: 1080, fps: 60 });
+        assert_eq!((set.best(&with(Way::Small)), with(Way::Small).frames(true)), (SMALL_BIG, SMALL_BIG_FPS), "where it's seen big");
+        set.unseen = Some(160);
+        assert_eq!(set.best(&with(Way::Small)).height, 160);
+        assert_eq!((with(Way::Clear).frames(false), with(Way::Behind).frames(true)), (30, 30), "as the settings say");
     }
 
     #[test]

@@ -414,7 +414,7 @@ fn show_stepped(r: &Remote, row: Stepped) -> R<()> {
 
 /// A second tap quick on the first is a double tap to XAML, and no tap at all: on key `k`, where every press counts, it's
 /// `tapped` again.
-fn every_tap_counts(k: &Border, tapped: impl Fn() + Send + 'static) -> R<()> {
+pub(crate) fn every_tap_counts(k: &Border, tapped: impl Fn() + Send + 'static) -> R<()> {
     ui(k)?
         .DoubleTapped(&DoubleTappedEventHandler::new(move |_, _| crate::guard(|| {
             tapped();
@@ -1015,7 +1015,9 @@ fn read(info: &str) -> Info {
             ["faces", on] => out.faces = *on == "1",
             ["fav", handle, live] => out.favorites.push((handle.to_string(), *live != "0")),
             ["sets", more, on, fewest, most] => {
-                out.sets = more.parse().ok().zip(fewest.parse().ok()).zip(most.parse().ok()).map(|((more, fewest), most)| (more, *on != "0", fewest, most));
+                // A list's made of what's between them: numbers no screen of ours says are no numbers.
+                let said = more.parse().ok().zip(fewest.parse().ok()).zip(most.parse().ok()).map(|((more, fewest), most): ((u32, u32), u32)| (more, *on != "0", fewest, most));
+                out.sets = said.filter(|(more, _, fewest, most)| fewest <= more && more <= most && *most <= SETS_MOST);
             }
             ["sets_words", how_many, switch, yes, no] => out.sets_words = [how_many, switch, yes, no].map(|t| t.to_string()),
             _ => {}
@@ -1023,6 +1025,9 @@ fn read(info: &str) -> Info {
     }
     out
 }
+
+/// More sets than any taskbar has room for.
+const SETS_MOST: u32 = 64;
 
 /// A line that isn't there takes no room.
 fn say(t: &TextBlock, text: &str) -> R<()> {
@@ -1259,6 +1264,10 @@ mod tests {
         assert_eq!(read(""), Info::default());
         assert_eq!(read("low\tLowered: this PC is busy\nold\tWindows' own player is playing this\n").old, "Windows' own player is playing this");
         assert_eq!(read("now\tcut sho").handle, "", "half a line is no line");
+        assert_eq!(read("sets\t3\t1\t1\t6\n").sets, Some((3, true, 1, 6)));
+        for wild in ["sets\t4294967295\t1\t0\t4294967295\n", "sets\t0\t1\t1\t6\n", "sets\t7\t1\t1\t6\n"] {
+            assert_eq!(read(wild).sets, None, "no list's made of {wild:?}");
+        }
         let missing = read("via\t\nwarn\tLive video needs Streamlink, which isn't installed\n");
         assert_eq!((missing.via.as_str(), missing.warn.as_str()), ("", "Live video needs Streamlink, which isn't installed"));
         assert_eq!(read("via\tLive video through Streamlink 8.6.3-1\nwarn\t\n").via, "Live video through Streamlink 8.6.3-1");

@@ -99,6 +99,13 @@ fn proxy_in(n: &crate::config::Network, what: Use) -> Option<String> {
 /// Somewhere nothing can connect to: what a proxy that can't be used is taken as, so that what it was for fails.
 const NOWHERE: &str = "socks5://0.0.0.0:9";
 
+/// Whether `url` is an HTTPS address at one of `hosts`, with no user and no port: written any other way, it isn't, whatever a
+/// program might make of it.
+pub(crate) fn is_to(url: &str, hosts: &[&str]) -> bool {
+    let host = url.strip_prefix("https://").and_then(|rest| rest.split(['/', '?', '#', '\\']).next());
+    host.is_some_and(|host| hosts.iter().any(|h| h.eq_ignore_ascii_case(host)))
+}
+
 /// The proxy for `what` as something can be told it: the address, as somebody of its own if each use is to be kept apart; or, if
 /// it can't be used, nowhere.
 pub fn route_for(what: Use) -> Option<String> {
@@ -353,6 +360,11 @@ pub fn try_out(what: Use) -> Result<String, String> {
 /// What the Twatch TV player says it is to the servers it fetches from (its User-Agent), for the settings to say.
 pub const PLAYER_AGENT: &str = pms_screen::PLAYER_AGENT;
 
+/// What asks something of the network and never leaves the house, so that no proxy could carry it: the cable guy's looking whether the
+/// router's there (outage.rs). It's no `Use`, as there's no way out for it to be given; the settings say what it is and when, and that
+/// the proxy has no part in it, after the uses.
+pub const HOUSE: (t::Id, t::Id) = (t::HOUSE, t::HOUSE_ABOUT);
+
 /// Everything PimpMyShell and the programs it runs use the network for, for the settings to say: what it is, what it's part of
 /// (the uses of one part go together), and all of where it goes, and when. Their words are in lang/ (`[net]`).
 pub const USES: [(Use, t::Id, t::Id, t::Id); 7] = [
@@ -392,6 +404,18 @@ mod tests {
         assert_eq!(login(&n, Use::Live), Login::Without);
         n.proxy = "http://10.0.0.2:8080".into();
         assert_eq!(login(&n, Use::Live), Login::Nowhere);
+    }
+
+    #[test]
+    fn everything_is_every_use_there_is() {
+        let mut n = crate::config::Network { proxy: "socks5h://127.0.0.1:9050".into(), ..Default::default() };
+        assert!(!n.sends_any() && !n.sends_everything());
+        n.clouds = true;
+        assert!(n.sends_any() && !n.sends_everything());
+        n.send_all(true);
+        assert!(n.sends_everything() && USES.iter().all(|(what, ..)| proxy_in(&n, *what).is_some()) && proxy_in(&n, Use::Video).is_some());
+        n.send_all(false);
+        assert!(!n.sends_any() && USES.iter().all(|(what, ..)| proxy_in(&n, *what).is_none()));
     }
 
     #[test]

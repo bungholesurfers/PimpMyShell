@@ -649,6 +649,9 @@ pub(crate) fn picture(path: &str, width: f64, height: f64, clip: Clip, px: f64) 
     Ok(b)
 }
 
+/// The most of them `sky` takes, each being something to make for the card: over the planets and stars there are.
+const SKY_MOST: usize = 250;
+
 /// What `sky=` says: each planet's name, and where it is across the card and down it. What can't be read is left out.
 fn sky(said: &str) -> Vec<(String, f32, f32)> {
     said.split(',')
@@ -657,6 +660,7 @@ fn sky(said: &str) -> Vec<(String, f32, f32)> {
             let (name, across, down) = (parts.next()?.trim(), parts.next()?.trim().parse::<f32>().ok()?, parts.next()?.trim().parse::<f32>().ok()?);
             (!name.is_empty() && across.is_finite() && down.is_finite()).then(|| (name.to_string(), across, down))
         })
+        .take(SKY_MOST)
         .collect()
 }
 
@@ -1160,6 +1164,82 @@ fn fading(c: &Compositor, start: Vector2, end: Vector2, stops: &[(f32, Color)]) 
     Ok(gradient)
 }
 
+/// The rings of a pimped card, `n` of them: thin circles of gold light out of its logo, all at one speed (`RING_MS` from the logo to the
+/// far edge, however wide the card is or comes to be), the line never thicker. Each sets out some way off its turn and waits a while of its
+/// own before it goes again, so they bunch and thin out. Each has its own brightness, line and fade, to about 15% of solid gold at the far
+/// edge: never gone before it.
+fn gold_rings(c: &Compositor, card: &Visual, n: u32) -> R<ShapeVisual> {
+    const RING_MS: i64 = 2600;
+    /// The longest one waits, once it's across, before it goes again.
+    const REST_MS: f32 = 900.0;
+    /// How thick its line is; how solid it is once it's up, and by the far edge; and half way, of what's half way between those: from, to.
+    const LINE: (f32, f32) = (1.0, 1.9);
+    const LIT: (f32, f32) = (0.34, 0.52);
+    const FAR: (f32, f32) = (0.11, 0.19);
+    const HALF: (f32, f32) = (0.88, 1.12);
+    let from = LOGO as f32 / 2.0 - LINE.1;
+    // Chance, 0 to 1 (xorshift), begun by the clock.
+    let mut state = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.subsec_nanos() ^ d.as_secs() as u32) | 1;
+    let mut chance = || {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        (state >> 8) as f32 / (1 << 24) as f32
+    };
+    let between = |(a, b): (f32, f32), at: f32| a + (b - a) * at;
+    let all = crate::stage::shapes(c)?;
+    all.SetRelativeSizeAdjustment(Vector2 { X: 1.0, Y: 1.0 }).map_err(w)?;
+    // About the logo's middle: it's 8 DIPs in from the card's left, and half way down it.
+    let group = c.CreateContainerShape().map_err(w)?;
+    let by_card = |says: &str| -> R<ExpressionAnimation> {
+        let e = c.CreateExpressionAnimationWithExpression(&HSTRING::from(says)).map_err(w)?;
+        e.SetReferenceParameter(&HSTRING::from("card"), card).map_err(w)?;
+        Ok(e)
+    };
+    group.StartAnimation(&HSTRING::from("Offset"), &by_card(&format!("Vector2({}, card.Size.Y / 2)", 8.0 + LOGO as f32 / 2.0))?).map_err(w)?;
+    all.Shapes().map_err(w)?.Append(&group).map_err(w)?;
+    let linear = c.CreateLinearEasingFunction().map_err(w)?;
+    let gold = |alpha: u8| Color { A: alpha, ..GOLD_RIM_LIT };
+    for i in 0..n {
+        let ring = c.CreateEllipseGeometry().map_err(w)?;
+        let light = c.CreateColorBrushWithColor(gold(0)).map_err(w)?;
+        let shape = c.CreateSpriteShapeWithGeometry(&ring).map_err(w)?;
+        shape.SetStrokeBrush(&light).map_err(w)?;
+        shape.SetStrokeThickness(between(LINE, chance())).map_err(w)?;
+        // How far it's got, 0 at the logo to 1 a logo's width past the far edge, and how big that is on this card.
+        let far = ring.Properties().map_err(w)?;
+        far.InsertScalar(&HSTRING::from("Out"), 0.0).map_err(w)?;
+        let size = by_card(&format!("Vector2({from} + (card.Size.X - {from}) * ring.Out, {from} + (card.Size.X - {from}) * ring.Out)"))?;
+        size.SetReferenceParameter(&HSTRING::from("ring"), &far).map_err(w)?;
+        ring.StartAnimation(&HSTRING::from("Radius"), &size).map_err(w)?;
+        // One turn: across, always in `RING_MS`, then its wait, out of sight.
+        let turn = RING_MS as f32 + REST_MS * chance();
+        let across = RING_MS as f32 / turn;
+        let goes = c.CreateScalarKeyFrameAnimation().map_err(w)?;
+        goes.InsertKeyFrame(0.0, 0.0).map_err(w)?;
+        goes.InsertKeyFrameWithEasingFunction(across, 1.0, &linear).map_err(w)?;
+        goes.InsertKeyFrame(1.0, 1.0).map_err(w)?;
+        let (lit, far_off) = (between(LIT, chance()), between(FAR, chance()));
+        let half = (lit + far_off) / 2.0 * between(HALF, chance());
+        let comes = between((80.0, 330.0), chance()) / turn;
+        let seen = c.CreateColorKeyFrameAnimation().map_err(w)?;
+        for (at, alpha) in [(0.0, 0.0), (comes, lit), (0.5 * across, half), (across, far_off), (1.0, 0.0)] {
+            seen.InsertKeyFrameWithEasingFunction(at, gold((alpha * 255.0) as u8), &linear).map_err(w)?;
+        }
+        // Its turn among the first ones out, and up to most of a turn either side of it.
+        let sets_out = (RING_MS as f32 * (i as f32 + between((-0.8, 0.8), chance())) / n as f32).max(0.0);
+        for (on, property, animation) in [(far.cast::<CompositionObject>().map_err(w)?, "Out", goes.cast::<KeyFrameAnimation>().map_err(w)?), (light.cast().map_err(w)?, "Color", seen.cast().map_err(w)?)] {
+            animation.SetDuration(ms(turn as i64)).map_err(w)?;
+            animation.SetIterationBehavior(AnimationIterationBehavior::Forever).map_err(w)?;
+            animation.SetDelayTime(ms(sets_out as i64)).map_err(w)?;
+            animation.SetDelayBehavior(AnimationDelayBehavior::SetInitialValueAfterDelay).map_err(w)?;
+            on.StartAnimation(&HSTRING::from(property), &animation).map_err(w)?;
+        }
+        group.Shapes().map_err(w)?.Append(&shape).map_err(w)?;
+    }
+    Ok(all)
+}
+
 /// All that shines on a pimped card, in a layer over it: a child of the card's visual, so inside its clip, and over its
 /// content without taking its clicks. Every visual's one used before, if there's one (a visual once on screen is never
 /// freed), and `unbuild` gives the layer and all that's in it back as the card goes; so only what it knows to stop is
@@ -1179,48 +1259,9 @@ fn bling(card: &UIElement, v: &Visual, rings: u8, logo: bool) -> R<()> {
     gloss.SetBrush(&fading(&c, Vector2 { X: 0.0, Y: 0.0 }, Vector2 { X: 0.0, Y: 1.0 }, &[(0.0, shine(0x34)), (0.42, shine(0x0E)), (0.5, shine(0x00)), (1.0, shine(0x00))])?).map_err(w)?;
     gloss.SetRelativeSizeAdjustment(Vector2 { X: 1.0, Y: 1.0 }).map_err(w)?;
     on_it.InsertAtTop(&gloss).map_err(w)?;
-    // The rings: out from the logo, one after another and quickly, each a thin circle of gold light that grows as it goes.
-    // Each comes out of nothing, to a fifth of its light at the most, in its own time (half a second to a whole one, dealt
-    // by its number: the same card always does the same), and is gone again by the time it's as big as it gets. They're
-    // under the sweep and the glints, and so faint that the words read through them.
+    // The rings, under the sweep and the glints, and so faint that the words read through them.
     if rings > 0 && logo {
-        // How long a ring lasts, how big it gets, and how many there are at once: one sets off every `RING_MS` / `n`.
-        const RING_MS: i64 = 2600;
-        const REACH: f32 = 150.0;
-        let n: u32 = if rings >= 2 { 22 } else { 11 };
-        let ring = c.CreateRadialGradientBrush().map_err(w)?;
-        for (at, alpha) in [(0.0, 0x00), (0.950, 0x00), (0.972, 0xFF), (0.994, 0x00), (1.0, 0x00)] {
-            ring.ColorStops().map_err(w)?.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, Color { A: alpha, ..GOLD_RIM_LIT }).map_err(w)?).map_err(w)?;
-        }
-        for i in 0..n {
-            let one = crate::stage::sprite(&c)?;
-            one.SetBrush(&ring).map_err(w)?;
-            one.SetSize(Vector2 { X: 2.0 * REACH, Y: 2.0 * REACH }).map_err(w)?;
-            // About the logo's middle: it's 8 DIPs in from the card's left, and half way down it.
-            one.SetRelativeOffsetAdjustment(Vector3 { X: 0.0, Y: 0.5, Z: 0.0 }).map_err(w)?;
-            one.SetOffset(Vector3 { X: 8.0 + LOGO as f32 / 2.0 - REACH, Y: -REACH, Z: 0.0 }).map_err(w)?;
-            one.SetCenterPoint(Vector3 { X: REACH, Y: REACH, Z: 0.0 }).map_err(w)?;
-            // A number from the ring's own, 0 to 1: how long it takes to come up, between half a second and a whole one.
-            let dealt = (i.wrapping_mul(0x9E37_79B9) ^ 0x85EB_CA6B).wrapping_mul(0x2C1B_3C6D) >> 16 & 0xFFFF;
-            let comes = (500.0 + 500.0 * dealt as f32 / 65535.0) / RING_MS as f32;
-            let seen = c.CreateScalarKeyFrameAnimation().map_err(w)?;
-            seen.InsertKeyFrame(0.0, 0.0).map_err(w)?;
-            seen.InsertKeyFrameWithEasingFunction(comes, 0.20, &c.CreateLinearEasingFunction().map_err(w)?).map_err(w)?;
-            seen.InsertKeyFrameWithEasingFunction(0.72, 0.20, &c.CreateLinearEasingFunction().map_err(w)?).map_err(w)?;
-            seen.InsertKeyFrameWithEasingFunction(1.0, 0.0, &c.CreateLinearEasingFunction().map_err(w)?).map_err(w)?;
-            let grows = c.CreateVector3KeyFrameAnimation().map_err(w)?;
-            grows.InsertKeyFrame(0.0, Vector3 { X: 0.10, Y: 0.10, Z: 1.0 }).map_err(w)?;
-            grows.InsertKeyFrameWithEasingFunction(1.0, Vector3 { X: 1.0, Y: 1.0, Z: 1.0 }, &c.CreateCubicBezierEasingFunction(Vector2 { X: 0.2, Y: 0.5 }, Vector2 { X: 0.6, Y: 1.0 }).map_err(w)?).map_err(w)?;
-            one.SetOpacity(0.0).map_err(w)?;
-            for (property, animation) in [("Opacity", seen.cast::<KeyFrameAnimation>().map_err(w)?), ("Scale", grows.cast().map_err(w)?)] {
-                animation.SetDuration(ms(RING_MS)).map_err(w)?;
-                animation.SetIterationBehavior(AnimationIterationBehavior::Forever).map_err(w)?;
-                animation.SetDelayTime(ms(RING_MS * i64::from(i) / i64::from(n))).map_err(w)?;
-                animation.SetDelayBehavior(AnimationDelayBehavior::SetInitialValueAfterDelay).map_err(w)?;
-                one.StartAnimation(&HSTRING::from(property), &animation).map_err(w)?;
-            }
-            on_it.InsertAtTop(&one).map_err(w)?;
-        }
+        on_it.InsertAtTop(&gold_rings(&c, v, if rings >= 2 { 90 } else { 46 })?).map_err(w)?;
     }
     // The sweep: light crossing polished metal, every SHEEN_MS. Not a band laid flat on the card but a shaft of it, leaning
     // as light off a bevel leans: a broad soft glow, a bright core down its middle, and a hairline of light either side of
@@ -1911,4 +1952,15 @@ pub fn place(snapshot: &Snapshot) {
             crate::log(format!("place toast: {e}"));
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sky_has_only_so_much_in_it() {
+        assert_eq!(sky("mars:0.1:0.2, vega:0.3:0.4,:0.5:0.5,moon:nan:0.1,sun:0.1"), [("mars".to_string(), 0.1, 0.2), ("vega".to_string(), 0.3, 0.4)]);
+        assert_eq!(sky(&"mars:0.1:0.2,".repeat(9000)).len(), SKY_MOST);
+    }
 }

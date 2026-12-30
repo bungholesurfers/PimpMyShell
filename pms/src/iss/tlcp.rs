@@ -154,6 +154,12 @@ fn fields(text: &str) -> Vec<Field> {
         .collect()
 }
 
+/// What kinds of line an answer has, by the word each begins with, for the log: never what they say.
+pub fn kinds(answer: &str) -> String {
+    let words: Vec<&str> = answer.lines().filter_map(|l| l.split(',').next()).filter(|w| !w.is_empty() && w.len() <= 12 && w.bytes().all(|b| b.is_ascii_uppercase())).take(16).collect();
+    if words.is_empty() { "none of it the protocol's".into() } else { words.join(" ") }
+}
+
 /// An answer's lines.
 pub fn parse(answer: &str) -> Vec<Line> {
     answer
@@ -219,6 +225,7 @@ impl Known {
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
+
 }
 
 /// Days since 1970 of a date (Howard Hinnant's days_from_civil).
@@ -300,6 +307,12 @@ mod tests {
         assert_eq!((hundredths(WASTE), hundredths(DRINKING)), (Some(8142), Some(6669)));
         assert_eq!(known.get(CLOCK, "Status.Class"), Some(SIGNAL));
         assert_eq!(known.number(URINE, "TimeStamp"), Some(7718.118305555582));
+    }
+
+    #[test]
+    fn an_answers_kinds_are_its_first_words_and_nothing_it_says() {
+        assert_eq!(kinds(FIXTURE), "CONOK SERVNAME CLIENTIP CONS SUBOK CONF U U U U U LOOP");
+        assert_eq!(kinds("<html>\r\nyou, there"), "none of it the protocol's");
     }
 
     #[test]

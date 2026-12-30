@@ -46,6 +46,7 @@ mod cable;
 mod console;
 mod crawl;
 mod feed;
+pub(crate) use feed::day_here;
 mod fixed;
 mod icons;
 mod logo;

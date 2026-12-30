@@ -327,6 +327,9 @@ pub(super) struct Snapshot {
     /// The session it's about (the sessions since 1970), and what kind of day that is.
     pub day: i64,
     pub mood: Mood,
+    /// What the PC's own programs have been up to with its memory (deals.rs): nothing here, and a loop of the show's own there
+    /// (`Episode::new`).
+    pub deals: Vec<super::deals::Deal>,
 }
 
 impl Snapshot {
@@ -506,6 +509,7 @@ pub(super) fn snapshot(ms: i64) -> Snapshot {
         weekday,
         day,
         mood: mood(day),
+        deals: Vec::new(),
     }
 }
 

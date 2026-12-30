@@ -37,27 +37,62 @@ pub(super) struct View {
 const FILMER: (f32, f32, f32, f32) = (1.55, 0.42, 100.0, 0.42);
 const ORBIT: (f32, f32, f32, f32) = (3.8, 1.3, 50.0, 24.0);
 
+/// How far under the top of the home shot Earth's middle's kept, as it goes up and down (moon.rs), and the furthest it tips up for
+/// it: any more, and his boots would be off the bottom (radians).
+const UNDER_TOP: f32 = 0.04;
+const TIP_MOST: f32 = 0.058;
+
+/// How far the home shot's tipped up, for Earth the way `earth`.
+pub(super) fn tip(earth: V3) -> f32 {
+    let down = (HOME.eye[1] - HOME.at[1]).atan2((HOME.eye[0] - HOME.at[0]).hypot(HOME.eye[2] - HOME.at[2]));
+    (earth[1].clamp(-1.0, 1.0).asin() + UNDER_TOP - (HOME.fov.to_radians() / 2.0 - down)).clamp(0.0, TIP_MOST)
+}
+
 impl View {
     fn of(eye: &Eye, shoot: Shoot) -> View {
         View { shoot, eye: eye.eye, look: eye.at, roll: eye.roll, fov: eye.fov, fish: 0.0 }
     }
 
+    /// The same from there, looking `up` (radians) further up.
+    fn tipped(mut self, up: f32) -> View {
+        let d = sub(self.look, self.eye);
+        let far = d[0].hypot(d[2]);
+        self.look[1] = self.eye[1] + far * (d[1].atan2(far) + up).tan();
+        self
+    }
+
     /// The park's own choice at a moment of it: the home shot's, once it's settled there (and only then, so that nothing takes the
-    /// picture for a plate on the way).
-    pub(super) fn now(f: &Frame) -> View {
-        if f.home { View::home() } else { View::of(&f.eye, if f.shot == Shot::Home { Shoot::Home } else { Shoot::Chase }) }
+    /// picture for a plate on the way), tipped up by `tip`, or by some of it on the way there.
+    pub(super) fn now(f: &Frame, tip: f32) -> View {
+        if f.home {
+            return View::home(tip);
+        }
+        let on = View::of(&f.eye, if f.shot == Shot::Home { Shoot::Home } else { Shoot::Chase });
+        if f.homely > 0.0 { on.tipped(tip * f.homely) } else { on }
     }
 
-    /// The home shot.
-    pub(super) fn home() -> View {
-        View::of(&HOME, Shoot::Home)
+    /// The home shot, tipped up by `tip`.
+    pub(super) fn home(tip: f32) -> View {
+        View::of(&HOME, Shoot::Home).tipped(tip)
     }
 
-    /// One of them held on him, whatever he's doing, `t` seconds into the hour.
-    pub(super) fn held(f: &Frame, shoot: Shoot, t: f32) -> View {
+    /// Up at Earth, which is the way `earth`, with the Sun behind it, `into` seconds into a look at it: from over the shops, and closer and
+    /// closer.
+    pub(super) fn eclipse(earth: V3, into: f32) -> View {
+        // As low as it can be with nothing between.
+        let clear = |high: &f32| first_hit([HOME.eye[0], *high, HOME.eye[2]], add([HOME.eye[0], *high, HOME.eye[2]], mul(earth, 600.0))).is_none();
+        let eye = [HOME.eye[0], (0..30).map(|k| HOME.eye[1] + k as f32 * 1.5).find(clear).unwrap_or(24.0), HOME.eye[2]];
+        let k = (into / 9.0).clamp(0.0, 1.0);
+        let k = k * k * k * (k * (k * 6.0 - 15.0) + 10.0);
+        // A telephoto closes in by how many times as big it has things: evenly, to the eye.
+        View { shoot: Shoot::Orbit, eye, look: add(eye, mul(earth, 100.0)), roll: 0.0, fov: 34.0 * (4.6f32 / 34.0).powf(k), fish: 0.0 }
+    }
+
+    /// One of them held on him, whatever he's doing, `t` seconds into the hour; the home shot tipped up by `tip`.
+    pub(super) fn held(f: &Frame, shoot: Shoot, t: f32, tip: f32) -> View {
         let him = mid(&f.people[0]);
         match shoot {
-            Shoot::Home => View::home(),
+            Shoot::Home => View::home(tip),
             Shoot::Chase => View::of(&f.chase, shoot),
             Shoot::Filmer => {
                 let (back, high, fov, fish) = FILMER;

@@ -14,12 +14,13 @@
 
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufReader, Read};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::net::Use;
+use crate::pipes::{Few, Mouth, next_line};
 use crate::sandbox::Helper;
 
 /// The program.
@@ -121,7 +122,7 @@ fn most_back(kind: Kind, most: usize) -> usize {
 /// A helper that's running.
 struct Running {
     child: pms_spawn::Child,
-    to: Arc<Mutex<File>>,
+    to: Arc<Mouth>,
     waiting: Arc<Mutex<Waiting>>,
     /// Whether it was started sandboxed.
     sandboxed: bool,
@@ -195,7 +196,7 @@ fn fetch_showing(what: Use, session: Option<&crate::net::Session>, kind: Kind, u
     let (back, heard) = channel();
     let route = crate::net::route_as(what, session);
     let at = usize::from(route.is_some());
-    let (to, waiting) = helper(at)?;
+    let (to, waiting, unheard) = helper(at)?;
     let line = {
         let kind = match kind {
             Kind::Head => "head",
@@ -211,14 +212,14 @@ fn fetch_showing(what: Use, session: Option<&crate::net::Session>, kind: Kind, u
         format!("{id} {kind} {} {redirects} {most} {} {url}\n", patience.as_secs().max(1), route.as_deref().unwrap_or("-"))
     };
     waiting.lock().map_err(|_| "the fetcher")?.insert(id, Asked { back: Some(back), most: most_back(kind, most), streamed: 0 });
-    let written = to.lock().map_err(|_| std::io::Error::other("the pipe")).and_then(|mut to| to.write_all(line.as_bytes()).and_then(|()| to.flush()));
-    if let Err(e) = written {
+    // One that ended since it was handed over here: whoever was waiting may have been told already, before this was among them.
+    if unheard.load(std::sync::atomic::Ordering::Acquire) || to.stuck() || !to.say(line) {
         if let Ok(mut running) = RUNNING.lock()
             && running[at].as_ref().is_some_and(|r| Arc::ptr_eq(&r.to, &to))
         {
             stop(&mut running[at]);
         }
-        return Err(format!("the fetcher: {e}"));
+        return Err("the fetcher isn't listening".into());
     }
     // A download that's still coming in is still going: it's how long since anything was heard that counts.
     loop {
@@ -245,18 +246,18 @@ fn fetch_showing(what: Use, session: Option<&crate::net::Session>, kind: Kind, u
 /// The fetch `id` given up on: what comes for it is read and dropped, rather than kept for nobody (a download's progress with it),
 /// and the helper's told (`cancel <id>`), so that it stops fetching it, rather than go on with a stream for up to an hour, and
 /// with another beside it should it be tried again. Unless it's over already.
-fn give_up(waiting: &Mutex<Waiting>, to: &Mutex<File>, id: u64) {
+fn give_up(waiting: &Mutex<Waiting>, to: &Mouth, id: u64) {
     let going = waiting.lock().is_ok_and(|mut w| w.get_mut(&id).map(|asked| asked.back = None).is_some());
-    if going && let Ok(mut to) = to.lock() {
-        let _ = to.write_all(format!("cancel {id}\n").as_bytes()).and_then(|()| to.flush());
+    if going {
+        to.say(format!("cancel {id}\n"));
     }
 }
 
-/// Where to write to a helper, and who's waiting for its answers.
-type Reached = (Arc<Mutex<File>>, Arc<Mutex<Waiting>>);
+/// Where to write to a helper, who's waiting for its answers, and whether they're no longer read.
+type Reached = (Arc<Mouth>, Arc<Mutex<Waiting>>, Arc<std::sync::atomic::AtomicBool>);
 
-/// The helper at `at` (RUNNING's), started if it isn't running, or isn't as the settings say now: where to write to it, and
-/// who's waiting for its answers.
+/// The helper at `at` (RUNNING's), started if it isn't running, or isn't as the settings say now: where to write to it, who's
+/// waiting for its answers, and whether they're no longer read.
 fn helper(at: usize) -> Result<Reached, String> {
     let sandboxed = crate::sandbox::wanted(Helper::Fetch);
     let ready = || -> Result<Option<Reached>, String> {
@@ -265,7 +266,7 @@ fn helper(at: usize) -> Result<Reached, String> {
         if slot.as_mut().is_some_and(|r| r.sandboxed != sandboxed || r.unheard.load(std::sync::atomic::Ordering::Acquire) || r.child.try_wait().is_some()) {
             stop(slot);
         }
-        Ok(slot.as_ref().map(|r| (r.to.clone(), r.waiting.clone())))
+        Ok(slot.as_ref().map(|r| (r.to.clone(), r.waiting.clone(), r.unheard.clone())))
     };
     if let Some(running) = ready()? {
         return Ok(running);
@@ -276,7 +277,7 @@ fn helper(at: usize) -> Result<Reached, String> {
         return Ok(running);
     }
     let r = start(sandboxed, at == 1)?;
-    let running = (r.to.clone(), r.waiting.clone());
+    let running = (r.to.clone(), r.waiting.clone(), r.unheard.clone());
     let mut all = RUNNING.lock().map_err(|_| "the fetcher")?;
     stop(&mut all[at]);
     all[at] = Some(r);
@@ -325,19 +326,22 @@ fn start(sandboxed: bool, proxied: bool) -> Result<Running, String> {
         None => command,
     }
     .spawn()?;
-    let (Some(mut to), Some(from)) = (child.stdin.take(), child.stdout.take()) else { return Err("the fetcher: no pipes".into()) };
+    let (Some(to), Some(from)) = (child.stdin.take(), child.stdout.take()) else { return Err("the fetcher: no pipes".into()) };
+    let to = Mouth::new(to, "the fetcher")?;
     let mut said = format!("agent {}\n", agent());
     if brokered {
         said.push_str("brokered\n");
     }
-    to.write_all(said.as_bytes()).map_err(|e| e.to_string())?;
-    let (to, waiting): (_, Arc<Mutex<Waiting>>) = (Arc::new(Mutex::new(to)), Arc::default());
+    to.say(said);
+    let (to, waiting): (_, Arc<Mutex<Waiting>>) = (Arc::new(to), Arc::default());
     let sockets = brokered.then(|| (child.id(), to.clone()));
     let (answers, unheard) = (waiting.clone(), Arc::new(std::sync::atomic::AtomicBool::new(false)));
     let gone = unheard.clone();
     std::thread::spawn(move || {
         read_answers(from, &answers, sockets);
         gone.store(true, std::sync::atomic::Ordering::Release);
+        // And whoever came between the two: from here on, one that comes sees that nobody's listening.
+        nobody_answers(&answers);
     });
     let how = match (sandboxed, proxied) {
         (true, true) => ", sandboxed, for what goes through the proxy, with sockets from here to it",
@@ -356,22 +360,27 @@ fn to_the_proxy(pid: u32) -> Result<String, String> {
     crate::relay::connected(pid, what)
 }
 
+/// How many connections to the proxy may be being made for a helper at once: far more than it needs.
+pub(crate) const CONNECTING: usize = 128;
+
 /// Hands each answer to whoever's waiting for it, until the helper ends; then whoever's left is told. Brokered (its process id and
 /// its stdin), it's also handed the sockets it asks for, each connected to the proxy.
-fn read_answers(from: File, waiting: &Mutex<Waiting>, brokered: Option<(u32, Arc<Mutex<File>>)>) {
+fn read_answers(from: File, waiting: &Mutex<Waiting>, brokered: Option<(u32, Arc<Mouth>)>) {
     let mut from = BufReader::new(from);
-    let mut line = String::new();
-    loop {
-        line.clear();
-        if from.read_line(&mut line).unwrap_or(0) == 0 {
-            break;
-        }
+    let connecting = Few::new(CONNECTING);
+    // Nothing it says is longer than a line may be: it's no longer listened to then, as for anything else it shouldn't have said.
+    while let Some(Some(line)) = next_line(&mut from) {
         let said = line.trim_end();
         if let Some(asked) = said.strip_prefix("socket ") {
             let Some((pid, to)) = &brokered else { break };
             let (asked, pid, to) = (asked.to_string(), *pid, to.clone());
+            let Some(one) = connecting.another() else {
+                to.say(format!("socket {asked} none\n"));
+                continue;
+            };
             // On a thread of its own: a proxy that's slow to answer holds up only this one.
             std::thread::spawn(move || {
+                let _one = one;
                 let said = match to_the_proxy(pid) {
                     Ok(hex) => format!("socket {asked} {hex}\n"),
                     Err(e) => {
@@ -379,9 +388,7 @@ fn read_answers(from: File, waiting: &Mutex<Waiting>, brokered: Option<(u32, Arc
                         format!("socket {asked} none\n")
                     }
                 };
-                if let Ok(mut to) = to.lock() {
-                    let _ = to.write_all(said.as_bytes()).and_then(|()| to.flush());
-                }
+                to.say(said);
             });
             continue;
         }
@@ -429,6 +436,8 @@ fn read_answers(from: File, waiting: &Mutex<Waiting>, brokered: Option<(u32, Arc
                 if from.read_exact(&mut body).is_err() {
                     break;
                 }
+                // Something out there answered: the internet's there (outage.rs).
+                crate::outage::got_through();
                 Heard::Done(Ok(Got { status, body, width, height }))
             }
             _ => break,
@@ -440,6 +449,11 @@ fn read_answers(from: File, waiting: &Mutex<Waiting>, brokered: Option<(u32, Arc
             let _ = back.send(heard);
         }
     }
+    nobody_answers(waiting);
+}
+
+/// Tells whoever's still waiting that the helper's ended.
+fn nobody_answers(waiting: &Mutex<Waiting>) {
     if let Ok(mut waiting) = waiting.lock() {
         for back in waiting.drain().filter_map(|(_, a)| a.back) {
             let _ = back.send(Heard::Done(Err(format!("{FETCH} ended"))));
@@ -450,6 +464,7 @@ fn read_answers(from: File, waiting: &Mutex<Waiting>, brokered: Option<(u32, Arc
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
 
     /// The helper's answers go to whoever asked; one that says more bytes follow than its fetch may bring isn't believed (nor
     /// read), and the helper's no longer listened to: everyone still waiting is told.
@@ -513,7 +528,7 @@ mod tests {
     #[test]
     fn a_fetch_given_up_on_is_cancelled_in_the_helper() {
         let (reader, writer) = std::io::pipe().unwrap();
-        let (mut said, to) = (File::from(std::os::windows::io::OwnedHandle::from(reader)), Mutex::new(File::from(std::os::windows::io::OwnedHandle::from(writer))));
+        let (mut said, to) = (File::from(std::os::windows::io::OwnedHandle::from(reader)), Mouth::new(File::from(std::os::windows::io::OwnedHandle::from(writer)), "a test").unwrap());
         let waiting: Mutex<Waiting> = Mutex::default();
         let (back, _heard) = channel();
         waiting.lock().unwrap().insert(9, Asked { back: Some(back), most: 10, streamed: 0 });

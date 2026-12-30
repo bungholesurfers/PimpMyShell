@@ -130,11 +130,11 @@ pub(super) fn draw(c: &mut Ctx, img: &mut Img, ms: i64, rows: i32) {
 fn envelopes(img: &mut Img, lay: &Lay, rows: i32, ms: i64, seed: u32) {
     let (w, u) = (lay.w, lay.u);
     img.rect_v(0, 0, w, rows, [30, 20, 70], [8, 6, 24]);
-    let step = (ms / 66) as i32;
+    let gone = show::steps(ms) * u as f32;
     let (ew, eh) = (9 * u, 6 * u);
     for i in 0..10u32 {
-        let x = ((hash2(seed ^ 0xe1, i) % 1000) as i32 * (w + ew) / 1000 + step * u).rem_euclid(w + ew) - ew;
-        let y = ((hash2(seed ^ 0xe2, i) % 1000) as i32 * (rows + eh) / 1000 - step * u / 2).rem_euclid(rows + eh) - eh;
+        let x = ((hash2(seed ^ 0xe1, i) % 1000) as i32 * (w + ew) / 1000 + gone as i32).rem_euclid(w + ew) - ew;
+        let y = ((hash2(seed ^ 0xe2, i) % 1000) as i32 * (rows + eh) / 1000 - (gone / 2.0) as i32).rem_euclid(rows + eh) - eh;
         envelope(img, x, y, ew, eh);
     }
 }

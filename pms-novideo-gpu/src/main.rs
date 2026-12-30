@@ -67,6 +67,10 @@ const PROBE_RAYS: u32 = 3_000_000;
 const PROVEN: f64 = 1.5;
 
 fn main() {
+    // Tried by a version about to be switched to (pms's rehearsal.rs): it's here, and that's all.
+    if std::env::args_os().nth(1).is_some_and(|a| a == "--rehearse") {
+        std::process::exit(61);
+    }
     if let Some(asked) = musical::asked() {
         musical::main(asked);
     }

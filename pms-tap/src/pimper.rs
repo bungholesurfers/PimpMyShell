@@ -21,6 +21,10 @@
 //! back in the set's words (`pimper\tview`). On the console's channel, which comes in on a component cable (`pimper\tinput`), none
 //! of them applies, and they're grayed out, as a menu's items that can't be had were.
 //!
+//! The pin on its title bar, and its maximize key, have it stay: in a window of its own, which is another program's (pms-twaterama's
+//! pimper.rs), started by the daemon where this card was. While there's one for a set, its card stays away
+//! (`crate::screen::in_a_window`).
+//!
 //! Built once, the first time it's wanted, and kept: shown and hidden after that, never built again, the menu's list too (its lines
 //! made as the set first names them, and kept). UI thread only.
 
@@ -125,6 +129,10 @@ thread_local! {
     static HELD: Cell<Option<bool>> = const { Cell::new(None) };
     /// Up by `pimper show`, not by a remote: it stays until `pimper hide`.
     static PINNED: Cell<bool> = const { Cell::new(false) };
+    /// The pointer's on a key that keeps it: the status bar says what that does.
+    static HINTING: Cell<bool> = const { Cell::new(false) };
+    /// It's on hydraulics (pms's shop), as the set last said.
+    static HYDRAULICS: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Which time it's been opened: a look for its picture from an older opening lets it be.
@@ -237,6 +245,8 @@ const REWIND: [&str; 7] = ["...#...#", "..##..##", ".###.###", "########", ".###
 const FORWARD: [&str; 7] = ["#...#...", "##..##..", "###.###.", "########", "###.###.", "##..##..", "#...#..."];
 const SKIP_ON: [&str; 7] = ["#...#...#", "##..##..#", "###.###.#", "#########", "###.###.#", "##..##..#", "#...#...#"];
 const SPEAKER: [&str; 7] = ["...#....", "..##..#.", "####...#", "####.#.#", "####...#", "..##..#.", "...#...."];
+/// A pushpin, lying down as one not pushed in was drawn. (Pushed in, it's the window's: pms-twaterama's pimper.rs.)
+const PIN: [&str; 7] = [".....#...", ".....####", ".....#..#", "######..#", ".....####", ".....####", ".....#..."];
 const MINIMIZE: [&str; 7] = ["......", "......", "......", "......", "......", "######", "######"];
 const MAXIMIZE: [&str; 9] = ["#########", "#########", "#.......#", "#.......#", "#.......#", "#.......#", "#.......#", "#.......#", "#########"];
 const CLOSE: [&str; 7] = ["##....##", ".##..##.", "..####..", "...##...", "..####..", ".##..##.", "##....##"];
@@ -348,10 +358,22 @@ fn build(root: &XamlRoot) -> R<Card> {
     let named = row(&[ui(&icon)?, ui(&title)?])?;
     named.SetHorizontalAlignment(HorizontalAlignment::Left).map_err(w)?;
     let mut caption = Vec::new();
-    // As Windows 9x had them: 16 by 14, minimize and maximize side by side, and two pixels between those and close.
-    for (picture, then, gap) in [(&MINIMIZE[..], Some(closed as fn()), 0.0), (&MAXIMIZE[..], None, 2.0), (&CLOSE[..], Some(closed as fn()), 0.0)] {
-        let k = key(picture, false, (16.0, 14.0), then)?;
+    // As Windows 9x had them: 16 by 14, minimize and maximize side by side, and two pixels between those and close. The pin before
+    // them, by itself. It and maximize keep it, in a window of its own; and say so in the status bar while the pointer's on them.
+    for (picture, then, gap, keeps) in [(&PIN[..], pinned as fn(), 2.0, true), (&MINIMIZE[..], closed as fn(), 0.0, false), (&MAXIMIZE[..], pinned as fn(), 2.0, true), (&CLOSE[..], closed as fn(), 0.0, false)] {
+        let k = key(picture, false, (16.0, 14.0), Some(then))?;
         k.SetMargin(thickness(0.0, 0.0, gap, 0.0)).map_err(w)?;
+        if keeps {
+            for on in [true, false] {
+                let hint = PointerEventHandler::new(move |_, _| crate::guard(|| {
+                    if HINTING.replace(on) != on {
+                        refresh();
+                    }
+                    Ok(())
+                }));
+                if on { ui(&k)?.PointerEntered(&hint).map_err(w)? } else { ui(&k)?.PointerExited(&hint).map_err(w)? };
+            }
+        }
         caption.push(ui(&k)?);
     }
     let keys = row(&caption)?;
@@ -544,7 +566,7 @@ pub(crate) fn follow(root: &XamlRoot, source: &str, status: &pms_screen::Status,
     if PINNED.get() {
         return;
     }
-    if !(up && status.tv_on) {
+    if !(up && status.tv_on) || crate::screen::in_a_window(source) {
         hide();
         return;
     }
@@ -585,8 +607,8 @@ fn show(root: &XamlRoot, source: &str, info: &str, place: impl Fn(f64, f64) -> (
     let opened = CARD.with_borrow_mut(|c| -> R<bool> {
         let c = c.as_mut().ok_or("no card")?;
         if c.source != source {
-            // Another set's: its picture isn't this one's.
-            if !c.source.is_empty() {
+            // Another set's: its picture isn't this one's. (Asked for no more only if this asked: a window of its own may be.)
+            if !c.source.is_empty() && c.popup.IsOpen().unwrap_or(false) {
                 crate::screen::want_preview(&c.source, None);
             }
             c.source = source.to_string();
@@ -606,6 +628,12 @@ fn show(root: &XamlRoot, source: &str, info: &str, place: impl Fn(f64, f64) -> (
             c.popup.SetIsOpen(true).map_err(w)?;
         }
         picture(c)?;
+        // On hydraulics, it hits a few switches as it comes up; and when they're put in.
+        let fitted = !said(info, "hydraulics").is_empty();
+        if fitted && (!was || !HYDRAULICS.replace(fitted)) && let Err(e) = hop(&child, size) {
+            crate::log(format!("moving the Media Pimper as it comes up: {e}"));
+        }
+        HYDRAULICS.set(fitted);
         Ok(!was)
     })?;
     if opened {
@@ -622,6 +650,47 @@ fn show(root: &XamlRoot, source: &str, info: &str, place: impl Fn(f64, f64) -> (
         }
     }
     Ok(())
+}
+
+/// How it goes on its hydraulics: how far down from where it stands (in DIPs), how far round (degrees), and how big, by when in all, `HOPS` of
+/// it. Down; its right side up, and that bounces; its left; all of it, off the ground; and back down.
+const HOPS: f32 = 0.8;
+const HOP: [(f32, f32, f32, f32); 11] = [
+    (0.0, 0.0, 0.0, 1.0),
+    (0.10, 5.0, 0.0, 0.97),
+    (0.17, 0.0, -1.1, 0.985),
+    (0.26, 1.0, -0.7, 0.985),
+    (0.34, 0.0, -1.0, 0.985),
+    (0.42, 0.0, 0.2, 0.985),
+    (0.52, 0.0, 1.1, 0.985),
+    (0.66, 0.0, 0.8, 0.985),
+    (0.78, -8.0, 0.0, 1.0),
+    (0.90, 1.5, 0.0, 0.995),
+    (1.0, 0.0, 0.0, 1.0),
+];
+
+/// A few switches hit: the whole of the window goes with it, by the compositor's hand. Not where Windows' windows don't move.
+fn hop(child: &FrameworkElement, size: windows::Foundation::Size) -> R<()> {
+    let el: UIElement = child.cast().map_err(w)?;
+    let v = ElementCompositionPreview::GetElementVisual(&el).map_err(w)?;
+    let compositor = v.Compositor().map_err(w)?;
+    ElementCompositionPreview::SetIsTranslationEnabled(&el, true).map_err(w)?;
+    // It stands on its bottom edge.
+    v.SetCenterPoint(windows_numerics::Vector3 { X: size.Width / 2.0, Y: size.Height, Z: 0.0 }).map_err(w)?;
+    let quick = compositor.CreateCubicBezierEasingFunction(windows_numerics::Vector2 { X: 0.2, Y: 0.7 }, windows_numerics::Vector2 { X: 0.4, Y: 1.0 }).map_err(w)?;
+    let long = windows::Foundation::TimeSpan { Duration: (f64::from(HOPS) * 1e7) as i64 };
+    let (at, turn, big) = (compositor.CreateVector3KeyFrameAnimation().map_err(w)?, compositor.CreateScalarKeyFrameAnimation().map_err(w)?, compositor.CreateVector3KeyFrameAnimation().map_err(w)?);
+    for (k, down, round, scale) in HOP {
+        at.InsertKeyFrameWithEasingFunction(k, windows_numerics::Vector3 { X: 0.0, Y: down, Z: 0.0 }, &quick).map_err(w)?;
+        turn.InsertKeyFrameWithEasingFunction(k, round, &quick).map_err(w)?;
+        big.InsertKeyFrameWithEasingFunction(k, windows_numerics::Vector3 { X: scale, Y: scale, Z: 1.0 }, &quick).map_err(w)?;
+    }
+    at.SetDuration(long).map_err(w)?;
+    turn.SetDuration(long).map_err(w)?;
+    big.SetDuration(long).map_err(w)?;
+    v.StartAnimation(&HSTRING::from("Translation"), &at).map_err(w)?;
+    v.StartAnimation(&HSTRING::from("RotationAngleInDegrees"), &turn).map_err(w)?;
+    v.StartAnimation(&HSTRING::from("Scale"), &big).map_err(w)
 }
 
 /// The card's words, from what the set says.
@@ -652,7 +721,7 @@ fn words(c: &mut Card, info: &str) -> R<()> {
         None if playing => one("playing"),
         None => one("connecting"),
     };
-    say(&c.state, state)?;
+    say(&c.state, if HINTING.get() { one("pin") } else { state })?;
     // No clock ticking along in it: every change of its words is a layout of the taskbar's XAML (its bit rate changes once a second
     // at the most). A live feed has no length anyway.
     say(&c.rate, if playing { one("rate") } else { "" })?;
@@ -728,6 +797,19 @@ fn stop() {
     refresh();
 }
 
+/// Its pin, or its maximize key: it's to stay, in a window of its own, where this is now; and the remote goes, and this with it.
+fn pinned() {
+    let asked = CARD.with_borrow(|c| -> Option<R<()>> {
+        let c = c.as_ref()?;
+        let at = (c.popup.HorizontalOffset().ok()?, c.popup.VerticalOffset().ok()?);
+        Some(c.popup.XamlRoot().map_err(w).and_then(|root| crate::screen::pin(&c.source, &root, at)))
+    });
+    if let Some(Err(e)) = asked {
+        crate::log(format!("the Media Pimper's card: it couldn't be kept in a window: {e}"));
+    }
+    closed();
+}
+
 /// Its window's keys to close it: the remote goes with it, as the pointer leaving would take them.
 fn closed() {
     if PINNED.get() {
@@ -747,12 +829,12 @@ pub(crate) fn hide() {
     CARD.with_borrow_mut(|c| {
         if let Some(c) = c.as_mut() {
             let _ = c.view.close();
+            // Its picture's wanted no more; but only as it goes, once: it's a window of its own that may be asking after that.
             if c.popup.IsOpen().unwrap_or(false) {
                 let _ = c.popup.SetIsOpen(false);
-            }
-            if !c.source.is_empty() {
                 crate::screen::want_preview(&c.source, None);
             }
+            HINTING.set(false);
             let _ = let_go(c);
             HELD.set(None);
         }
@@ -797,6 +879,14 @@ pub(crate) fn command(args: &[String]) -> R<String> {
             })?;
             Ok("pimper: hidden".into())
         }
+        // Its pin, from here, for the set called that: in a window of its own, where its card is if that's up.
+        Some("window") => {
+            let source = args.get(1).ok_or("pimper window <set>")?.clone();
+            crate::run_on_ui(move |_| {
+                if CARD.with_borrow(|c| c.as_ref().is_some_and(|c| c.source == source)) { pinned() } else { crate::screen::press(&source, pms_screen::Button::PimperWindow) }
+            })
+            .map(|()| "pimper: asked for in a window of its own".into())
+        }
         // Its keys, from here.
         Some("play") => crate::run_on_ui(|_| play()).map(|()| "pimper: playing".into()),
         Some("pause") => crate::run_on_ui(|_| pause()).map(|()| "pimper: paused".into()),
@@ -816,7 +906,7 @@ pub(crate) fn command(args: &[String]) -> R<String> {
                 Ok(with_menu(|m| format!("pimper: the View menu's {}, {:?} lit, {} on{}", if m.open { "open" } else { "shut" }, m.hot, m.picked.map_or(m.on, |p| p.0), if m.enabled { "" } else { ", grayed out" })).unwrap_or_default())
             })?
         }
-        _ => Err("pimper show <set> | hide | play | pause | stop | view open|close|hot <n>|pick <n>".into()),
+        _ => Err("pimper show <set> | hide | window <set> | play | pause | stop | view open|close|hot <n>|pick <n>".into()),
     }
 }
 
@@ -1134,7 +1224,7 @@ mod tests {
 
     #[test]
     fn every_picture_is_one_width_all_the_way_down() {
-        for rows in [&PLAY[..], &PAUSE, &STOP, &SKIP_BACK, &REWIND, &FORWARD, &SKIP_ON, &SPEAKER, &MINIMIZE, &MAXIMIZE, &CLOSE, &DROP, &ICON] {
+        for rows in [&PLAY[..], &PAUSE, &STOP, &SKIP_BACK, &REWIND, &FORWARD, &SKIP_ON, &SPEAKER, &PIN, &MINIMIZE, &MAXIMIZE, &CLOSE, &DROP, &ICON] {
             assert!(rows.iter().all(|r| r.len() == rows[0].len()), "{rows:?}");
         }
     }
@@ -1144,7 +1234,7 @@ mod tests {
         // A key's face is its size less its edge's four pixels (`key`): the title bar's 16 by 14, the transport's 26 by 22, the
         // address bar's arrow 16 by 17.
         let fits = |rows: &[&str], (wide, tall): (f64, f64)| rows[0].len() as f64 <= wide - 4.0 && rows.len() as f64 <= tall - 4.0;
-        for rows in [&MINIMIZE[..], &MAXIMIZE, &CLOSE] {
+        for rows in [&PIN[..], &MINIMIZE, &MAXIMIZE, &CLOSE] {
             assert!(fits(rows, (16.0, 14.0)), "{rows:?}");
         }
         for rows in [&PLAY[..], &PAUSE, &STOP, &SKIP_BACK, &REWIND, &FORWARD, &SKIP_ON] {

@@ -309,7 +309,7 @@ fn fitted(rgb: &[u8], width: usize, height: usize, side: usize) -> (Vec<u8>, usi
 }
 
 /// `rgb`, `side` by `side`, as a PNG: the file that's kept.
-fn png(rgb: &[u8], side: usize) -> Result<Vec<u8>, String> {
+pub(crate) fn png(rgb: &[u8], side: usize) -> Result<Vec<u8>, String> {
     if side == 0 || rgb.len() != side * side * 3 {
         return Err("a picture that isn't the size it says".into());
     }

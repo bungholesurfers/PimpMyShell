@@ -504,7 +504,7 @@ impl Card {
         let tall = f64::from(child.DesiredSize().map_err(w)?.Height);
         let (left, bottom, room) = placed;
         // Only where it's moved: the remote looks at its set twice a second, and this is the taskbar's own thread.
-        let at = (crate::remote::beside(left, remote, WIDTH, room).floor(), (bottom - tall).floor());
+        let at = (crate::remote::beside(left, remote, WIDTH, room).floor(), crate::remote::above(bottom, tall));
         if self.at.replace(at) != at {
             self.popup.SetHorizontalOffset(at.0).map_err(w)?;
             self.popup.SetVerticalOffset(at.1).map_err(w)?;

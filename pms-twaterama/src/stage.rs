@@ -11,8 +11,8 @@
 //!
 //! A TV with no set on the taskbar (a live favorite, played for Twaterama alone) has nowhere to fly from: it comes out of the void
 //! where it goes, from small, far back and nothing, and goes back into it as the rest fly home. In a mosaic, where they're edge to
-//! edge, the focused one is known by a glow about it, over its neighbours, for a few seconds as the focus comes to it; none's
-//! dimmed. Over everything, the logotype as it opens, and over that the bar for the mouse (bar.rs).
+//! edge, and in a grid, the focused one is known by a glow about it, over its neighbours, for a few seconds as the focus comes to
+//! it; none's dimmed. Over everything, the logotype as it opens, and over that the bar for the mouse (bar.rs).
 
 use windows::Foundation::{TimeSpan, TypedEventHandler};
 use windows::System::{DispatcherQueue, DispatcherQueueTimer};
@@ -56,6 +56,10 @@ const WIDE: f32 = 16.0 / 9.0;
 /// where that would take more of the TV than these.
 const INSET: (f32, f32) = (0.3, 0.4);
 
+/// How long it takes to be put away, and brought back, of what it takes to be left and opened: whoever's put it away is on to something
+/// else, and whoever's back has seen it open.
+const BRISK: f32 = 0.6;
+
 /// How much of a TV its reflection shows, at most.
 const MIRROR: f32 = 0.24;
 
@@ -91,7 +95,7 @@ const FADE: Ease = ease(360, (0.4, 0.0, 0.2, 1.0));
 const EMERGE: Ease = ease(700, (0.2, 0.75, 0.25, 1.0));
 const RECEDE: Ease = ease(560, (0.45, 0.0, 0.7, 0.6));
 
-/// The mosaic's glow about the focused TV: up at once, whole for five seconds, gone by ten (ms, from when it comes).
+/// The glow about the focused TV in a mosaic or a grid: up at once, whole for five seconds, gone by ten (ms, from when it comes).
 const GLOW_UP: i64 = 280;
 const GLOW_HELD: i64 = 5_000;
 const GLOW_GONE: i64 = 10_000;
@@ -149,14 +153,14 @@ impl Tv {
     }
 }
 
-/// The glow about the focused TV in a mosaic, over its neighbours, as the mosaic's edge to edge: two of them, so that one can go
+/// The glow about the focused TV in a mosaic or a grid, over its neighbours, as the mosaic's edge to edge: two of them, so that one can go
 /// as the other comes on another TV, in a layer the display's size that keeps them on it.
 struct Ring {
     layer: ContainerVisual,
     rings: [SpriteVisual; 2],
     front: usize,
-    /// The TV it's about, by its number, while it's up.
-    on: Option<u32>,
+    /// The TV it's about, by its number, and in which view, while it's up.
+    on: Option<(u32, View)>,
     /// How far out from the TV's edge it reaches, in pixels.
     reach: f32,
 }
@@ -254,7 +258,7 @@ impl Stage {
         add(&world, &motes)?;
         add(&world, &shelf)?;
         let words = c.CreateContainerVisual().map_err(w)?;
-        // The mosaic's glow, over the TVs and under their names: one picture of a glow about a square, its middle left out, that a
+        // The mosaic's glow and the grid's, over the TVs and under their names: one picture of a glow about a square, its middle left out, that a
         // nine-grid stretches to any TV's size without stretching the glow.
         let unit = display.h / 1080.0;
         let reach = (44.0 * unit).round().max(8.0);
@@ -276,7 +280,7 @@ impl Stage {
             add(&layer, &ring)?;
             rings.push(ring);
         }
-        let rings: [SpriteVisual; 2] = rings.try_into().map_err(|_| "the mosaic's glow")?;
+        let rings: [SpriteVisual; 2] = rings.try_into().map_err(|_| "the glow about a TV")?;
         let ring = Ring { layer, rings, front: 0, on: None, reach };
         for v in [black.cast::<Visual>().map_err(w)?, void.cast().map_err(w)?, world.cast().map_err(w)?, ring.layer.cast().map_err(w)?, words.cast().map_err(w)?] {
             root.Children().map_err(w)?.InsertAtTop(&v).map_err(w)?;
@@ -421,11 +425,21 @@ impl Stage {
 
     /// What TV `id`'s playing is `title` now: said under it, if it's the one with the focus.
     pub fn title(&mut self, id: u32, title: &str) -> R<()> {
+        self.say_of(id, |tv| &mut tv.title, title)
+    }
+
+    /// TV `id` is showing somebody else now: `name`.
+    pub fn rename(&mut self, id: u32, name: &str) -> R<()> {
+        self.say_of(id, |tv| &mut tv.name, name)
+    }
+
+    fn say_of(&mut self, id: u32, what: fn(&mut Tv) -> &mut String, words: &str) -> R<()> {
         let Some(i) = self.tvs.iter().position(|t| t.id == id) else { return Ok(()) };
-        if self.tvs[i].title == title {
+        let what = what(&mut self.tvs[i]);
+        if what == words {
             return Ok(());
         }
-        self.tvs[i].title = title.to_string();
+        *what = words.to_string();
         if i == self.focus && self.label.is_some() {
             self.unname()?;
             self.name(0)?;
@@ -490,10 +504,11 @@ impl Stage {
         Ok(())
     }
 
-    /// Puts TV `tv` at once where its set is on the taskbar.
+    /// Puts TV `tv` at once where its set is on the taskbar, whatever it was on its way to.
     fn sit(&self, tv: &Tv, at: Rect) -> R<()> {
         let (bw, bh) = self.size;
         let (mx, my) = at.middle();
+        still(tv);
         tv.tile.SetOffset(v3(mx - bw / 2.0, my - bh / 2.0, 0.0)).map_err(w)?;
         tv.tile.SetScale(v3(at.w / bw, at.h / bh, 1.0)).map_err(w)?;
         tv.tile.SetRotationAngleInDegrees(0.0).map_err(w)?;
@@ -504,6 +519,45 @@ impl Stage {
     /// focused one outwards (those with no set there out of the void), then the void, and the focused one's name. With no TVs
     /// yet, the void alone, for them to come into.
     pub fn open(&mut self, focus: usize, view: View) -> R<()> {
+        self.up(focus, view, true)
+    }
+
+    /// Puts it all away, as `close` does, but briskly, and to come back (`back`).
+    pub fn put_away(&mut self, done: impl FnMut() + Send + 'static) -> R<()> {
+        self.a.pace.set(BRISK);
+        let put = self.close(done);
+        self.a.pace.set(1.0);
+        put
+    }
+
+    /// Everything comes back up after `put_away`, as it did when it opened, but briskly, and with no logotype. The TVs come from their
+    /// sets, as those are on the taskbar now, and out of the void if they've got there (`landed`); called back on their way, they come
+    /// from wherever they are.
+    pub fn back(&mut self, focus: usize, view: View, landed: bool) -> R<()> {
+        self.unname()?;
+        self.note("", "", 0, 0)?;
+        if landed {
+            for tv in self.tvs.iter().filter(|tv| !tv.void()) {
+                self.sit(tv, tv.from)?;
+            }
+        }
+        self.a.pace.set(BRISK);
+        let up = self.up(focus, view, landed);
+        self.a.pace.set(1.0);
+        self.a.fade(&self.chrome, 1.0, ease(1, (0.3, 0.0, 0.2, 1.0)))?;
+        up
+    }
+
+    /// TV `id`'s set is at `from` on the taskbar now, which it goes home to and comes out from.
+    pub fn placed(&mut self, id: u32, from: Rect) {
+        if let Some(tv) = self.tvs.iter_mut().find(|t| t.id == id && !t.void()) {
+            tv.from = from;
+        }
+    }
+
+    /// What `open` does, and `back`: a TV with no set on the taskbar comes out of the void if it's in it (`from_void`), or else from
+    /// where it is.
+    fn up(&mut self, focus: usize, view: View, from_void: bool) -> R<()> {
         self.focus = focus.min(self.tvs.len().saturating_sub(1));
         self.view = view;
         self.order()?;
@@ -515,7 +569,7 @@ impl Stage {
         for (i, tv) in self.tvs.iter().enumerate() {
             let p = layout::place(self.view, self.display, i, self.focus, n);
             let after = 45 * i.abs_diff(self.focus) as i64;
-            if tv.void() {
+            if tv.void() && from_void {
                 // As the black comes up, so that it's never seen over the desktop.
                 self.emerge(tv, p, after + 250)?;
             } else {
@@ -530,7 +584,8 @@ impl Stage {
         self.bob()?;
         self.walls(700)?;
         self.ring(MOVE, 720)?;
-        self.name(620)
+        // Full screen has no name.
+        if view != View::Full { self.name(620) } else { Ok(()) }
     }
 
     /// The logotype, centred on the display as it opens: `word` under its mark, on a soft dark that has no edge, so that it reads
@@ -591,22 +646,20 @@ impl Stage {
         Ok(())
     }
 
-    /// The mosaic's glow about the focused TV, after `after` ms: as the focus comes to a TV, or the mosaic's come to, it's up at
-    /// once, stays five seconds and fades, gone by ten; the TV moving, it goes with it on `m`. Outside a mosaic, none.
+    /// The glow about the focused TV in a mosaic or a grid, after `after` ms: as the focus comes to a TV, or the view's come to, it's
+    /// up at once, stays five seconds and fades, gone by ten; the TV moving, it goes with it on `m`. In the other views, none.
     fn ring(&mut self, m: Ease, after: i64) -> R<()> {
         let n = self.tvs.len();
-        let wanted = (self.view == View::Mosaic && n > 0).then(|| self.tvs[self.focus.min(n - 1)].id);
-        let Some(id) = wanted else {
+        let Some(r) = layout::ringed(self.view, self.display, self.focus, n) else {
             if self.ring.on.take().is_some() {
                 self.a.fade(&self.ring.rings[self.ring.front], 0.0, ease(220, (0.4, 0.0, 1.0, 1.0)))?;
             }
             return Ok(());
         };
+        let on = (self.tvs[self.focus.min(n - 1)].id, self.view);
         let (d, g) = (self.display, self.ring.reach);
-        let places = layout::mosaic(d, n);
-        let r = places.get(layout::slot(&places, self.focus, self.focus)).copied().unwrap_or(d);
         let (at, size) = (v3(r.x - d.x - g, r.y - d.y - g, 0.0), v2(r.w + 2.0 * g, r.h + 2.0 * g));
-        if self.ring.on == Some(id) {
+        if self.ring.on == Some(on) {
             let front = &self.ring.rings[self.ring.front];
             self.a.to(front, "Offset", at, m)?;
             return self.a.to2(front, "Size", size, m);
@@ -634,7 +687,7 @@ impl Stage {
             a.SetDelayBehavior(AnimationDelayBehavior::SetInitialValueBeforeDelay).map_err(w)?;
         }
         ring.StartAnimation(h!("Opacity"), &a).map_err(w)?;
-        (self.ring.front, self.ring.on) = (back, Some(id));
+        (self.ring.front, self.ring.on) = (back, Some(on));
         Ok(())
     }
 
@@ -649,9 +702,7 @@ impl Stage {
     fn emerge(&self, tv: &Tv, p: Place, after: i64) -> R<()> {
         let (bw, bh) = self.size;
         let from = self.in_void(p);
-        for what in [h!("Offset"), h!("Offset.X"), h!("Offset.Y"), h!("Offset.Z"), h!("Scale"), h!("RotationAngleInDegrees"), h!("Opacity")] {
-            let _ = tv.tile.StopAnimation(what);
-        }
+        still(tv);
         tv.tile.SetOffset(v3(from.x - bw / 2.0, from.y - bh / 2.0, from.z)).map_err(w)?;
         tv.tile.SetScale(v3(from.scale, from.scale, 1.0)).map_err(w)?;
         tv.tile.SetRotationAngleInDegrees(p.turn).map_err(w)?;
@@ -671,9 +722,9 @@ impl Stage {
         self.a.fade(&tv.tile, 0.0, ease(480, (0.4, 0.0, 0.8, 0.6)).after(after))
     }
 
-    /// How much of TV `i`'s halo shows: all of it when it has the focus in the grid or floating, none otherwise.
+    /// How much of TV `i`'s halo shows: all of it when it has the focus, floating, none otherwise.
     fn halo(&self, i: usize) -> f32 {
-        if i == self.focus && matches!(self.view, View::Grid | View::Float) { 1.0 } else { 0.0 }
+        if i == self.focus && self.view == View::Float { 1.0 } else { 0.0 }
     }
 
     /// Floating, every TV but the focused one bobs about its place, each its own slow way, for as long as it's floating; otherwise
@@ -923,7 +974,7 @@ impl Stage {
         self.walls(200)?;
         self.ring(MOVE.after(200), 380)?;
         self.order_soon()?;
-        if had_focus || self.view == View::Mosaic {
+        if had_focus || self.name_moves(self.tvs.len() + 1) {
             self.unname()?;
             if self.view != View::Full {
                 self.name(480)?;
@@ -947,12 +998,18 @@ impl Stage {
         self.bob()?;
         self.walls(0)?;
         self.ring(MOVE, 300)?;
-        // In a mosaic the focused one's place has changed, and its name with it.
-        if (first || self.view == View::Mosaic) && self.view != View::Full {
+        if (first || self.name_moves(self.tvs.len() - 1)) && self.view != View::Full {
             self.unname()?;
             self.name(520)?;
         }
         self.order_soon()
+    }
+
+    /// Whether the focused TV's name has another place now than with `before` of them: in a mosaic the TV itself has, and in a grid
+    /// its bottom row's lower or higher.
+    fn name_moves(&self, before: usize) -> bool {
+        let top = |n: usize| layout::label_top(self.view, self.display, n.max(1));
+        self.view == View::Mosaic || (top(before) - top(self.tvs.len())).abs() >= 1.0
     }
 
     /// Puts the TVs in the order they're drawn in for the focus: the furthest first, the focused one last, over the rest.
@@ -999,8 +1056,7 @@ impl Stage {
         // for a moment.
         if self.view == View::Mosaic {
             let n = self.tvs.len();
-            let places = layout::mosaic(d, n);
-            let r = places.get(layout::slot(&places, self.focus, self.focus)).copied().unwrap_or(d);
+            let r = layout::ringed(View::Mosaic, d, self.focus, n).unwrap_or(d);
             let small = [Line { text: lines[0].text, size: 24.0 * unit, ..lines[0] }, Line { text: lines[1].text, size: 16.0 * unit, ..lines[1] }];
             let (surface, wide, tall) = self.ink.words(&small, r.w * 0.8, 6.0 * unit)?;
             let pad = 12.0 * unit;
@@ -1064,14 +1120,28 @@ impl Stage {
     }
 }
 
-/// The compositor, for its animations.
+/// Whatever's moving `tv`, or fading it, stopped where it is.
+fn still(tv: &Tv) {
+    for what in [h!("Offset"), h!("Offset.X"), h!("Offset.Y"), h!("Offset.Z"), h!("Scale"), h!("RotationAngleInDegrees"), h!("Opacity")] {
+        let _ = tv.tile.StopAnimation(what);
+    }
+}
+
+/// The compositor, for its animations; and how long each takes, of what it says it does (1: all of it), which is less as Twaterama's
+/// put away and brought back.
 pub struct Anim {
     c: Compositor,
+    pace: std::cell::Cell<f32>,
 }
 
 impl Anim {
     pub fn new(c: &Compositor) -> Anim {
-        Anim { c: c.clone() }
+        Anim { c: c.clone(), pace: std::cell::Cell::new(1.0) }
+    }
+
+    /// `n` ms, at its pace now.
+    fn ms(&self, n: i64) -> TimeSpan {
+        ms(((n as f32 * self.pace.get()) as i64).max(1))
     }
 
     pub fn curve(&self, e: Ease) -> R<CompositionEasingFunction> {
@@ -1082,9 +1152,9 @@ impl Anim {
     pub fn to(&self, on: &impl Interface, what: &str, to: Vector3, e: Ease) -> R<()> {
         let a = self.c.CreateVector3KeyFrameAnimation().map_err(w)?;
         a.InsertKeyFrameWithEasingFunction(1.0, to, &self.curve(e)?).map_err(w)?;
-        a.SetDuration(ms(e.ms)).map_err(w)?;
+        a.SetDuration(self.ms(e.ms)).map_err(w)?;
         if e.after > 0 {
-            a.SetDelayTime(ms(e.after)).map_err(w)?;
+            a.SetDelayTime(self.ms(e.after)).map_err(w)?;
             a.SetDelayBehavior(AnimationDelayBehavior::SetInitialValueBeforeDelay).map_err(w)?;
         }
         on.cast::<CompositionObject>().map_err(w)?.StartAnimation(&HSTRING::from(what), &a).map_err(w)
@@ -1094,9 +1164,9 @@ impl Anim {
     pub fn to2(&self, on: &impl Interface, what: &str, to: Vector2, e: Ease) -> R<()> {
         let a = self.c.CreateVector2KeyFrameAnimation().map_err(w)?;
         a.InsertKeyFrameWithEasingFunction(1.0, to, &self.curve(e)?).map_err(w)?;
-        a.SetDuration(ms(e.ms)).map_err(w)?;
+        a.SetDuration(self.ms(e.ms)).map_err(w)?;
         if e.after > 0 {
-            a.SetDelayTime(ms(e.after)).map_err(w)?;
+            a.SetDelayTime(self.ms(e.after)).map_err(w)?;
             a.SetDelayBehavior(AnimationDelayBehavior::SetInitialValueBeforeDelay).map_err(w)?;
         }
         on.cast::<CompositionObject>().map_err(w)?.StartAnimation(&HSTRING::from(what), &a).map_err(w)
@@ -1105,9 +1175,9 @@ impl Anim {
     pub fn to_s(&self, on: &impl Interface, what: &str, to: f32, e: Ease) -> R<()> {
         let a = self.c.CreateScalarKeyFrameAnimation().map_err(w)?;
         a.InsertKeyFrameWithEasingFunction(1.0, to, &self.curve(e)?).map_err(w)?;
-        a.SetDuration(ms(e.ms)).map_err(w)?;
+        a.SetDuration(self.ms(e.ms)).map_err(w)?;
         if e.after > 0 {
-            a.SetDelayTime(ms(e.after)).map_err(w)?;
+            a.SetDelayTime(self.ms(e.after)).map_err(w)?;
             a.SetDelayBehavior(AnimationDelayBehavior::SetInitialValueBeforeDelay).map_err(w)?;
         }
         on.cast::<CompositionObject>().map_err(w)?.StartAnimation(&HSTRING::from(what), &a).map_err(w)
@@ -1159,6 +1229,11 @@ fn narrow(p: &Picture) -> bool {
     p.shape.is_some_and(|s| s < WIDE - 0.01)
 }
 
+/// A surface as it was, for a batch's end to know it by: that's told on the thread that made it, as all of this is.
+struct Was(ICompositionSurface);
+
+unsafe impl Send for Was {}
+
 /// Takes `tv`'s bigger picture away (`high`): it fades out, and the set's own picture back in, as it was before there was one,
 /// filling the TV. Or takes the set's own away, which leaves the TV dark where it showed (and its corner empty).
 fn unshow(a: &Anim, tv: &mut Tv, high: bool) -> R<()> {
@@ -1177,9 +1252,21 @@ fn unshow(a: &Anim, tv: &mut Tv, high: bool) -> R<()> {
         return Ok(());
     }
     tv.has_high = false;
+    let batch = a.c.CreateScopedBatch(CompositionBatchTypes::Animation).map_err(w)?;
     for v in [&tv.high.0, &tv.mirror_high.0] {
         a.fade(v, 0.0, FADE)?;
     }
+    batch.End().map_err(w)?;
+    // Then it's let go of, with the graphics memory that's its: unless there's another there by now.
+    let panes: Vec<_> = [&tv.high.1, &tv.mirror_high.1].into_iter().filter_map(|b| Some((b.clone(), Was(b.Surface().ok()?)))).collect();
+    let _ = batch.Completed(&TypedEventHandler::<IInspectable, CompositionBatchCompletedEventArgs>::new(move |_, _| {
+        for (brush, was) in &panes {
+            if brush.Surface().is_ok_and(|now| now == was.0) {
+                let _ = brush.SetSurface(None::<&ICompositionSurface>);
+            }
+        }
+        Ok(())
+    }));
     for v in [&tv.low.0, &tv.mirror_low.0] {
         a.fade(v, 1.0, FADE)?;
     }

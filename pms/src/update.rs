@@ -35,14 +35,18 @@ pub const RELEASE_FILES: &str = "https://github.com/bungholesurfers/PimpMyShell/
 /// version newer than the running one does a check go on, to the release's manifest (`<tag>/pms-update.json`, its signature,
 /// then the installer).
 pub fn addresses() -> String {
-    crate::lang::update::ADDRESSES.with(&[("stable", &STABLE_URL), ("latest", &RELEASES_PAGE), ("files", &RELEASE_FILES)])
+    crate::lang::update::ADDRESSES.with(&[("stable", &STABLE_URL), ("latest", &RELEASES_PAGE), ("files", &RELEASE_FILES), ("approvals", &format!("{APPROVALS}update/"))])
 }
+
+/// Where the approvals of versions that may install themselves are (package.rs), each `v<version>.sig`.
+const APPROVALS: &str = "https://raw.githubusercontent.com/bungholesurfers/PimpMyShell/main/";
 
 /// The only hosts a request, or a redirect, may go to.
 const HOSTS: [&str; 4] = ["github.com", "raw.githubusercontent.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"];
 const MAX_TAG: u64 = 64;
 const MAX_MANIFEST: u64 = 4096;
-const MAX_SIGNATURE: u64 = 256;
+const MAX_LIST: u64 = 64 * 1024;
+const MAX_SIGNATURE: u64 = signing::MAX_SIGNATURES;
 const MAX_INSTALLER: u64 = 256 * 1024 * 1024;
 
 /// What a check found.
@@ -53,15 +57,23 @@ pub enum Status {
     Available { version: String },
     /// Downloaded and checked, waiting to be run; `sha256` is the manifest's, checked again just before it runs.
     Ready { version: String, path: PathBuf, sha256: String },
+    /// Unpacked beside this one, signed twice, and tried: it's switched to once nobody would notice (switching.rs), or when asked.
+    InPlace { version: String },
     /// This version's installer ran before and PimpMyShell is still older: it didn't take. Rather than install it
     /// again and again, the check stops here and points at the releases page.
     Stuck { version: String },
+    /// It was tried here, and doesn't work: a check by itself leaves it at that, till there's a newer one. `news`: that's just been
+    /// found out, by its rehearsal.
+    NotHere { version: String, news: bool },
 }
 
 /// Whether this copy was installed by the installer (and so can update itself): it runs from
-/// %LOCALAPPDATA%\Programs\PimpMyShell.
+/// %LOCALAPPDATA%\Programs\PimpMyShell, or a version's folder in it.
 pub fn installed() -> bool {
-    let here = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf));
+    if cfg!(feature = "trial") {
+        return true;
+    }
+    let here = crate::versions::Place::here().map(|p| p.base);
     let programs = std::env::var_os("LOCALAPPDATA").map(|l| PathBuf::from(l).join("Programs").join("PimpMyShell"));
     matches!((here, programs), (Some(a), Some(b)) if a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy()))
 }
@@ -79,18 +91,28 @@ pub struct Ask {
     pub force: bool,
     /// The newest release published, rather than the stable tag.
     pub latest: bool,
+    /// A version that's approved for it may be got ready to install itself (`update_itself`), rather than its installer.
+    pub itself: bool,
+    /// This version's on trial: it has to show that it could tell a good release from any other, by its own (`own`).
+    pub own: bool,
 }
 
 /// The check, and (for an installed copy, with `install`) the download. Blocking: call it from a thread of its own.
 /// `progress` hears (done, total) bytes while downloading. Nothing is installed here: `install()` does that, once
-/// the user has said so.
-pub fn check(ask: Ask, progress: &dyn Fn(u64, u64)) -> Result<Status, String> {
+/// the user has said so, or the supervisor, for one that may install itself. `settings`: this copy's, which such a one is tried on.
+pub fn check(ask: Ask, settings: &Path, progress: &dyn Fn(u64, u64)) -> Result<Status, String> {
     let source = Source::new();
     let which = if ask.latest { "latest release's" } else { "stable" };
     let tag = if ask.latest { source.latest()? } else { String::from_utf8(source.fetch(STABLE_URL, MAX_TAG)?).map_err(|_| "the stable tag is not text")? };
     let tag = tag.trim();
     let stable = version::parse(tag).ok_or(format!("the {which} tag {tag:?} is not a version"))?;
     let stable = format!("{}.{}.{}", stable.0, stable.1, stable.2);
+    if ask.own {
+        own(&source).map_err(|e| format!("this version, {}, couldn't check its own release: {e}", version::CURRENT))?;
+        if !ask.latest && version::newer(version::CURRENT, &stable) {
+            return Err(format!("this version, {}, was taken back: stable is {stable}", version::CURRENT));
+        }
+    }
     if !ask.force && !version::newer(&stable, version::CURRENT) {
         return Ok(Status::UpToDate { stable });
     }
@@ -98,7 +120,7 @@ pub fn check(ask: Ask, progress: &dyn Fn(u64, u64)) -> Result<Status, String> {
     let tag = format!("v{stable}");
     let manifest = source.fetch(&release_url(&tag, signing::MANIFEST), MAX_MANIFEST)?;
     let signature = String::from_utf8(source.fetch(&release_url(&tag, signing::SIGNATURE), MAX_SIGNATURE)?).map_err(|_| "the signature is not text")?;
-    let m = signing::verify(&manifest, &signature, signing::PUBLIC_KEYS)?;
+    let m = signing::verify(&manifest, &signature, &keys(signing::PUBLIC_KEYS))?;
     if m.version != stable {
         return Err(format!("the release's manifest is for {}, not {stable}", m.version));
     }
@@ -108,11 +130,168 @@ pub fn check(ask: Ask, progress: &dyn Fn(u64, u64)) -> Result<Status, String> {
     if !ask.install || !installed() {
         return Ok(Status::Available { version: stable });
     }
+    if ask.itself {
+        match in_place(&source, &tag, &stable, settings, progress) {
+            Ok(()) => return Ok(Status::InPlace { version: stable }),
+            Err(Not::Here { why, news }) if ask.automatic => {
+                crate::log(format!("update: {stable} isn't for this PC: {why}"));
+                return Ok(Status::NotHere { version: stable, news });
+            }
+            // The next check does it: there's nothing against it.
+            Err(Not::Now(why)) => return Err(why),
+            // Its installer then, for a click, as ever.
+            Err(Not::Here { why, .. } | Not::Itself(why)) => crate::log(format!("update: {stable} can't install itself: {why}")),
+        }
+    }
     if ask.automatic && tried().as_deref() == Some(stable.as_str()) {
         return Ok(Status::Stuck { version: stable });
     }
-    let path = download(&source, &tag, &m, progress)?;
+    let path = download(&source, &tag, &m.installer, m.size, &m.sha256, progress)?;
     Ok(Status::Ready { version: stable, path, sha256: m.sha256 })
+}
+
+/// The installer's entry in Windows' list of apps (installer/pms.iss's AppId).
+const ENTRY: windows_core::PCWSTR = windows_core::w!(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{7C3E2F4A-9B61-4D8E-A2C5-5E1F0B7D9A36}_is1");
+
+/// Has Windows' list of apps say this version, where it's come by itself: the installer wrote the one it installed. Only an entry
+/// that's there, and says another, is written to.
+pub fn say_version() {
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegGetValueW, RegSetKeyValueW};
+    const NAME: windows_core::PCWSTR = windows_core::w!("DisplayVersion");
+    if cfg!(feature = "trial") || !installed() {
+        return;
+    }
+    let (mut was, mut size) = ([0u16; 64], 128u32);
+    if unsafe { RegGetValueW(HKEY_CURRENT_USER, ENTRY, NAME, RRF_RT_REG_SZ, None, Some(was.as_mut_ptr().cast()), Some(&mut size)) }.is_err() {
+        return;
+    }
+    let value: Vec<u16> = version::CURRENT.encode_utf16().chain([0]).collect();
+    if was.starts_with(&value) {
+        return;
+    }
+    let wrote = unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, ENTRY, NAME, REG_SZ.0, Some(value.as_ptr().cast()), size_of_val(&value[..]) as u32) };
+    if wrote.is_err() {
+        crate::log(format!("update: couldn't tell Windows' list of apps this version (error {})", wrote.0));
+    }
+}
+
+/// The list of the release `version`, if it may install itself: signed, approved and its own. As it was, and as read.
+fn approved(source: &Source, tag: &str, version: &str) -> Result<(Vec<u8>, crate::package::Package), String> {
+    use crate::package;
+    let text = |bytes: Vec<u8>| String::from_utf8(bytes).map_err(|_| "a signature is not text".to_string());
+    let approval = text(source.fetch(&format!("{APPROVALS}{}", package::approval_file(version)), MAX_SIGNATURE).map_err(|e| format!("no approval ({e})"))?)?;
+    let list = source.fetch(&release_url(tag, package::LIST), MAX_LIST)?;
+    let signature = text(source.fetch(&release_url(tag, package::SIGNATURE), MAX_SIGNATURE)?)?;
+    let p = package::verify(&list, &signature, &approval, &keys(signing::PUBLIC_KEYS), &keys(signing::APPROVAL_KEYS))?;
+    if p.version != version {
+        return Err(format!("the package's list is for {}", p.version));
+    }
+    Ok((list, p))
+}
+
+/// Whether this version finds its own release good, everything about it that a newer one would have to show: the manifest, the list and
+/// the approval it came with. One that doesn't would never take another.
+fn own(source: &Source) -> Result<(), String> {
+    let tag = format!("v{}", version::CURRENT);
+    let manifest = source.fetch(&release_url(&tag, signing::MANIFEST), MAX_MANIFEST)?;
+    let signature = String::from_utf8(source.fetch(&release_url(&tag, signing::SIGNATURE), MAX_SIGNATURE)?).map_err(|_| "the signature is not text")?;
+    let m = signing::verify(&manifest, &signature, &keys(signing::PUBLIC_KEYS))?;
+    if m.version != version::CURRENT {
+        return Err(format!("the release's manifest is for {}", m.version));
+    }
+    approved(source, &tag, version::CURRENT).map(drop)
+}
+
+/// How long another of PimpMyShell's programs gets to be done with the versions there are, before it's left for another check.
+const HELD: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Why a version isn't got ready to install itself.
+enum Not {
+    /// It can't, by itself.
+    Itself(String),
+    /// It may well, another time.
+    Now(String),
+    /// It was tried on this PC, and doesn't work here. `news`: that's just been found out for good.
+    Here { why: String, news: bool },
+}
+
+impl From<String> for Not {
+    fn from(why: String) -> Not {
+        Not::Itself(why)
+    }
+}
+
+/// Gets `version` ready to install itself, if it's approved for that and nothing's against it: its list believed only with both
+/// signatures on it (package.rs), the zip only as the list has it, and the whole of it tried before it counts as ready.
+fn in_place(source: &Source, tag: &str, version: &str, settings: &Path, progress: &dyn Fn(u64, u64)) -> Result<(), Not> {
+    use crate::{unpack, versions};
+    let place = versions::Place::here().ok_or("no folder".to_string())?;
+    // All the while: till the file names it, whoever sweeps would take it for one that nothing needs. (A sweep's soon done.)
+    let _held = unpack::Hold::take(&place, HELD).ok_or(Not::Now("the versions there are being seen to by another of PimpMyShell's programs".into()))?;
+    let mut state = place.state_in_time().map_err(Not::Now)?;
+    state.settle(installed_version(&place));
+    if state.refused.iter().any(|r| r == version) {
+        return Err(Not::Here { why: "it was tried, and didn't work here".into(), news: false });
+    }
+    if state.current.as_deref() == Some(version) {
+        return Err("it's the one that should be running, but Windows wouldn't start it".to_string().into());
+    }
+    if !state.takes(version, version::CURRENT) {
+        return Err("this one's still on trial".to_string().into());
+    }
+    // One that's ready already is looked at again all the same: what was approved may have been thought better of.
+    let (list, p) = approved(source, tag, version)?;
+    if state.ready.as_deref() == Some(version) && unpack::is_that(&place.folder(Some(version)), version, &list) {
+        return Ok(());
+    }
+    if p.format != versions::FORMAT {
+        return Err(format!("it goes by a newer way of installing (format {})", p.format).into());
+    }
+    let zip = download(source, tag, &p.zip, p.size, &p.sha256, progress)?;
+    let unpacked = unpack::unpack(&zip, &list, &p, &place);
+    clear(&folder());
+    let dir = unpacked?;
+    let tried = crate::rehearsal::of(&dir, settings);
+    // What the file says now: the trying took a while.
+    let mut state = place.state_in_time().map_err(Not::Now)?;
+    state.settle(installed_version(&place));
+    // It gets a second rehearsal, another time: the PC may have been busy, or going to sleep.
+    let again = state.doubted.take().as_deref() == Some(version);
+    match &tried {
+        Ok(()) => state.ready = Some(version.to_string()),
+        Err(_) if again => state.refuse(version),
+        Err(_) => state.doubted = Some(version.to_string()),
+    }
+    place.save(&state)?;
+    if tried.is_err() {
+        unpack::sweep(&place);
+    }
+    tried.map_err(|e| Not::Here { why: format!("it didn't get through its rehearsal{}: {e}", if again { " again" } else { "" }), news: again })
+}
+
+/// The version of the installed folder's programs, which is this one's unless this one's in a folder of its own: then it's the
+/// supervisor's to say, which settles the file at every start, and what's in the file is newer than it.
+fn installed_version(place: &crate::versions::Place) -> &'static str {
+    let here = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf));
+    if here.as_deref() == Some(&*place.base) { version::CURRENT } else { "0.0.0" }
+}
+
+/// `list`, with a trial build's own keys beside it: only a build made for trying this out has any (`--features trial`).
+fn keys(list: &[&'static str]) -> Vec<&'static str> {
+    #[cfg(feature = "trial")]
+    let list = &[list, signing::TRIAL_KEYS].concat();
+    list.to_vec()
+}
+
+/// Whether new versions would install themselves here, by what `config` says, once it may check by itself: what the first question says
+/// of it.
+pub fn itself_here(config: &crate::config::Config) -> bool {
+    config.update_itself && installed() && can_itself()
+}
+
+/// Whether any version could install itself: this build knows the key that approves them.
+pub fn can_itself() -> bool {
+    !keys(signing::APPROVAL_KEYS).is_empty()
 }
 
 /// The file in the download folder naming the version whose installer last ran.
@@ -126,20 +305,23 @@ pub fn tried() -> Option<String> {
 }
 
 /// Clears away a finished update: once PimpMyShell is the version last installed, or newer, the installer and what
-/// went with it go. The daemon calls it a minute into each run (the installer that started it has exited by then).
-pub fn tidy() {
+/// went with it go. The daemon calls it a minute into each run (the installer that started it has exited by then). True if
+/// that's just happened: the version last installed is this one.
+pub fn tidy() -> bool {
     let dir = folder();
-    if let Ok(v) = std::fs::read_to_string(dir.join(TRIED))
-        && !version::newer(v.trim(), version::CURRENT)
-    {
-        clear(&dir);
+    let Ok(v) = std::fs::read_to_string(dir.join(TRIED)) else { return false };
+    if version::newer(v.trim(), version::CURRENT) {
+        return false;
     }
+    clear(&dir);
+    v.trim() == version::CURRENT
 }
 
 /// Whether `name` is a file the updater puts in its folder: an installer (`pms-setup-*.exe`, `.exe.part` while it
-/// downloads), the log it ran with, `tried.txt`.
+/// downloads), the log it ran with, `tried.txt`; or a version that installs itself (`pms-portable-*.zip`).
 fn ours(name: &str) -> bool {
-    name == TRIED || (name.starts_with("pms-setup-") && [".exe", ".exe.part", ".log"].iter().any(|end| name.ends_with(end)))
+    let named = |start: &str, ends: &[&str]| name.starts_with(start) && ends.iter().any(|end| name.ends_with(end));
+    name == TRIED || named("pms-setup-", &[".exe", ".exe.part", ".log"]) || named("pms-portable-", &[".zip", ".zip.part"])
 }
 
 /// Empties the download folder of the updater's own files (`ours`) and removes it if that leaves it empty. Nothing
@@ -213,17 +395,22 @@ fn folder() -> PathBuf {
     std::env::temp_dir().join("pms-update")
 }
 
-/// Downloads the manifest's installer into %TEMP%\pms-update, checks its size and SHA-256, returns its path.
-fn download(source: &Source, tag: &str, m: &signing::Manifest, progress: &dyn Fn(u64, u64)) -> Result<PathBuf, String> {
+/// Downloads `name`, the installer or the zip a signed list names, into %TEMP%\pms-update, checks its size and SHA-256, returns its
+/// path.
+fn download(source: &Source, tag: &str, name: &str, size: u64, sha256: &str, progress: &dyn Fn(u64, u64)) -> Result<PathBuf, String> {
     use sha2::{Digest, Sha256};
     use std::io::{Read, Write};
     let _one_at_a_time = DownloadLock::take()?;
     let dir = folder();
+    // There already, and nothing wrong with it: a check that comes round again needn't fetch it again.
+    if crate::unpack::is(&dir.join(name), size, sha256).is_ok() {
+        return Ok(dir.join(name));
+    }
     clear(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let part = dir.join(format!("{}.part", m.installer));
-    let path = dir.join(&m.installer);
-    let mut reader = source.open(&release_url(tag, &m.installer), m.size, progress)?;
+    let part = dir.join(format!("{name}.part"));
+    let path = dir.join(name);
+    let mut reader = source.open(&release_url(tag, name), size, progress)?;
     let mut file = std::fs::File::create(&part).map_err(|e| format!("{}: {e}", part.display()))?;
     let mut hash = Sha256::new();
     let (mut done, mut buf) = (0u64, vec![0u8; 64 * 1024]);
@@ -233,21 +420,21 @@ fn download(source: &Source, tag: &str, m: &signing::Manifest, progress: &dyn Fn
             break;
         }
         done += n as u64;
-        if done > m.size {
-            return Err("the installer is larger than its manifest says".into());
+        if done > size {
+            return Err(format!("{name} is larger than its list says"));
         }
         hash.update(&buf[..n]);
         file.write_all(&buf[..n]).map_err(|e| format!("{}: {e}", part.display()))?;
-        progress(done, m.size);
+        progress(done, size);
     }
     file.flush().map_err(|e| e.to_string())?;
     drop(file);
-    if done != m.size {
-        return Err(format!("the installer is {done} bytes, its manifest says {}", m.size));
+    if done != size {
+        return Err(format!("{name} is {done} bytes, its list says {size}"));
     }
-    if signing::hex(&hash.finalize()) != m.sha256 {
+    if signing::hex(&hash.finalize()) != sha256 {
         let _ = std::fs::remove_file(&part);
-        return Err("the installer's SHA-256 is not its manifest's".into());
+        return Err(format!("{name}'s SHA-256 is not its list's"));
     }
     std::fs::rename(&part, &path).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(path)
@@ -355,7 +542,11 @@ impl Source {
             Source::Web => get(url, limit, progress).map(|bytes| Box::new(std::io::Cursor::new(bytes)) as Box<dyn std::io::Read + Send>),
             Source::Folder(dir) => {
                 use std::io::Read;
-                let path = dir.join(url.rsplit('/').next().unwrap_or_default());
+                let mut parts = url.rsplit('/');
+                let (name, tag) = (parts.next().unwrap_or_default(), parts.next().unwrap_or_default());
+                // A release in a folder of its own, by its tag, or the only one there is.
+                let own = dir.join(tag).join(name);
+                let path = if !tag.is_empty() && own.is_file() { own } else { dir.join(name) };
                 let file = std::fs::File::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
                 Ok(Box::new(file.take(limit + 1)))
             }
@@ -437,10 +628,10 @@ mod tests {
 
     #[test]
     fn only_ours_cleared() {
-        for n in ["tried.txt", "pms-setup-0.1.1.exe", "pms-setup-0.1.1.exe.part", "pms-setup-0.1.1.log"] {
+        for n in ["tried.txt", "pms-setup-0.1.1.exe", "pms-setup-0.1.1.exe.part", "pms-setup-0.1.1.log", "pms-portable-0.1.1.zip", "pms-portable-0.1.1.zip.part"] {
             assert!(ours(n), "{n}");
         }
-        for n in ["pms.toml", "setup.exe", "pms-setup-0.1.1.txt", "x-pms-setup-0.1.1.exe", "tried.txt.bak", "pms-setup-0.1.1.exe.lnk"] {
+        for n in ["pms.toml", "setup.exe", "pms-setup-0.1.1.txt", "x-pms-setup-0.1.1.exe", "tried.txt.bak", "pms-setup-0.1.1.exe.lnk", "portable.zip", "pms-portable-0.1.1.7z"] {
             assert!(!ours(n), "{n}");
         }
         let dir = std::env::temp_dir().join(format!("pms-clear-test-{}", std::process::id()));

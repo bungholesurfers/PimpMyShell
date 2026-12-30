@@ -41,13 +41,21 @@ fn w(e: windows_core::Error) -> String {
     e.message()
 }
 
+/// The biggest icon a color's taken from, each way: it's decoded whole, on the taskbar's own thread, into as much memory as its header
+/// says it needs, and whoever sent the notification wrote the header.
+const ICON_MOST: u32 = 1024;
+
 /// What an icon is mostly colored: the hue that the most (and the most vivid) of its opaque pixels share, as a
-/// bright color. Mostly gray icons give a soft white. None if the file isn't a PNG we can read.
+/// bright color. Mostly gray icons give a soft white. None if the file isn't a PNG we can read, or is a bigger picture than an icon is.
 pub fn prominent(path: &str) -> Option<Color> {
     let file = std::fs::File::open(path).ok()?;
     let mut decoder = png::Decoder::new(std::io::BufReader::new(file));
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = decoder.read_info().ok()?;
+    let (width, height) = reader.info().size();
+    if width.max(height) > ICON_MOST {
+        return None;
+    }
     let mut buf = vec![0u8; reader.output_buffer_size()?];
     let info = reader.next_frame(&mut buf).ok()?;
     prominent_in(&buf[..info.buffer_size()], info.color_type.samples(), false)
@@ -303,6 +311,22 @@ pub fn off(ctx: &Ctx) -> R<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pictures_color_is_taken_only_from_one_an_icons_size() {
+        let kept = |name: &str, wide: u32| {
+            let path = std::env::temp_dir().join(format!("pms-ripple-{name}-{}.png", std::process::id()));
+            let mut e = png::Encoder::new(std::fs::File::create(&path).unwrap(), wide, 2);
+            e.set_color(png::ColorType::Rgb);
+            e.write_header().unwrap().write_image_data(&[220, 20, 20].repeat(wide as usize * 2)).unwrap();
+            let color = prominent(&path.to_string_lossy());
+            std::fs::remove_file(&path).unwrap();
+            color
+        };
+        let red = kept("icon", 64).expect("an icon's");
+        assert!(red.R > red.G && red.R > red.B);
+        assert!(kept("wall", ICON_MOST + 1).is_none(), "not decoded");
+    }
 
     #[test]
     fn the_glows_picture_fades_out_from_its_middle_as_its_stops_say() {

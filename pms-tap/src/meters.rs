@@ -640,6 +640,9 @@ fn with_strip<T>(f: impl FnOnce(&mut Strip) -> T) -> Option<T> {
 }
 
 fn clear(ctx: &Ctx) -> R<String> {
+    crate::crab::gone();
+    crate::moth::gone();
+    crate::pixel::gone();
     crate::screen::stop();
     unwatch_scale();
     with_strip(|s| s.meters.iter().filter_map(|m| m.cell.as_ref()).for_each(retire_bars));
@@ -2145,6 +2148,87 @@ pub(crate) fn anchor(kind: &str) -> Option<(f32, usize)> {
     })
 }
 
+/// Where meter `i` is, in taskbar-window DIPs, if it's showing and has been laid out.
+pub(crate) fn cell_rect(i: usize) -> Option<Rect> {
+    STRIP.with(|cell| {
+        let state = cell.try_borrow().ok()?;
+        let s = state.as_ref()?;
+        if !s.shown(&s.fit?).contains(&i) {
+            return None;
+        }
+        let root = &s.meters[i].cell.as_ref()?.root;
+        (root.ActualWidth().ok()? > 0.0).then(|| bounds(&ui(root).ok()?, root.Width().ok()?, root.Height().ok()?).ok())?
+    })
+}
+
+/// The same, for the screen called `source`.
+pub(crate) fn screen_rect(source: &str) -> Option<Rect> {
+    let i = STRIP.with(|cell| cell.try_borrow().ok()?.as_ref()?.meters.iter().position(|m| m.spec.style == Style::Screen && m.spec.source == source))?;
+    cell_rect(i)
+}
+
+/// How busy meter `i` is, 0 to 1 (`load`).
+pub(crate) fn busy_of(i: usize) -> Option<f64> {
+    STRIP.with(|cell| cell.try_borrow().ok()?.as_ref()?.meters.get(i).map(load))
+}
+
+/// The busiest meter that's showing, screens aside.
+pub(crate) fn busiest() -> Option<usize> {
+    STRIP.with(|cell| {
+        let state = cell.try_borrow().ok()?;
+        let s = state.as_ref()?;
+        s.shown(&s.fit?).into_iter().filter(|&i| s.meters[i].spec.style != Style::Screen).max_by(|&a, &b| load(&s.meters[a]).total_cmp(&load(&s.meters[b])))
+    })
+}
+
+/// The meters that are showing and say anything, for the meter reader (crab.rs): which, and where the middle of each is.
+pub(crate) fn readable() -> Vec<(usize, f32)> {
+    let all: Vec<usize> = STRIP.with(|cell| {
+        let state = cell.try_borrow().ok()?;
+        let s = state.as_ref()?;
+        Some(s.shown(&s.fit?).into_iter().filter(|&i| s.meters[i].spec.style != Style::Screen).collect())
+    }).unwrap_or_default();
+    all.into_iter().filter_map(|i| cell_rect(i).map(|r| (i, r.X + r.Width / 2.0))).collect()
+}
+
+/// What meter `i` says, as he'd write it down: its name, and a percentage.
+pub(crate) fn reading(i: usize) -> Option<(String, u32)> {
+    STRIP.with(|cell| {
+        let state = cell.try_borrow().ok()?;
+        let m = state.as_ref()?.meters.get(i)?;
+        let full = match m.spec.style {
+            Style::Pie => m.values.first().copied().unwrap_or(0.0),
+            Style::Cores => m.values.iter().sum::<f64>() / m.values.len().div_ceil(2).max(1) as f64,
+            _ => load(m),
+        };
+        // Not which graphics card it is: he's here for the figures.
+        let name = m.spec.label.split(" · ").next().unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ");
+        (!name.is_empty()).then(|| (name, (full.clamp(0.0, 1.0) * 100.0).round() as u32))
+    })
+}
+
+/// How busy a meter says things are, 0 to 1. A pie's how full something is, and memory's always half full: it's only busy once it's
+/// under pressure.
+fn load(m: &Meter) -> f64 {
+    let v = |i: usize| m.values.get(i).copied().unwrap_or(0.0).clamp(0.0, 1.0);
+    let busy = match m.spec.style {
+        Style::History => {
+            let scale = m.pushed_max.or(m.spec.max).unwrap_or_else(|| m.history.iter().copied().fold(0.0, f64::max) * 1.1).max(1e-9);
+            m.history.back().copied().unwrap_or(0.0) / scale
+        }
+        Style::Bar => v(0),
+        Style::Pie => if v(0) >= m.spec.pressure { v(0) } else { v(0) * 0.1 },
+        // Every thread's, on the whole; or half of the one that's busiest, where one's all that is.
+        Style::Cores => {
+            let each: Vec<f64> = m.values.chunks(2).map(|c| c.iter().sum::<f64>().clamp(0.0, 1.0)).collect();
+            (each.iter().sum::<f64>() / each.len().max(1) as f64).max(each.iter().copied().fold(0.0, f64::max) / 2.0)
+        }
+        Style::Engines => m.values.iter().copied().fold(0.0, f64::max),
+        Style::Screen => 0.0,
+    };
+    busy.clamp(0.0, 1.0)
+}
+
 fn fade(e: &impl Interface, hidden: bool) -> R<()> {
     let v = visual(e)?;
     let c = v.Compositor().map_err(w)?;
@@ -2174,6 +2258,10 @@ pub fn set_hidden(hidden: bool, before: Option<usize>) {
             crate::log(format!("fade meters: {e}"));
         }
     });
+    if hidden {
+        crate::crab::gone();
+        crate::moth::gone();
+    }
 }
 
 /// Called on layout changes: refit to the new free space if needed, then position the strip.
@@ -2290,6 +2378,8 @@ fn zones_after_layout() {
                         crate::log(format!("hover zones: {e}"));
                     }
                 });
+                crate::crab::follow();
+                crate::moth::follow();
             });
         });
     }
@@ -2448,6 +2538,10 @@ pub fn highlight(target: Option<(usize, Option<usize>)>) {
         }
     });
     request_frame();
+    if let Some((i, _)) = target {
+        crate::crab::pointer_on(i);
+        crate::moth::pointer_on(i);
+    }
 }
 
 /// Bars `gone` of meter `i` fall off the bottom: a steep ease-in, a little comical. When they're

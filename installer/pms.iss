@@ -90,6 +90,9 @@ Source: "{#Bin}\pms-novideo.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Bin}\pms-novideo-gpu.exe"; DestDir: "{app}"; Flags: ignoreversion
 ; Twaterama: the TVs shown big over every display, which the daemon starts.
 Source: "{#Bin}\pms-twaterama.exe"; DestDir: "{app}"; Flags: ignoreversion
+; Channel 1's listener, and the notice of what it finds a song's beat with.
+Source: "{#Bin}\pms-ears.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\pms-ears\NOTICE.md"; DestDir: "{app}"; DestName: "pms-ears-NOTICE.md"; Flags: ignoreversion
 Source: "..\pms-pimpbox\COPYING"; DestDir: "{app}"; DestName: "pms-pimpbox-COPYING.txt"; Flags: ignoreversion
 Source: "..\pms-pimpbox\engine\NOTICE.md"; DestDir: "{app}"; DestName: "pms-pimpbox-NOTICE.md"; Flags: ignoreversion
 Source: "..\pms.example.toml"; DestDir: "{app}"; Flags: ignoreversion
@@ -123,13 +126,19 @@ Filename: "{app}\pms.exe"; Parameters: "sandbox off"; Flags: runhidden waituntil
 ; ROCK's data, which the settings fetched and can fetch again: the files it unpacked, by the list it kept of them (rock.rs), its
 ; licence, and what the console noted of the graphics card. Its saved games stay.
 Filename: "{app}\pms.exe"; Parameters: "rock remove"; Flags: runhidden waituntilterminated; RunOnceId: "RockRemove"
+; The versions that came by themselves, each a folder of its own in {app}\versions: each file by the list its version has of them
+; (unpack.rs), and the copy of the settings kept to go back with.
+Filename: "{app}\pms.exe"; Parameters: "versions remove"; Flags: runhidden waituntilterminated; RunOnceId: "VersionsRemove"
 
 [UninstallDelete]
-; What the updater downloads: the last installer it fetched, its log, tried.txt; then the folder, if that emptied it.
+; What the updater downloads: the last installer it fetched, its log, tried.txt, a version that installs itself; then the folder, if
+; that emptied it.
 Type: files; Name: "{%TEMP}\pms-update\pms-setup-*.exe"
 Type: files; Name: "{%TEMP}\pms-update\pms-setup-*.exe.part"
 Type: files; Name: "{%TEMP}\pms-update\pms-setup-*.log"
 Type: files; Name: "{%TEMP}\pms-update\tried.txt"
+Type: files; Name: "{%TEMP}\pms-update\pms-portable-*.zip"
+Type: files; Name: "{%TEMP}\pms-update\pms-portable-*.zip.part"
 Type: dirifempty; Name: "{%TEMP}\pms-update"
 ; The logs and what's noted beside them, each by its exact name (pms_tap::logfile, update.rs, the TAP's tree dump).
 ; The config (pms.toml) and banners.txt stay: the config is yours, and banners.txt names the notification banners
@@ -185,7 +194,11 @@ Type: files; Name: "{localappdata}\PimpMyShell\vidya\poom\wads\demos\play.txt-wr
 Type: dirifempty; Name: "{localappdata}\PimpMyShell\vidya\poom\wads\demos"
 Type: dirifempty; Name: "{localappdata}\PimpMyShell\vidya\poom\wads"
 ; The console's compiled shader, which it compiles again whenever it isn't there: its own files by name, and the folders
-; only if that leaves them empty.
+; only if that leaves them empty. And where it was till 0.1.12.
+Type: files; Name: "{localappdata}\PimpMyShell\vidya\boot\boot-*.vs"
+Type: files; Name: "{localappdata}\PimpMyShell\vidya\boot\boot-*.ps"
+Type: files; Name: "{localappdata}\PimpMyShell\vidya\boot\boot-*-writing"
+Type: dirifempty; Name: "{localappdata}\PimpMyShell\vidya\boot"
 Type: files; Name: "{localappdata}\PimpMyShell\vidya\pimpbox\shaders\boot-*.vs"
 Type: files; Name: "{localappdata}\PimpMyShell\vidya\pimpbox\shaders\boot-*.ps"
 Type: files; Name: "{localappdata}\PimpMyShell\vidya\pimpbox\shaders\boot-*-writing"
@@ -236,12 +249,17 @@ Type: dirifempty; Name: "{localappdata}\PimpMyShell\faces"
 Type: files; Name: "{localappdata}\PimpMyShell\sandbox.txt"
 Type: files; Name: "{localappdata}\PimpMyShell\socks-logins.txt"
 ; The welcome's news already shown, the programs the tray icon was put on the taskbar for, and the logos notifications show:
-; PimpMyShell's, PTV's and the PIMPBOX's. And the pictures in PTV's cards (tray.rs's PTV_ART), all named ptv-.
+; PimpMyShell's, PTV's and the PIMPBOX's. And the pictures in PTV's cards (tray.rs's PTV_ART), all named ptv-, and the crab's.
 Type: files; Name: "{localappdata}\PimpMyShell\news.txt"
 Type: files; Name: "{localappdata}\PimpMyShell\tray-pinned.txt"
 Type: files; Name: "{localappdata}\PimpMyShell\pms-128.png"
 Type: files; Name: "{localappdata}\PimpMyShell\pimpbox-128.png"
 Type: files; Name: "{localappdata}\PimpMyShell\ptv-*.png"
+Type: files; Name: "{localappdata}\PimpMyShell\crab-walk.png"
+Type: files; Name: "{localappdata}\PimpMyShell\one-bug.png"
+Type: files; Name: "{localappdata}\PimpMyShell\upgrayedd.png"
+Type: files; Name: "{localappdata}\PimpMyShell\upgrayedd-plate.png"
+Type: files; Name: "{localappdata}\PimpMyShell\microwave-asked.txt"
 ; How the last run ended (lastrun.rs), the most each of PimpMyShell's programs has held (leaks.rs), and the last crash's record
 ; (crash.rs), beside the logs: the logs' folder goes, if that leaves it empty.
 Type: files; Name: "{localappdata}\PimpMyShell\run.txt"
@@ -269,6 +287,10 @@ Type: dirifempty; Name: "{localappdata}\PimpMyShell\novideo"
 Type: files; Name: "{localappdata}\PimpMyShell\tap\pms_tap*.dll"
 Type: dirifempty; Name: "{localappdata}\PimpMyShell\tap"
 Type: files; Name: "{localappdata}\PimpMyShell\twatch.txt"
+Type: files; Name: "{localappdata}\PimpMyShell\twatch-decoding.txt"
+; That you've been told there's no Streamlink; and a long text you were shown in Notepad (tray.rs).
+Type: files; Name: "{localappdata}\PimpMyShell\streamlink-told.txt"
+Type: files; Name: "{%TEMP}\PimpMyShell, to read.txt"
 Type: files; Name: "{localappdata}\PimpMyShell\settings-page.txt"
 Type: files; Name: "{localappdata}\PimpMyShell\tree.txt"
 Type: files; Name: "{localappdata}\PimpMyShell\update-checked.txt"
@@ -294,6 +316,7 @@ var
   WasRunning: Boolean;
   SettingsWereOpen: Boolean;
   SignInShown: Boolean;
+  AllInPlace: Boolean;
 
 // The notice, in fine print to the left of the buttons, on every page. It's long: it scrolls.
 procedure InitializeWizard();
@@ -412,7 +435,9 @@ begin
       WasRunning := True;
     Sleep(1500);
   end;
-  EndOurs('pmsd.exe');
+  // One that crashed, and is waiting to be started again, has nobody to answer that; but it was running.
+  if EndOurs('pmsd.exe') then
+    WasRunning := True;
   // The command line, which can be a daemon in a console, or anything else that holds its file.
   EndOurs('pms.exe');
   EndOurs('pms-studio.exe');
@@ -426,27 +451,67 @@ begin
   EndOurs('pms-novideo.exe');
   EndOurs('pms-novideo-gpu.exe');
   EndOurs('pms-twaterama.exe');
+  EndOurs('pms-ears.exe');
   if EndOurs('pms-gui.exe') then
     SettingsWereOpen := True;
   Sleep(300);
 end;
 
-// A silent install (an update) skips the finish page: what it stopped is started again, the new one. So are settings
-// that closed themselves to install this, and said so (/SETTINGS=1). With a wizard, an unticked task is switched off.
-procedure CurStepChanged(CurStep: TSetupStep);
+// Whether a file called Name in the program's folder is PimpMyShell's: what [Files] puts there, and what [InstallDelete] takes away.
+// (cargo xtask check has this and those two agree.)
+function IsOurs(Name: String): Boolean;
+begin
+  Result := Pos('|' + Lowercase(Name) + '|',
+    '|pmsd.exe|pms.exe|pms-studio.exe|pms-gui.exe|pms_tap.dll|pms-pimpbox.exe|pms-poom.exe|pms-rock.exe|pms-twatch.exe' +
+    '|pms-fetch.exe|pms-novideo.exe|pms-novideo-gpu.exe|pms-twaterama.exe|pms-ears.exe|pms.example.toml|license.txt|shrikhand-ofl.txt' +
+    '|pms-ears-notice.md|pms-rock-license.md|pms-rock-notice.md|pms-pimpbox-copying.txt|pms-pimpbox-notice.md' +
+    '|pms-poom-copying.txt|pms-poom-notice.md|pms-doom.exe|pms-doom-copying.txt|pms-doom-notice.md|') > 0;
+end;
+
+// Copies what's PimpMyShell's in the folder From (not the folders in it, nor anything else that's there) to the folder Dest.
+// Returns the first file that couldn't be, or nothing.
+function CopyOurs(From, Dest: String): String;
+var
+  Found: TFindRec;
+begin
+  Result := '';
+  if not FindFirst(AddBackslash(From) + '*', Found) then
+    Exit;
+  try
+    repeat
+      if (Found.Attributes and FILE_ATTRIBUTE_DIRECTORY = 0) and IsOurs(Found.Name) then
+        if not CopyFile(AddBackslash(From) + Found.Name, AddBackslash(Dest) + Found.Name, False) then
+        begin
+          Log('Could not copy ' + Found.Name + ' to ' + Dest);
+          if Result = '' then
+            Result := Found.Name;
+        end;
+    until not FindNext(Found);
+  finally
+    FindClose(Found);
+  end;
+end;
+
+// The installed copy's files as they were, for as long as Setup runs: it writes over them one at a time, and one that can't be
+// replaced (something has it open, the disk is full) would leave some of each version.
+function Before(): String;
+begin
+  Result := ExpandConstant('{tmp}\before');
+end;
+
+// Whether the settings are to be opened again: they were open, or closed themselves for this, and said so (/SETTINGS=1).
+function SettingsToo(): Boolean;
+begin
+  Result := SettingsWereOpen or (ExpandConstant('{param:settings|0}') = '1');
+end;
+
+// Starts what was stopped: the daemon, if it was running, and the settings.
+procedure StartAgain();
 var
   Code: Integer;
   Settings: Boolean;
 begin
-  if CurStep <> ssPostInstall then
-    Exit;
-  if not WizardSilent then
-  begin
-    if Upgrading and not WizardIsTaskSelected('autostart') then
-      RegDeleteValue(HKCU, RunKey, 'PimpMyShell');
-    Exit;
-  end;
-  Settings := SettingsWereOpen or (ExpandConstant('{param:settings|0}') = '1');
+  Settings := SettingsToo;
   if WasRunning then
   begin
     ExecAsOriginalUser(ExpandConstant('{app}\pmsd.exe'), '', '', SW_SHOWNORMAL, ewNoWait, Code);
@@ -458,21 +523,69 @@ begin
     ExecAsOriginalUser(ExpandConstant('{app}\pms-gui.exe'), '', '', SW_SHOWNORMAL, ewNoWait, Code);
 end;
 
+// A silent install skips the finish page, so what was stopped is started again here. With a wizard, an unticked task is switched off.
+// Either way, what's installed now is what runs, not a version that came by itself (versions.rs), as it may be older on purpose: the file
+// tells PimpMyShell so, which puts the settings back if a newer one converted them, and takes that version's folder away. Only now, with
+// everything in place: a failed install puts back what ran before.
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep <> ssPostInstall then
+    Exit;
+  AllInPlace := True;
+  if DirExists(ExpandConstant('{app}\versions')) and not SaveStringToFile(ExpandConstant('{app}\versions\installed.txt'), '', False) then
+    DeleteFile(ExpandConstant('{app}\versions\state.txt'));
+  if not WizardSilent then
+  begin
+    if Upgrading and not WizardIsTaskSelected('autostart') then
+      RegDeleteValue(HKCU, RunKey, 'PimpMyShell');
+    Exit;
+  end;
+  StartAgain();
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   StopPimpMyShell();
   Result := '';
+  if not FileExists(ExpandConstant('{app}\pmsd.exe')) then
+    Exit;
+  if not ForceDirectories(Before()) then
+    Result := 'its folder'
+  else
+    Result := CopyOurs(ExpandConstant('{app}'), Before());
+  if Result <> '' then
+  begin
+    // With only some of them kept there'd be nothing whole to put back; and nothing's been replaced yet.
+    DelTree(Before(), True, True, True);
+    Result := 'PimpMyShell was left as it was: Setup could not keep a copy of the installed version (' + Result + ') to go back to if the install fails. Is the disk full, or is something using the file?';
+  end;
 end;
 
-function InitializeUninstall(): Boolean;
+// The last thing Setup does, whatever came of it. An install that failed, or was cancelled, once PimpMyShell had been stopped
+// for it: the version that was there is put back, and started again.
+procedure DeinitializeSetup();
 begin
-  StopPimpMyShell();
-  Result := True;
+  if AllInPlace or not (WasRunning or SettingsToo or DirExists(Before())) then
+    Exit;
+  try
+    if DirExists(Before()) then
+    begin
+      Log('The install did not finish: putting back the version that was there');
+      CopyOurs(Before(), ExpandConstant('{app}'));
+    end;
+    StartAgain();
+  except
+    // Over before it even knew which folder it was for.
+    Log('Nothing started again: ' + GetExceptionMessage);
+  end;
 end;
 
-// The settings can turn starting at sign-in on after the install, and Task Manager can mark it off: both go with the app.
+// Stopped once you've said yes to uninstalling it, and not before. The settings can turn starting at sign-in on after the install, and
+// Task Manager can mark it off: both go with the app.
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
+  if CurUninstallStep = usUninstall then
+    StopPimpMyShell();
   if CurUninstallStep = usPostUninstall then
   begin
     RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'PimpMyShell');

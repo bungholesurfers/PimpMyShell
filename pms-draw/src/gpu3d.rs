@@ -156,10 +156,22 @@ pub enum Step<'a> {
     /// A round spot, `r` across from its middle (`x`, `y`), over everything; a ball's hidden if what's at the pixel its middle's in
     /// is nearer than it is (`hidden`: that pixel, and how far the ball is).
     Spot { x: f32, y: f32, r: f32, col: Rgb, hidden: Option<(usize, usize, f32)>, each: bool },
+    /// Balls by the thousand (dust, snow), each hidden as a `Spot`'s is: a `Step` for each would be megabytes a picture.
+    Balls(Vec<Ball>),
     /// `col` where one outlined face meets another, `t` pixels thick.
     Outline { t: usize, col: Rgb },
     /// A pass over the whole picture.
     Effect(Effect),
+}
+
+/// A ball on a picture: where its middle is, how far across from there, how far off, and its color.
+#[derive(Clone, Copy, Debug)]
+pub struct Ball {
+    pub x: f32,
+    pub y: f32,
+    pub r: f32,
+    pub far: f32,
+    pub col: Rgb,
 }
 
 /// A picture to draw: `rw` by `rh`, twice its `w` by `h` each way, what `steps` ask for over `back`, halved through a fisheye
@@ -691,16 +703,31 @@ struct SheetOn {
 /// Which faces were kept on the device, and lit how: where they are and how many.
 type KeptKey = (usize, usize, KeptLit);
 
-/// Some of them, on the device: which, their corners, how many faces, and which picture they were last in.
+/// Some of them, on the device: which, their corners, how many faces, and which pictures they were handed over for and last in.
 struct Kept {
     key: KeptKey,
     made: ID3D11Buffer,
     n: u32,
+    since: u64,
     last: u64,
+}
+
+impl Kept {
+    fn bytes(&self) -> usize {
+        self.n as usize * 4 * size_of::<Corner>()
+    }
 }
 
 /// How many pictures what's kept can be out of before it's let go (some ten seconds of them).
 const KEPT_FOR: u64 = 600;
+
+/// How many pictures what's kept is kept for at least: lit another way again before that (a light that comes up, or goes down), it's handed over with
+/// what moves, picture by picture, instead of being made anew for each.
+const KEPT_LONG: u64 = 30;
+
+/// How much of what was kept can be let go before the driver's told to let go of it as well (`Gpu::trim`): it keeps the room for the next, hundreds of
+/// MB of it as one place follows another.
+const LET_GO: usize = 64 << 20;
 
 /// How what's kept was lit: the light everywhere, the rest of the light (moon.rs's `Light::key`, or none) and the sheets it was
 /// given, the park's lightmaps (`Ctx::gi`), and whether there are lights that move.
@@ -728,6 +755,8 @@ pub struct Drawing {
     /// Faces that are the same every picture, and how many pictures it's drawn.
     kept: Vec<Kept>,
     pictures: u64,
+    /// How many bytes of what was kept have been let go since the driver was last told to.
+    let_go: usize,
     /// The picture's other corners and spots, written each picture, and how many faces and spots they've room for.
     corners: Option<(ID3D11Buffer, u32)>,
     spots: Option<(ID3D11Buffer, u32)>,
@@ -829,6 +858,7 @@ impl OnCard for Drawing {
                 depth_off: depth_off.ok_or_else(none)?,
                 kept: Vec::new(),
                 pictures: 0,
+                let_go: 0,
                 corners: None,
                 spots: None,
                 order: None,
@@ -861,7 +891,7 @@ impl OnCard for Drawing {
         targets
             + self.maps.as_ref().map_or(0, |(_, _, bytes)| *bytes)
             + self.live.as_ref().map_or(0, |(.., bytes)| *bytes)
-            + self.kept.iter().map(|k| corners(k.n)).sum::<usize>()
+            + self.kept.iter().map(Kept::bytes).sum::<usize>()
             + self.corners.as_ref().map_or(0, |(_, n)| corners(*n))
             + self.spots.as_ref().map_or(0, |(_, n)| *n as usize * size_of::<SpotIn>())
             + self.order.as_ref().map_or(0, |(_, n)| *n as usize * 6 * 4)
@@ -1086,7 +1116,9 @@ impl Drawing {
         self.spotted.clear();
         self.pictures += 1;
         let now = self.pictures;
+        let held: usize = self.kept.iter().map(Kept::bytes).sum();
         self.kept.retain(|k| now - k.last < KEPT_FOR);
+        self.let_go += held - self.kept.iter().map(Kept::bytes).sum::<usize>();
         let given: [bool; SHEETS] = std::array::from_fn(|i| sheets[i].is_some_and(|s| s.w > 0 && s.h > 0 && s.px.len() == s.w * s.h));
         // The sheets that are new to the device: made again where their size is new, and written over where it isn't.
         let mut rewrite: Vec<(usize, &Sheet)> = Vec::new();
@@ -1109,14 +1141,29 @@ impl Drawing {
                     let lit = KeptLit { ambient: ambient.to_bits(), light: ctx.light.map_or(0, |l| l.key()) ^ given_bits, gi: ctx.gi, lamps: ctx.lamps.is_some() };
                     let key = (faces.as_ptr() as usize, faces.len(), lit);
                     let mut at = self.kept.iter().position(|k| (k.key.0, k.key.1) == (key.0, key.1));
+                    if let Some(k) = at.map(|i| &mut self.kept[i]).filter(|k| k.key != key && now - k.since < KEPT_LONG) {
+                        k.last = now;
+                        let first = (self.scratch.len() / 4) as u32;
+                        corners(faces, *ambient, ctx, textures, given, true, &mut self.scratch)?;
+                        passes.push(Pass::Faces { first, n: faces.len() as u32, kept: None, consts: Box::new(draw_consts(cam, *ambient, ctx, rw, rh, job.far)) });
+                        continue;
+                    }
                     if at.is_none_or(|i| self.kept[i].key != key) {
+                        // Here, where a picture's late as it is: most often it's the first of another place.
+                        if self.let_go > LET_GO {
+                            self.gpu.trim();
+                            self.let_go = 0;
+                        }
                         let mut all = Vec::new();
                         corners(faces, *ambient, ctx, textures, given, true, &mut all)?;
                         let made = buffer(self.gpu.device(), std::mem::size_of_val(all.as_slice()) as u32, D3D11_USAGE_IMMUTABLE, D3D11_BIND_VERTEX_BUFFER, 0, Some(as_bytes(&all)))?;
-                        let new = Kept { key, made, n: faces.len() as u32, last: 0 };
+                        let new = Kept { key, made, n: faces.len() as u32, since: now, last: now };
                         // In the place of the same faces lit another way, if it's those.
                         match at {
-                            Some(i) => self.kept[i] = new,
+                            Some(i) => {
+                                self.let_go += self.kept[i].bytes();
+                                self.kept[i] = new;
+                            }
                             None => {
                                 at = Some(self.kept.len());
                                 self.kept.push(new);
@@ -1124,7 +1171,7 @@ impl Drawing {
                         }
                     }
                     if let Some(i) = at {
-                        self.kept[i].last = self.pictures;
+                        self.kept[i].last = now;
                     }
                     passes.push(Pass::Faces { first: 0, n: faces.len() as u32, kept: at, consts: Box::new(draw_consts(cam, *ambient, ctx, rw, rh, job.far)) });
                 }
@@ -1141,6 +1188,12 @@ impl Drawing {
                         Some(Pass::Spots { n, .. }) => *n += 1,
                         _ => passes.push(Pass::Spots { first: self.spotted.len() as u32 - 1, n: 1 }),
                     }
+                }
+                Step::Balls(balls) if balls.is_empty() => {}
+                Step::Balls(balls) => {
+                    wants.zs = true;
+                    passes.push(Pass::Spots { first: self.spotted.len() as u32, n: balls.len() as u32 });
+                    self.spotted.extend(balls.iter().map(|b| SpotIn { mid: [b.x, b.y, b.r, b.far], info: [rgb(b.col), b.x as u32, b.y as u32, 1] }));
                 }
                 Step::Outline { t, col } => passes.push(Pass::Outline(PassConsts { i: [*t as i32, rgb(*col) as i32, 0, 0], ..PassConsts::default() })),
                 Step::Effect(e) => {

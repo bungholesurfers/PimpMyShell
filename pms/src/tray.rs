@@ -27,20 +27,28 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows_core::{HSTRING, PCWSTR, w};
 
+use crate::config::Config;
 use crate::lang::tray as t;
 use crate::log;
 
 /// What the daemon is asked to do.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub enum Command {
     /// Pause (stock taskbar) or resume.
     TogglePause,
+    /// The microwave: out on the taskbar, or away if it's out.
+    Microwave,
+    /// One more TV on the taskbar, or one more Twatch TV.
+    AddTv,
+    AddTwatchTv,
+    /// One of the widgets that ship, taken off the taskbar before: back, by its label.
+    PutBack(String),
     /// Hook explorer again after the watchdog gave up.
     Retry,
     /// Check for a newer version now.
     CheckUpdate,
-    /// Install the downloaded update: the user said yes to it.
-    InstallUpdate,
+    /// Install the version that's downloaded: the user said yes to that one.
+    InstallUpdate(String),
     /// The answer to whether software update may check by itself.
     /// The answer to the update question: None if it was closed without one.
     UpdateConsent(Option<bool>),
@@ -97,6 +105,8 @@ const WM_BALLOON: u32 = WM_APP + 3;
 const WM_KEYS: u32 = WM_APP + 4;
 /// Twaterama's keys, as Windows knows them for this window.
 const RAMA_KEYS: i32 = 1;
+/// The version that's ready was asked for, on its card (`ask_to_install`).
+const WM_INSTALL: u32 = WM_APP + 5;
 /// What Twaterama's keys are to be (`[twatch] twaterama_key`).
 static RAMA_KEYS_ARE: Mutex<String> = Mutex::new(String::new());
 /// The keyboard's "select" on the icon (NIN_SELECT | NINF_KEY), which the bindings lack.
@@ -110,6 +120,11 @@ const ID_REPORT: usize = 50;
 const ID_EXIT: usize = 6;
 const ID_UPDATE: usize = 7;
 const ID_CHECK: usize = 8;
+const ID_MICROWAVE: usize = 9;
+const ID_ADD_TV: usize = 10;
+const ID_ADD_TWATCH: usize = 11;
+/// From here up: the widgets that ship and have been taken off, to put back.
+const ID_PUT_BACK: usize = 100;
 /// Lists the exes whose first start has put the icon on the taskbar, one path a line.
 const PINNED: &str = "tray-pinned.txt";
 
@@ -164,32 +179,33 @@ impl Tray {
     /// Asks whether software update may check GitHub by itself (the first run's question: until it's answered,
     /// nothing is checked); the answer comes back as `Command::UpdateConsent`: OK says yes, *Don't check* says no, and
     /// closing the question says nothing, so that it's asked again at the next start. `latest`: the channel is the latest release's (the
-    /// question shows both channels' addresses, and which this is). On a thread of its own, so the daemon goes on while the question waits.
-    pub fn ask_update_consent(&self, latest: bool) {
+    /// question shows both channels' addresses, and which this is); `itself`: new versions would install themselves, and it says so. On a thread of its own, so the daemon goes on while the question waits.
+    pub fn ask_update_consent(&self, latest: bool, itself: bool) {
         let _ =
-            std::thread::Builder::new().name("update question".into()).spawn(move || queue(Command::UpdateConsent(update_question(latest))));
+            std::thread::Builder::new().name("update question".into()).spawn(move || queue(Command::UpdateConsent(update_question(latest, itself))));
     }
 }
 
 /// The question whether software update may check by itself, waiting for the answer. Closing it (its x, Esc) is no answer:
 /// nothing's kept, nothing's checked, and it's asked again at the next start, as its note says. Where there's no task dialog, a
 /// Yes/No message box (which can't be closed without an answer).
-pub fn update_question(latest: bool) -> Option<bool> {
-    if let Some(pressed) = modern_ask(t::CONSENT_HEADING.t(), t::CONSENT_INTRO.t(), None, &[t::CONSENT_YES.t(), t::CONSENT_NO.t()], None, &[], &consent_details(latest), t::CONSENT_NOTE.t()) {
+pub fn update_question(latest: bool, itself: bool) -> Option<bool> {
+    let (heading, intro, yes) = if itself { (t::ITSELF_HEADING, t::ITSELF_INTRO, t::ITSELF_YES) } else { (t::CONSENT_HEADING, t::CONSENT_INTRO, t::CONSENT_YES) };
+    if let Some(pressed) = modern_ask(heading.t(), intro.t(), None, &[yes.t(), t::CONSENT_NO.t()], None, &[], &consent_details(latest), t::CONSENT_NOTE.t()) {
         return match pressed {
             1 => Some(true),
             2 => Some(false),
             _ => None,
         };
     }
-    let content = consent_text(latest);
-    match task_dialog(t::CONSENT_HEADING.t(), &content, &[(NO_CHECKS, t::CONSENT_NO.t())], true, IDOK.0, true) {
+    let content = consent_text(latest, itself);
+    match task_dialog(heading.t(), &content, &[(NO_CHECKS, t::CONSENT_NO.t())], true, IDOK.0, true) {
         Ok(pressed) if pressed == IDOK.0 => Some(true),
         Ok(pressed) if pressed == NO_CHECKS => Some(false),
         Ok(_) => None,
         Err(e) => {
             log(format!("tray: no task dialog ({e}); a message box instead"));
-            Some(message_box(&format!("{}\n\n{}", consent_text(latest), t::CONSENT_ASK.t()), true))
+            Some(message_box(&format!("{content}\n\n{}", if itself { t::ITSELF_ASK } else { t::CONSENT_ASK }.t()), true))
         }
     }
 }
@@ -345,10 +361,10 @@ fn consent_details(latest: bool) -> Vec<(String, String)> {
 }
 
 /// The same, in words only, for where there's no window to group them in.
-fn consent_text(latest: bool) -> String {
+fn consent_text(latest: bool, itself: bool) -> String {
     let (stable, releases, files) = (crate::update::STABLE_URL, crate::update::RELEASES_PAGE, crate::update::RELEASE_FILES);
     let on = if latest { t::CONSENT_ON_LATEST.t() } else { t::CONSENT_ON_STABLE.t() };
-    t::CONSENT_TEXT.with(&[("on", &on), ("stable", &stable), ("latest", &releases), ("files", &files)])
+    if itself { t::ITSELF_TEXT } else { t::CONSENT_TEXT }.with(&[("on", &on), ("stable", &stable), ("latest", &releases), ("files", &files)])
 }
 
 /// The question's button that says no.
@@ -534,7 +550,7 @@ pub(crate) fn ptv_logo_file() -> Result<PathBuf, String> {
 
 /// The pictures in PTV's own cards (the TAP's scene.rs: the planets and the ball, as pms-art's space.rs drew them), by the
 /// names the TAP knows them by.
-pub(crate) const PTV_ART: [(&str, &[u8]); 25] = [
+pub(crate) const PTV_ART: [(&str, &[u8]); 26] = [
     ("ptv-mercury.png", include_bytes!("../../assets/toast/ptv-mercury.png")),
     ("ptv-venus.png", include_bytes!("../../assets/toast/ptv-venus.png")),
     ("ptv-mars.png", include_bytes!("../../assets/toast/ptv-mars.png")),
@@ -560,16 +576,43 @@ pub(crate) const PTV_ART: [(&str, &[u8]); 25] = [
     ("ptv-ball-13.png", include_bytes!("../../assets/toast/ptv-ball-13.png")),
     ("ptv-ball-14.png", include_bytes!("../../assets/toast/ptv-ball-14.png")),
     ("ptv-ball-15.png", include_bytes!("../../assets/toast/ptv-ball-15.png")),
+    ("ptv-station.png", include_bytes!("../../assets/toast/ptv-station.png")),
 ];
 
 /// Puts those pictures in %LOCALAPPDATA%\PimpMyShell, where the TAP shows them from: each only if it isn't there as it
 /// should be. A card that's short of one is still a card, without it.
 pub(crate) fn ptv_art() {
+    lay_out(&PTV_ART);
+}
+
+/// Channel 3's crab, in every pose he has out on the taskbar (pms-art's crab.rs draws it, pms-tap's shows it).
+pub(crate) fn crab_art() {
+    lay_out(&[("crab-walk.png", include_bytes!("../../assets/toast/crab-walk.png"))]);
+}
+
+/// The meter reader, from there too (pms-art's reader.rs draws him, pms-tap's crab.rs walks him).
+pub(crate) fn reader_art() {
+    lay_out(&[("reader-walk.png", include_bytes!("../../assets/toast/reader-walk.png"))]);
+}
+
+/// The moth that's sold on H$N, in every pose it has out on the taskbar (pms-art's moth.rs draws it, pms-tap's shows it).
+pub(crate) fn bug_art() {
+    lay_out(&[("one-bug.png", include_bytes!("../../assets/toast/one-bug.png"))]);
+}
+
+/// Upgrayedd and his plate, as files, for his card (pms-art's upgrayedd.rs draws them).
+pub(crate) fn upgrayedd_art() -> [PathBuf; 2] {
+    const ART: [(&str, &[u8]); 2] = [("upgrayedd.png", include_bytes!("../../assets/toast/upgrayedd.png")), ("upgrayedd-plate.png", include_bytes!("../../assets/toast/upgrayedd-plate.png"))];
+    lay_out(&ART);
+    ART.map(|(name, _)| pms_tap::data_dir().join(name))
+}
+
+fn lay_out(art: &[(&str, &[u8])]) {
     let dir = pms_tap::data_dir();
     let _ = std::fs::create_dir_all(&dir);
-    for (name, bytes) in PTV_ART {
+    for (name, bytes) in art {
         let file = dir.join(name);
-        if std::fs::read(&file).ok().as_deref() != Some(bytes)
+        if std::fs::read(&file).ok().as_deref() != Some(*bytes)
             && let Err(e) = std::fs::write(&file, bytes)
         {
             crate::log(format!("{}: {e}", file.display()));
@@ -607,7 +650,7 @@ fn shared() -> &'static Shared {
     SHARED.get().expect("tray started")
 }
 
-/// The keys that open Twaterama from anywhere and leave it, as the settings have them (`[twatch] twaterama_key`): registered
+/// The keys that open Twaterama from anywhere, put it away and bring it back, as the settings have them (`[twatch] twaterama_key`): registered
 /// again by the tray's window if they've changed.
 pub(crate) fn twaterama_keys(keys: &str) {
     let Ok(mut kept) = RAMA_KEYS_ARE.lock() else { return };
@@ -809,7 +852,12 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
             register_keys(hwnd);
             LRESULT(0)
         }
-        // Twaterama's keys: whatever's in front, it opens, or it's left. The keys were this process's, so it may come forward.
+        WM_INSTALL => {
+            let offer = shared().state.lock().unwrap().update.clone();
+            take_offer(hwnd, offer);
+            LRESULT(0)
+        }
+        // Twaterama's keys: whatever's in front, it opens, or it's put away or brought back. The keys were this process's, so it may come forward.
         WM_HOTKEY if wparam.0 == RAMA_KEYS as usize => {
             crate::twatch::twaterama();
             LRESULT(0)
@@ -845,6 +893,31 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
     }
 }
 
+/// What can go on the taskbar from the menu: the microwave (`out`: it's there), a TV, a Twatch TV beside one that's there, and what ships
+/// and was taken off (`gone`, by label). `config`: None if the settings don't load.
+fn add_menu(config: Option<&Config>, out: bool, gone: &[String]) -> Option<HMENU> {
+    let menu = unsafe { CreatePopupMenu() }.ok()?;
+    let item = |flags: MENU_ITEM_FLAGS, id: usize, text: &str| {
+        let text = HSTRING::from(text);
+        let _ = unsafe { AppendMenuW(menu, flags, id, &text) };
+    };
+    item(MF_STRING | if out { MF_CHECKED } else { MF_UNCHECKED }, ID_MICROWAVE, t::ADD_MICROWAVE.t());
+    if let Some(config) = config {
+        item(MF_STRING, ID_ADD_TV, if crate::tv::sets(config) == 0 { t::ADD_A_TV.t() } else { t::ADD_ANOTHER_TV.t() });
+        if crate::twatch::has_set(config) {
+            item(MF_STRING, ID_ADD_TWATCH, t::ADD_ANOTHER_TWATCH.t());
+        }
+    }
+    if !gone.is_empty() {
+        item(MF_SEPARATOR, 0, "");
+        for (n, label) in gone.iter().enumerate() {
+            // An & in a label's an &, not a key to press.
+            item(MF_STRING, ID_PUT_BACK + n, &label.replace('&', "&&"));
+        }
+    }
+    Some(menu)
+}
+
 fn menu(hwnd: HWND) {
     let state = shared().state.lock().unwrap().clone();
     let autostart = crate::daemon::autostart(&["status".into()]).is_ok_and(|s| s.starts_with("at logon"));
@@ -866,6 +939,14 @@ fn menu(hwnd: HWND) {
         item(MF_STRING, ID_RETRY, t::RETRY.t());
     } else {
         item(MF_STRING | check(state.paused), ID_PAUSE, t::PAUSE.t());
+    }
+    let config = crate::config::load(&shared().config).ok();
+    let gone = config.as_ref().map(crate::config::taken_off).unwrap_or_default();
+    // This menu's from now on: it goes with it.
+    if state.benched.is_none()
+        && let Some(add) = add_menu(config.as_ref(), crate::microwave::out(), &gone)
+    {
+        item(MF_POPUP, add.0 as usize, t::ADD_WIDGET.t());
     }
     item(MF_STRING | check(autostart), ID_AUTOSTART, t::AUTOSTART.t());
     match &state.update {
@@ -889,6 +970,14 @@ fn menu(hwnd: HWND) {
         ID_SETTINGS => open_settings(),
         ID_PAUSE => queue(Command::TogglePause),
         ID_RETRY => queue(Command::Retry),
+        ID_MICROWAVE => queue(Command::Microwave),
+        ID_ADD_TV => queue(Command::AddTv),
+        ID_ADD_TWATCH => queue(Command::AddTwatchTv),
+        n if n >= ID_PUT_BACK => {
+            if let Some(label) = gone.into_iter().nth(n - ID_PUT_BACK) {
+                queue(Command::PutBack(label));
+            }
+        }
         ID_AUTOSTART => {
             let args = if autostart { vec!["off".to_string()] } else { vec!["on".to_string(), shared().config.display().to_string()] };
             match crate::daemon::autostart(&args) {
@@ -897,20 +986,33 @@ fn menu(hwnd: HWND) {
             }
         }
         ID_CHECK => queue(Command::CheckUpdate),
-        ID_UPDATE => match state.update {
-            Some(Offer { version, ready: true }) => {
-                if confirm_install(hwnd, &version) {
-                    queue(Command::InstallUpdate);
-                }
-            }
-            Some(Offer { version, ready: false }) => spawn("explorer.exe", &[crate::update::release_page(&version).into()]),
-            None => {}
-        },
+        ID_UPDATE => take_offer(hwnd, state.update),
         ID_LOG => spawn("notepad.exe", &[pms_tap::logfile::Log::Daemon.path().into_os_string()]),
         ID_REPORT => queue(Command::SaveReport),
-        ID_EXIT => queue(Command::Exit),
+        ID_EXIT => {
+            crate::stuck::exit_asked();
+            queue(Command::Exit);
+        }
         _ => {}
     }
+}
+
+/// The version there is, picked: installed, once that's been said yes to, or its page, where this copy can't.
+fn take_offer(hwnd: HWND, offer: Option<Offer>) {
+    match offer {
+        Some(Offer { version, ready: true }) => {
+            if confirm_install(hwnd, &version) {
+                queue(Command::InstallUpdate(version));
+            }
+        }
+        Some(Offer { version, ready: false }) => spawn("explorer.exe", &[crate::update::release_page(&version).into()]),
+        None => {}
+    }
+}
+
+/// The same, from its card: asked on the tray's own thread, as the question waits.
+pub(crate) fn ask_to_install() {
+    post(WM_INSTALL);
 }
 
 fn open_settings() {
@@ -939,9 +1041,14 @@ fn spawn(exe: &str, args: &[std::ffi::OsString]) {
 // NotifyIconSettings, holding the exe's path, and shows those whose IsPromoted is 1. The key appears
 // once explorer has seen the icon, so look for it for a while.
 
+const ICONS: PCWSTR = w!(r"Control Panel\NotifyIconSettings");
+
 fn pin() {
     let Ok(exe) = std::env::current_exe() else { return };
     let exe = exe.display().to_string().to_lowercase();
+    // A version that installed itself: what ran before it, a version or the installed one.
+    let place = crate::versions::Place::here();
+    let before = place.filter(|p| Path::new(&exe).parent() != Some(Path::new(&p.base.display().to_string().to_lowercase()))).map(|p| p.folder(p.state().unwrap_or_default().previous.as_deref()).join("pmsd.exe").display().to_string().to_lowercase());
     let list = pms_tap::data_dir().join(PINNED);
     let pinned = std::fs::read_to_string(&list).unwrap_or_default();
     if pinned.lines().any(|l| l == exe) {
@@ -949,7 +1056,7 @@ fn pin() {
     }
     for _ in 0..40 {
         std::thread::sleep(Duration::from_secs(3));
-        match promote(&exe) {
+        match promote(&exe, before.as_deref()) {
             Some(Ok(())) => {
                 let _ = std::fs::create_dir_all(pms_tap::data_dir());
                 let _ = std::fs::write(&list, format!("{pinned}{exe}\n"));
@@ -961,13 +1068,13 @@ fn pin() {
     }
 }
 
-/// Promotes the icon whose key names `exe`, unless the user already chose. None while explorer has no key for it.
-fn promote(exe: &str) -> Option<Result<(), String>> {
+/// The icons explorer keeps, each its key, its exe's path in small letters, and whether it's on the taskbar, if that's been chosen.
+fn icons() -> Result<Vec<(HSTRING, String, Option<u32>)>, String> {
     let mut root = HKEY::default();
-    if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, w!(r"Control Panel\NotifyIconSettings"), Some(0), KEY_READ, &mut root) }.is_err() {
-        return Some(Err("no NotifyIconSettings".into()));
+    if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, ICONS, Some(0), KEY_READ, &mut root) }.is_err() {
+        return Err("no NotifyIconSettings".into());
     }
-    let mut result = None;
+    let mut found = Vec::new();
     for i in 0.. {
         let mut name = [0u16; 64];
         let mut len = name.len() as u32;
@@ -982,27 +1089,92 @@ fn promote(exe: &str) -> Option<Result<(), String>> {
             continue;
         }
         let path = String::from_utf16_lossy(&path[..(size as usize / 2).saturating_sub(1)]).to_lowercase();
-        if path != exe {
-            continue;
-        }
-        let mut promoted = 0u32;
-        let mut dsize = 4u32;
-        let chose = unsafe { RegGetValueW(root, &sub, w!("IsPromoted"), RRF_RT_REG_DWORD, None, Some((&mut promoted as *mut u32).cast()), Some(&mut dsize)) }.is_ok();
-        result = Some(if chose {
-            Ok(())
-        } else {
-            let one = 1u32.to_le_bytes();
-            unsafe { RegSetKeyValueW(root, &sub, w!("IsPromoted"), REG_DWORD.0, Some(one.as_ptr().cast()), 4) }.ok().map_err(|e| e.to_string())
-        });
-        break;
+        let (mut promoted, mut size) = (0u32, 4u32);
+        let chose = unsafe { RegGetValueW(root, &sub, w!("IsPromoted"), RRF_RT_REG_DWORD, None, Some((&mut promoted as *mut u32).cast()), Some(&mut size)) }.is_ok();
+        found.push((sub, path, chose.then_some(promoted)));
     }
     let _ = unsafe { RegCloseKey(root) };
-    result
+    Ok(found)
+}
+
+/// What a new icon of `exe`'s starts as, where nobody's chosen: on the taskbar; or, for a version that installed itself, as the one
+/// that ran before it was, `before` being its exe. Windows goes by the exe's path, so it takes each version for another program.
+fn starts_as(icons: &[(HSTRING, String, Option<u32>)], before: Option<&str>) -> u32 {
+    before.and_then(|b| icons.iter().find(|(_, path, _)| path == b)?.2).unwrap_or(1)
+}
+
+/// Puts the icon whose key names `exe` on the taskbar, or leaves it off as `before`'s was, unless the user already chose. None while
+/// explorer has no key for it.
+fn promote(exe: &str, before: Option<&str>) -> Option<Result<(), String>> {
+    let icons = match icons() {
+        Ok(icons) => icons,
+        Err(e) => return Some(Err(e)),
+    };
+    let (sub, _, chose) = icons.iter().find(|(_, path, _)| path == exe)?;
+    if chose.is_some() {
+        return Some(Ok(()));
+    }
+    let value = starts_as(&icons, before).to_le_bytes();
+    let key = HSTRING::from(format!("{}\\{sub}", unsafe { ICONS.display() }));
+    Some(unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, &key, w!("IsPromoted"), REG_DWORD.0, Some(value.as_ptr().cast()), 4) }.ok().map_err(|e| e.to_string()))
+}
+
+/// Takes away what explorer keeps of the icons of versions that are gone, under `versions`, the folder they were in: Windows' settings
+/// would list a PimpMyShell for each.
+pub fn forget_icons(versions: &Path) {
+    let folder = format!("{}\\", versions.display()).to_lowercase();
+    for (sub, path, _) in icons().unwrap_or_default() {
+        if path.starts_with(&folder) && path.ends_with("\\pmsd.exe") && matches!(Path::new(&path).try_exists(), Ok(false)) {
+            let key = HSTRING::from(format!("{}\\{sub}", unsafe { ICONS.display() }));
+            let _ = unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, &key) };
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::Win32::UI::WindowsAndMessaging::{GetMenuItemCount, GetMenuItemID, GetMenuStringW, MF_BYPOSITION};
+
+    #[test]
+    fn a_new_versions_icon_is_where_the_last_ones_was() {
+        let icon = |path: &str, chose| (HSTRING::from("1"), path.to_string(), chose);
+        let icons = [icon("c:\\pms\\pmsd.exe", Some(0)), icon("c:\\pms\\versions\\0.1.14\\pmsd.exe", Some(1)), icon("c:\\other.exe", None)];
+        assert_eq!(starts_as(&icons, None), 1);
+        assert_eq!(starts_as(&icons, Some("c:\\pms\\pmsd.exe")), 0);
+        assert_eq!(starts_as(&icons, Some("c:\\pms\\versions\\0.1.14\\pmsd.exe")), 1);
+        // One that never had an icon, or nobody chose for: as any new one.
+        assert_eq!(starts_as(&icons, Some("c:\\other.exe")), 1);
+        assert_eq!(starts_as(&icons, Some("c:\\gone.exe")), 1);
+    }
+
+    #[test]
+    fn what_can_go_on_the_taskbar_is_in_the_menu() {
+        let items = |config: Option<&Config>, gone: &[String]| -> Vec<(u32, String)> {
+            let menu = add_menu(config, false, gone).unwrap();
+            let all = (0..unsafe { GetMenuItemCount(Some(menu)) })
+                .map(|at| {
+                    let mut text = [0u16; 128];
+                    let n = unsafe { GetMenuStringW(menu, at as u32, Some(&mut text), MF_BYPOSITION) } as usize;
+                    (unsafe { GetMenuItemID(menu, at) }, String::from_utf16_lossy(&text[..n]))
+                })
+                .collect();
+            let _ = unsafe { DestroyMenu(menu) };
+            all
+        };
+        let ids = |all: &[(u32, String)]| all.iter().map(|(id, _)| *id as usize).collect::<Vec<_>>();
+        // As it ships: a TV's there, no Twatch TV, and nothing's gone.
+        let mut config = crate::config::parse(crate::config::EXAMPLE).unwrap();
+        assert_eq!(ids(&items(Some(&config), &[])), [ID_MICROWAVE, ID_ADD_TV]);
+        // Two taken off, in the order they ship in, each by its name; and settings that don't load have only what isn't in them.
+        config.meters.retain(|m| m.label != "RAM" && m.label != "GPU");
+        let gone = crate::config::taken_off(&config);
+        let all = items(Some(&config), &gone);
+        assert_eq!(ids(&all), [ID_MICROWAVE, ID_ADD_TV, 0, ID_PUT_BACK, ID_PUT_BACK + 1]);
+        assert_eq!((all[3].1.as_str(), all[4].1.as_str()), ("RAM", "GPU"));
+        assert_eq!(items(Some(&config), &["R&D".into()])[3].1, "R&&D");
+        assert_eq!(ids(&items(None, &[])), [ID_MICROWAVE]);
+    }
     use windows::Win32::UI::Input::KeyboardAndMouse::{MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN};
 
     #[test]

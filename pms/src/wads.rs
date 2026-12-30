@@ -88,14 +88,19 @@ fn first_there(places: [PathBuf; 3]) -> PathBuf {
     places.iter().find(|p| p.is_dir()).unwrap_or(&places[0]).clone()
 }
 
-/// Where the console keeps its boot animation's shader compiled, so that it's only compiled once: its own folder among the
-/// games', beside its game program's. With the console's home put somewhere else, it's inside that, and never beside it:
-/// what's beside a folder somebody chose isn't ours.
+/// Where the console keeps its boot animation's compiled shader: a folder of its own that the TVs' studio may not write in (studio.rs's
+/// `let_in`), as the console's in no sandbox and loads what's there. With the console's home put somewhere else, it's inside that, never
+/// beside it.
 pub fn shaders() -> PathBuf {
     match elsewhere() {
         Some(home) => home.join("shaders"),
-        None => vidya().join("pimpbox").join("shaders"),
+        None => vidya().join("boot"),
     }
+}
+
+/// Where the PIMPBOX's achievements are kept: in its folder among the games', or the console's home put somewhere else.
+pub fn achievements() -> PathBuf {
+    elsewhere().unwrap_or_else(|| vidya().join("pimpbox")).join("achievements.toml")
 }
 
 /// Whether a file in that folder is one the console put there, by its name: a compiled stage of its shader, or one that
@@ -190,6 +195,8 @@ pub fn move_old() {
     move_into(&local().join("poom"), &home());
     move_into(&local().join("doom"), &home());
     move_into(&local().join("wads"), &home().join("wads"));
+    // The console's compiled shaders used to be here: they're made again in `shaders()` rather than moved.
+    let _ = clear_shaders_in(&vidya().join("pimpbox").join("shaders"));
 }
 
 /// Everything in `from` into `to`, unless something by its name is there already; then `from`, if that's left it empty.

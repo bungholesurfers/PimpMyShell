@@ -3,7 +3,7 @@
 //!
 //! Its items are the weather service's bulletins while there are any, in their order, round and round, as nothing else went along
 //! a weather channel's crawl while one was out. Otherwise each pass round is the forecast's own first (that it's made up, while it
-//! is; what it's like where you are), and then all the rest, the cable company's ads, the hood's news and THC's own, shuffled anew
+//! is; what it's like where you are; when the space station goes over), and then all the rest, the cable company's ads, the hood's news and THC's own, shuffled anew
 //! each pass by hashes of the pass and of the run's `deal` (picked by the set as its forecast comes on, and given to its feed), and
 //! never the same one twice running.
 //!
@@ -15,7 +15,7 @@
 use crate::lang::thc as t;
 use crate::weather::{Sky, Units, Weather};
 
-use super::feed::{deg, sky_name};
+use super::feed::{compass, deg, over_when, sky_name};
 use super::{hash2, W};
 
 /// How long the set's crawl takes to move a pixel, in ms; a letter's four of them.
@@ -103,7 +103,14 @@ impl Crawl {
                     heads.push(t::MADE_UP.t().to_string());
                     heads.push(place_line(t::HOOD.t(), 69, Units::Imperial, Sky::Rain, true));
                 }
-                Some(w) => heads.extend(w.current.as_ref().map(|c| place_line(&w.place, c.temp, w.units, c.sky, c.day))),
+                Some(w) => {
+                    heads.extend(w.current.as_ref().map(|c| place_line(&w.place, c.temp, w.units, c.sky, c.day)));
+                    // The space station's going over: when, and which way to look.
+                    heads.extend(w.over.map(|(p, said)| {
+                        let line = if p.clouded(w) == Some(true) { t::OVER_LINE_CLOUDED } else { t::OVER_LINE };
+                        line.with(&[("when", &over_when(w, p.begins, said)), ("way", &compass(p.from.round() as u16)), ("n", &p.minutes())])
+                    }));
+                }
             }
             let n = heads.len();
             heads.extend(ITEMS.iter().map(|id| id.t().to_string()));
@@ -233,7 +240,7 @@ mod tests {
         }
         assert_ne!(crawl.order(1, 0), crawl.order(2, 0), "another run, another order");
         // With no place's weather to lead, the rest never repeats across a pass either.
-        let bare = Crawl::new(Some(&Weather { alerts: Vec::new(), current: None, ..Weather::fixture() }));
+        let bare = Crawl::new(Some(&Weather { alerts: Vec::new(), current: None, over: None, ..Weather::fixture() }));
         assert_eq!(bare.heads, 0);
         let all: Vec<usize> = (0..60).flat_map(|p| bare.order(7, p)).collect();
         assert!(all.windows(2).all(|w| w[0] != w[1]));

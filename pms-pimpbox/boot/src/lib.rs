@@ -408,7 +408,7 @@ impl Cam {
         let (dx, dz) = (across - self.x - self.pivot.0, along - self.z - self.pivot.1);
         let (rx, rz) = (dx * self.round.1 + dz * self.round.0, dz * self.round.1 - dx * self.round.0);
         let away = rz + self.pivot.1;
-        (away > 0.35).then(|| (CX + (rx + self.pivot.0) * GROUND / away, CY + (1.0 - high) * GROUND / away, away))
+        (away > 0.35).then_some((CX + (rx + self.pivot.0) * GROUND / away, CY + (1.0 - high) * GROUND / away, away))
     }
 }
 

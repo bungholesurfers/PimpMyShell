@@ -156,6 +156,8 @@ enum Pane {
     Hourly,
     Radar,
     Almanac,
+    /// The space station going over, if it's to.
+    Over,
     Hood,
     /// One of the weather service's bulletins.
     Bulletin(usize),
@@ -164,7 +166,7 @@ enum Pane {
 impl Pane {
     fn holds(self) -> i64 {
         match self {
-            Pane::Now | Pane::Week | Pane::Hourly | Pane::Bulletin(_) => 10_000,
+            Pane::Now | Pane::Week | Pane::Hourly | Pane::Over | Pane::Bulletin(_) => 10_000,
             Pane::Radar => 12_000,
             Pane::Local(_) | Pane::Almanac | Pane::Hood => 9_000,
         }
@@ -179,6 +181,7 @@ impl Pane {
             Pane::Hourly => t::RUN_HOURLY,
             Pane::Radar => t::RUN_RADAR,
             Pane::Almanac => t::RUN_ALMANAC,
+            Pane::Over => t::RUN_OVER,
             Pane::Hood => t::RUN_HOOD,
             Pane::Bulletin(_) => t::RUN_ALERT,
         }
@@ -193,6 +196,7 @@ impl Pane {
             Pane::Hourly => t::HOURLY_TITLE,
             Pane::Radar => t::RADAR_TITLE,
             Pane::Almanac => t::ALMANAC_TITLE,
+            Pane::Over => t::OVER_TITLE,
             Pane::Hood => t::HOOD_TITLE,
             Pane::Bulletin(_) => t::BULLETIN_TITLE,
         }
@@ -217,6 +221,9 @@ fn panes(w: &Weather, pages: usize) -> Vec<Pane> {
     }
     if alerts > 0 {
         out.push(Pane::Bulletin(1 % alerts));
+    }
+    if w.over.is_some() {
+        out.push(Pane::Over);
     }
     if !w.daily.is_empty() {
         out.push(Pane::Almanac);
@@ -306,6 +313,7 @@ fn made_up(now: i64) -> Weather {
         alerts: Vec::new(),
         text: periods.iter().map(|(name, text)| Period { name: name.t().to_string(), text: text.t().to_string() }).collect(),
         utc_offset: off,
+        over: None,
     }
 }
 
@@ -328,6 +336,12 @@ fn utc(at: i64) -> SYSTEMTIME {
 /// are there, which needn't be where the PC is.
 fn at_place(at: i64, off: i32) -> SYSTEMTIME {
     utc(at + i64::from(off))
+}
+
+/// The month and the day it was where the PC is at `at`.
+pub(crate) fn day_here(at: i64) -> (u16, u16) {
+    let day = utc(at + i64::from(pc_offset(at)));
+    (day.wMonth, day.wDay)
 }
 
 /// How far the PC's clock is from UTC at `at`, in seconds: where THC's own forecast is, as it's wherever you are.
@@ -414,8 +428,21 @@ fn speed(units: Units, v: u32) -> String {
     })
 }
 
+/// When the station goes over (`Weather::over`), as THC says it where that is: "TONIGHT 7:42 PM".
+pub(super) fn over_when(w: &Weather, at: i64, said: i64) -> String {
+    let day = |at: i64| (at + i64::from(w.utc_offset)).div_euclid(86_400);
+    let hour = at_place(at, w.utc_offset).wHour;
+    let when = match day(at) - day(said) {
+        0 if hour >= 12 => t::TONIGHT.t().to_string(),
+        0 => t::TODAY.t().to_string(),
+        1 => t::TOMORROW.t().to_string(),
+        _ => day_name(at, w.utc_offset),
+    };
+    format!("{when} {}", time_of(at, w.utc_offset, w.units, true))
+}
+
 /// Where the wind's from, as the compass says it.
-fn compass(from: u16) -> String {
+pub(super) fn compass(from: u16) -> String {
     word(t::COMPASS, ((f32::from(from) / 22.5).round() as usize) % 16)
 }
 
@@ -1397,6 +1424,7 @@ impl Feed {
                 }
             }
             Pane::Almanac => self.pane_almanac(&w),
+            Pane::Over => self.pane_over(&w, crate::iss::now().reading.and_then(|r| r.urine)),
             Pane::Hood => self.pane_hood(&w),
             Pane::Bulletin(i) => self.pane_bulletin(&w, i),
         }
@@ -1586,6 +1614,99 @@ impl Feed {
         }
     }
 
+    /// The space station's next pass over the place (iss/passes.rs): when, and its way across the sky there over the houses, as
+    /// somebody would see it who faced where it's highest; which way to look for it, for how long and how high; and how full the
+    /// tank going over is.
+    fn pane_over(&mut self, w: &Weather, tank: Option<f32>) {
+        let Some((pass, said)) = w.over else { return };
+        let clouded = pass.clouded(w);
+        let p = &mut self.next;
+        let when = over_when(w, pass.begins, said);
+        let face = BIG.shrunk_to(&when, PW - 32, 14.0);
+        face.centred(p, &when, PW as i32 / 2, 40, WHITE, Some(SHADOW));
+        // The sky: dark above, a little light left along the ground.
+        let sky = Rect::new(12, 76, PW - 24, 122);
+        let (x0, y0, wide, tall) = (sky.x as i32, sky.y as i32, sky.w as i32, sky.h as i32);
+        p.vgradient(x0, y0, wide, tall, [4, 6, 24], [44, 52, 104]);
+        for i in 0..70 {
+            let (u, v) = (hash2(i, 0x51a7) as f32 / u32::MAX as f32, hash2(i, 0x9e0d) as f32 / u32::MAX as f32);
+            p.blend(x0 + (u * wide as f32) as i32, y0 + (v * v * (tall - 24) as f32) as i32, WHITE, 0.25 + 0.55 * hash2(i, 0x77) as f32 / u32::MAX as f32);
+        }
+        // Its way over: up from where it's first seen, over as high as it gets, and down to where it goes. The top of the picture's
+        // straight up.
+        let ground = y0 + tall - 16;
+        let high = |up: f32| ground as f32 - (up / 90.0) * (tall - 30) as f32;
+        let (left, right) = (x0 as f32 + 44.0, (x0 + wide) as f32 - 44.0);
+        // East's on the right of somebody who faces north, and on the left of one who faces south.
+        let turn = |from: f32| (from - pass.facing + 180.0).rem_euclid(360.0) - 180.0;
+        let rightward = turn(pass.from) <= turn(pass.to);
+        let way = |s: f32| -> (f32, f32) {
+            let along = if rightward { s } else { 1.0 - s };
+            (left + (right - left) * along, high(10.0 + (pass.high - 10.0) * (std::f32::consts::PI * s).sin()))
+        };
+        for i in 0..=240 {
+            // Dots, as a map has a way that's to be gone.
+            if i % 8 < 4 {
+                let (x, y) = way(i as f32 / 240.0);
+                p.blend(x as i32, y as i32, AMBER, 0.9);
+                p.blend(x as i32, y as i32 + 1, AMBER, 0.45);
+            }
+        }
+        let (x, y) = way(0.5);
+        station(p, x as i32, y as i32);
+        // The clouds, if that's how it is.
+        if clouded == Some(true) {
+            for i in 0..26 {
+                let (u, v, r) = (hash2(i, 0xc1) as f32 / u32::MAX as f32, hash2(i, 0xc2) as f32 / u32::MAX as f32, 9 + (hash2(i, 0xc3) % 10) as i32);
+                let (cx, cy) = (x0 + (u * wide as f32) as i32, y0 + 14 + (v * (tall - 54) as f32) as i32);
+                for dy in -r / 2..=r / 2 {
+                    for dx in -r * 2..=r * 2 {
+                        let d = (dx as f32 / (2 * r) as f32).powi(2) + (dy as f32 / (r as f32 / 2.0)).powi(2);
+                        let (x, y) = (cx + dx, cy + dy);
+                        if d < 1.0 && (x0..x0 + wide).contains(&x) && (y0..ground).contains(&y) {
+                            p.blend(x, y, [120, 126, 146], 0.5 * (1.0 - d));
+                        }
+                    }
+                }
+            }
+        }
+        // The houses, black against it, a light on in one or two.
+        for x in 0..wide {
+            let (house, along) = (x / 34, x % 34);
+            let roof = 6 + (hash2(house as u32, 0x4057) % 7) as i32;
+            let up = if along > 27 { 3 } else { roof + (7 - (along - 13).abs() / 2).max(0) };
+            p.rect(x0 + x, y0 + tall - up, 1, up, [6, 8, 18]);
+            if along == 8 && hash2(house as u32, 0x11).is_multiple_of(3) {
+                p.rect(x0 + x, y0 + tall - 7, 3, 3, AMBER);
+            }
+        }
+        p.frame(x0 - 1, y0 - 1, wide + 2, tall + 2, EDGE_DARK);
+        // Which way it comes from and goes, at the ends of its way.
+        let (from, to) = (compass(pass.from.round() as u16), compass(pass.to.round() as u16));
+        let (at_left, at_right) = if rightward { (&from, &to) } else { (&to, &from) };
+        SMALL_BOLD.shadowed(p, at_left, x0 + 6, ground - 22, if rightward { AMBER } else { LABEL }, SHADOW);
+        SMALL_BOLD.right(p, at_right, x0 + wide - 6, ground - 22, if rightward { LABEL } else { AMBER }, Some(SHADOW));
+        // What to do about it, in four columns.
+        let tank = tank.map_or("--".to_string(), |u| format!("{}%", u.round() as i64));
+        let cells = [(t::OVER_LOOK, from.clone()), (t::OVER_FOR, t::OVER_MINUTES.with(&[("n", &pass.minutes())])), (t::OVER_UP, format!("{}°", pass.high.round() as i64)), (t::OVER_TANK, tank)];
+        let column = (PW as i32 - 24) / 4;
+        for (i, (label, value)) in cells.iter().enumerate() {
+            let middle = 12 + column * i as i32 + column / 2;
+            let (face, said, down) = LABEL_TEXT.to_fit(label.t(), column as usize - 6);
+            face.centred(p, &said, middle, 208 + down, LABEL, None);
+            let (face, said, down) = FIGURE.to_fit(value, column as usize - 6);
+            face.centred(p, &said, middle, 224 + down, if i == 0 { AMBER } else { WHITE }, Some(SHADOW));
+        }
+        p.rect(16, 249, PW as i32 - 32, 1, RULE);
+        let verdict = match clouded {
+            Some(true) => t::OVER_CLOUDED,
+            Some(false) => t::OVER_CLEAR,
+            None => t::OVER_UNSAID,
+        };
+        let (face, said, down) = TEXT_BOLD.to_fit(verdict.t(), PW - 32);
+        face.centred(p, &said, PW as i32 / 2, 260 + down, AMBER, None);
+    }
+
     fn pane_hood(&mut self, w: &Weather) {
         let Some(today) = w.daily.first().cloned() else { return };
         // The hood's corners: today's, give or take, as THC makes it out. None of them's a real place.
@@ -1757,6 +1878,21 @@ fn moon_tonight(at: i64) -> (&'static str, f32) {
     (names[((age * 8.0 + 0.5) as usize) % 8].t(), age)
 }
 
+/// The space station, small, with its middle at (`cx`, `cy`): its truss, its wings either side, its modules, and a glint.
+fn station(p: &mut Pic, cx: i32, cy: i32) {
+    for r in (1..10).rev() {
+        for (dx, dy) in [(r, 0), (-r, 0), (0, r), (0, -r)] {
+            p.blend(cx + dx, cy + dy, WHITE, 0.06 * (10 - r) as f32);
+        }
+    }
+    p.rect(cx - 11, cy, 23, 1, [214, 218, 226]);
+    for side in [-11, -7, 6, 10] {
+        p.rect(cx + side, cy - 5, 2, 4, [214, 158, 66]);
+        p.rect(cx + side, cy + 2, 2, 4, [214, 158, 66]);
+    }
+    p.rect(cx - 1, cy - 3, 3, 7, WHITE);
+}
+
 /// The moon, `r` round at (`cx`, `cy`), lit as it is `age` of the way round; its edge smooth.
 fn moon_disc(p: &mut Pic, cx: i32, cy: i32, r: i32, age: f32) {
     let k = (age * std::f32::consts::TAU).cos();
@@ -1843,6 +1979,13 @@ mod tests {
             std::fs::write(dir.join(format!("pane-{i}.rgb")), rgb).unwrap();
             at += pane.holds() + TRANSITION;
         }
+        // The station's again, with nothing in its way and the tank known.
+        let clear = Weather { hourly: w.hourly.iter().map(|h| Hour { sky: Sky::Clear, ..h.clone() }).collect(), ..Weather::fixture() };
+        f.next.px.as_chunks_mut::<4>().0.fill([72, 18, 14, 255]);
+        f.pane_over(&clear, Some(63.0));
+        let rgb: Vec<u8> = f.next.px.chunks(4).flat_map(|p| [p[2], p[1], p[0]]).collect();
+        println!("{} {}", f.next.w, f.next.h);
+        std::fs::write(dir.join("over-clear.rgb"), rgb).unwrap();
     }
 
     #[test]
@@ -1864,14 +2007,31 @@ mod tests {
         let w = Weather::fixture();
         let list = panes(&w, 1);
         assert_eq!(list[0], Pane::Bulletin(0));
-        for p in [Pane::Now, Pane::Local(0), Pane::Week, Pane::Hourly, Pane::Radar, Pane::Almanac, Pane::Hood] {
+        for p in [Pane::Now, Pane::Local(0), Pane::Week, Pane::Hourly, Pane::Radar, Pane::Over, Pane::Almanac, Pane::Hood] {
             assert!(list.contains(&p), "{p:?}");
         }
         let calm = Weather { alerts: Vec::new(), ..Weather::fixture() };
         assert!(!panes(&calm, 1).iter().any(|p| matches!(p, Pane::Bulletin(_))));
         // A place with nothing but the conditions: just those.
-        let bare = Weather { hourly: Vec::new(), daily: Vec::new(), alerts: Vec::new(), text: Vec::new(), ..Weather::fixture() };
+        let bare = Weather { hourly: Vec::new(), daily: Vec::new(), alerts: Vec::new(), text: Vec::new(), over: None, ..Weather::fixture() };
         assert_eq!(panes(&bare, 0), [Pane::Now]);
+        // And the station, if it's to go over it.
+        assert_eq!(panes(&Weather { over: calm.over, ..bare }, 0), [Pane::Now, Pane::Over]);
+    }
+
+    #[test]
+    fn when_it_goes_over_is_said_as_a_day_and_a_time_where_the_place_is() {
+        let w = Weather::fixture();
+        let (pass, noon) = w.over.unwrap();
+        assert_eq!(over_when(&w, pass.begins, noon), format!("{} 7:42 {}", t::TONIGHT.t(), t::PM.t()));
+        // Before dawn tomorrow; and once it's past midnight, that's today.
+        let dawn = noon + 17 * 3600 + 20 * 60;
+        assert_eq!(over_when(&w, dawn, noon), format!("{} 5:20 {}", t::TOMORROW.t(), t::AM.t()));
+        assert_eq!(over_when(&w, dawn, noon + 13 * 3600), format!("{} 5:20 {}", t::TODAY.t(), t::AM.t()));
+        // Its sky's as the forecast has it for that hour; an hour it says nothing of is nothing known.
+        let sky = |sky: Sky| Weather { hourly: vec![Hour { at: pass.highest / 3600 * 3600, sky, ..Default::default() }], ..Weather::fixture() };
+        assert_eq!([Sky::Clear, Sky::PartlyCloudy, Sky::Cloudy, Sky::Rain].map(|s| pass.clouded(&sky(s))), [Some(false), Some(false), Some(true), Some(true)]);
+        assert_eq!(pass.clouded(&Weather { hourly: Vec::new(), ..Weather::fixture() }), None);
     }
 
     #[test]

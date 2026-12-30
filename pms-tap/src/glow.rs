@@ -423,8 +423,15 @@ fn take_color(key: Key, glow: &mut Glow) -> R<()> {
 }
 
 fn rendered(key: Key, status: AsyncStatus) {
-    let rtb = with_glow(key, |g| g.rendering.clone()).flatten();
-    let Some(rtb) = rtb.filter(|_| status == AsyncStatus::Completed) else { return };
+    // One that came to nothing leaves the way clear for the next look.
+    let rtb = with_glow(key, |g| {
+        if status != AsyncStatus::Completed {
+            g.rendering = None;
+        }
+        g.rendering.clone()
+    })
+    .flatten();
+    let Some(rtb) = rtb else { return };
     let r = rtb.GetPixelsAsync().and_then(|op| {
         op.SetCompleted(&AsyncOperationCompletedHandler::new(move |op, status| crate::guard(|| {
             let _ = std::panic::catch_unwind(|| {
@@ -450,6 +457,7 @@ fn rendered(key: Key, status: AsyncStatus) {
         })))
     });
     if let Err(e) = r {
+        with_glow(key, |g| g.rendering = None);
         crate::log(format!("app glow color: {e}"));
     }
 }

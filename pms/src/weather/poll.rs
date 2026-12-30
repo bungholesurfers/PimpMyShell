@@ -86,6 +86,11 @@ fn place(path: &Path) -> Option<Place> {
     place
 }
 
+/// Where the weather's for, in degrees north and east, if there's a place: for what goes over it (iss/passes.rs). Never logged.
+pub(crate) fn whereabouts() -> Option<(f64, f64)> {
+    WANTED.lock().ok()?.as_ref()?.place.as_ref().map(|p| (p.latitude, p.longitude))
+}
+
 /// The units THC's weather comes in: as the settings say ("imperial", "metric"), or "auto", as Windows' region does: °F and mph
 /// where it measures as the US does.
 pub fn units_of(setting: &str) -> Units {
@@ -351,6 +356,7 @@ impl Fetched {
             alerts: self.alerts.iter().filter(|a| a.ends.is_none_or(|e| e > now)).cloned().collect(),
             text: self.text.clone(),
             utc_offset: f.utc_offset,
+            over: crate::iss::passes::next().map(|p| (p, now)),
         })
     }
 

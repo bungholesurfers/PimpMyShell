@@ -3,29 +3,17 @@
 //! arm poses and moves, each crowd mouse at its own phase and size. In the dark before the turn only the crowd is there, its eyes
 //! shut, opening a row a beat; everybody else comes with the walls' fall.
 
-use super::super::cast::{FUR, rest};
-use super::super::{Detail, Grip, Leg, Mouse, Prop, Squeak};
+use super::super::cast::{FUR, RED_TIE, rest};
+use super::super::paws::*;
+use super::super::{Detail, Leg, Mouse, Prop, Squeak};
 use super::{Ease, Mix, Voice, bb, beats, dice, facing, groove, mouth, smooth, span, track};
 use pms_draw::solid::{V3, add, lerp, sub};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use Ease::{Glide, Hit, Over, Snap};
 
-/// A mouse's arm pose: where its left hand goes on a standing mouse, the way its elbow bends, its grip (the right arm's the same
-/// mirrored).
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Paw {
-    h: V3,
-    p: V3,
-    g: Grip,
-}
-
-const fn paw(h: V3, p: V3, g: Grip) -> Paw {
-    Paw { h, p, g }
-}
-
 impl Mix for Paw {
     fn mix(self, to: Paw, k: f32) -> Paw {
-        Paw { h: lerp(self.h, to.h, k), p: lerp(self.p, to.p, k), g: if k < 0.5 { self.g } else { to.g } }
+        self.toward(to, k)
     }
 }
 
@@ -33,74 +21,6 @@ impl Mix for [Paw; 2] {
     fn mix(self, to: [Paw; 2], k: f32) -> [Paw; 2] {
         [self[0].mix(to[0], k), self[1].mix(to[1], k)]
     }
-}
-
-impl Paw {
-    const fn up(self, by: V3) -> Paw {
-        Paw { h: [self.h[0] + by[0], self.h[1] + by[1], self.h[2] + by[2]], ..self }
-    }
-}
-
-/// The left shoulder of a standing mouse.
-const SHOULDER: V3 = [0.22, 0.60, 0.0];
-
-/// `arms` (left, right) as a mouse's: each hand from its shoulder, and its pole.
-fn arms_of(q: &mut Squeak, arms: [Paw; 2]) {
-    let [l, r] = arms;
-    q.arms = [(sub(l.h, SHOULDER), l.p), ([-(r.h[0] - SHOULDER[0]), r.h[1] - SHOULDER[1], r.h[2]], [-r.p[0], r.p[1], r.p[2]])];
-    let flip = |g: Grip| match g {
-        Grip::Palm(w) => Grip::Palm([-w[0], w[1], w[2]]),
-        g => g,
-    };
-    q.grips = [l.g, flip(r.g)];
-}
-
-const OPEN: Grip = Grip::Open;
-const FIST: Grip = Grip::Fist;
-const POINT: Grip = Grip::Point;
-const FLAT: Grip = Grip::Palm([0.0, -1.0, 0.0]);
-const STOP: Grip = Grip::Palm([0.0, 0.0, -1.0]);
-const DOWNISH: V3 = [0.6, -1.0, 0.0];
-
-// The mice's arm poses, as the left arm has them; right-only poses mirrored into it.
-const REST: Paw = paw([0.27, 0.28, -0.03], [1.0, 0.0, 0.6], OPEN);
-const HIPS: Paw = paw([0.30, 0.38, 0.0], [1.0, 0.2, 0.3], FIST);
-const UP: Paw = paw([0.36, 0.93, -0.06], [1.0, 0.0, 0.0], FIST);
-const UP_OPEN: Paw = paw([0.36, 0.93, -0.06], [1.0, 0.0, 0.0], OPEN);
-const BROW: Paw = paw([0.10, 0.94, -0.10], [1.0, 0.4, 0.0], OPEN);
-const FIST_MID: Paw = paw([0.30, 0.68, -0.14], [0.7, -1.0, 0.2], FIST);
-const MIC: Paw = paw([0.03, 0.64, -0.28], DOWNISH, FIST);
-const MIC_LOW: Paw = paw([0.03, 0.52, -0.30], DOWNISH, FIST);
-const SAFE_IN: Paw = paw([-0.03, 0.60, -0.28], DOWNISH, FLAT);
-const SAFE_OUT: Paw = paw([0.58, 0.62, -0.10], [0.0, -1.0, 0.4], FLAT);
-const POINT_AT: Paw = paw([0.24, 0.66, -0.37], DOWNISH, POINT);
-const PICK_UP: [Paw; 2] = [paw([0.0, 0.66, -0.20], DOWNISH, FIST), paw([0.30, 0.92, 0.04], [1.0, 0.3, 0.0], FIST)];
-const PICK_DOWN: [Paw; 2] = [paw([0.04, 0.54, -0.28], DOWNISH, FIST), paw([0.06, 0.48, -0.30], DOWNISH, FIST)];
-const HEADPHONE: Paw = paw([0.24, 0.80, 0.0], [1.0, -0.6, -0.2], OPEN);
-const CALL: Paw = paw([0.24, 0.80, 0.0], [1.0, -0.6, -0.2], Grip::Call);
-const CLAP: Paw = paw([0.03, 0.66, -0.30], [0.7, -1.0, 0.0], Grip::Palm([-1.0, 0.0, 0.0]));
-const JAZZ: Paw = paw([0.40, 0.80, -0.15], [0.5, -1.0, 0.3], STOP);
-const LINK: Paw = paw([0.48, 0.64, 0.0], [0.0, -1.0, 0.3], OPEN);
-const PLATE: Paw = paw([0.10, 0.56, -0.32], DOWNISH, OPEN);
-const HOLDUP: Paw = paw([0.12, 0.92, -0.18], [1.0, 0.0, 0.0], OPEN);
-const BRUSH: Paw = paw([-0.14, 0.66, -0.10], [0.5, -1.0, -0.3], OPEN);
-const FLICK: Paw = paw([0.48, 0.56, -0.22], [0.0, -1.0, 0.3], OPEN);
-const PHONE: Paw = paw([0.16, 0.84, -0.26], DOWNISH, FIST);
-const CATCH: Paw = paw([0.20, 0.86, -0.28], DOWNISH, STOP);
-const CLASP: Paw = paw([0.03, 0.44, -0.28], [0.6, -1.0, 0.2], OPEN);
-const CROSS: Paw = paw([-0.04, 0.54, -0.26], DOWNISH, OPEN);
-const NECK: Paw = paw([0.20, 0.93, -0.19], [1.0, -0.4, 0.2], FIST);
-const PLUCK_A: Paw = paw([0.31, 0.46, -0.30], DOWNISH, POINT);
-const PLUCK_B: Paw = paw([0.20, 0.43, -0.28], DOWNISH, POINT);
-const BATON: [Paw; 4] = [
-    paw([0.31, 0.54, -0.28], DOWNISH, FIST),
-    paw([0.10, 0.62, -0.26], DOWNISH, FIST),
-    paw([0.48, 0.62, -0.24], DOWNISH, FIST),
-    paw([0.29, 0.84, -0.20], DOWNISH, FIST),
-];
-
-const fn both(p: Paw) -> [Paw; 2] {
-    [p, p]
 }
 
 /// The crowd's rows, as the sets' plan has them: how far out (z), their floor, how many, how far apart; odd rows offset by half.
@@ -675,7 +595,7 @@ fn dressed(q: Squeak, r: usize, k: usize, who: Odd, fine: bool, t: f32) -> Mouse
         match who {
             Odd::Late => props.push(Prop::Backpack),
             Odd::Sleeper if fine => props.push(Prop::Nightcap),
-            Odd::Big => props.push(Prop::Sweatband),
+            Odd::Big => props.push(Prop::Sweatband(RED_TIE)),
             Odd::Phone if t >= 100.5 => props.extend([Prop::Jacket, Prop::Phone]),
             _ => {}
         }

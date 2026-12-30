@@ -22,7 +22,7 @@
 //!
 //!   cap <bits a second>   go no higher than this (0: no limit)
 //!   floor <bits a second> go no lower, which keeps it off an audio-only rendition
-//!   mute <0 or 1>
+//!   mute <0 or 1>         its sound comes up over a second or so, and goes down in about half of one (fade.rs)
 //!   volume <0 to 100>
 //!   video <0 or 1>        whether to bother with the picture: with no display to time itself by, Windows' player keeps a CPU thread
 //!                         flat out for as long as it's serving frames, taken or not. It keeps playing, sound included, and a few
@@ -33,7 +33,8 @@
 //!   fps <frames a second> at most how many frames a second to take (0: every one there is): those between cost nothing
 //!   direct <0 or 1>       whether Explorer is showing the surface it said (`surface`): then frames go there alone
 //!
-//! and it answers on stdout: `playing <width> <height>`, `buffering`, `rate <bits a second>`, `failed <why>`, `ended`,
+//! and it answers on stdout: `playing <width> <height>`, `buffering`, `rate <bits a second>`, `on <card or processor>` (what decodes it, as
+//! that changes: wall.rs), `failed <why>`, `ended`,
 //! `fallback <start or picture> <why>` (Windows' Media Engine couldn't start, or showed no picture, so Windows' MediaPlayer
 //! plays the stream instead: engine.rs), `fallback stopped <why>` (the engine failed partway through, and it's ended: the
 //! daemon starts another, with `player mediaplayer`), and `surface <handle>`: a DirectComposition surface that each frame is presented to as well, straight from the GPU, for the
@@ -47,10 +48,13 @@
 
 mod abr;
 mod engine;
+mod fade;
 mod feed;
 mod frames;
 mod hls;
 mod net;
+mod share;
+mod soft;
 mod ts;
 mod wall;
 mod winrt;
@@ -67,7 +71,7 @@ type R<T> = Result<T, String>;
 
 fn say(line: &str) {
     let mut out = std::io::stdout().lock();
-    let _ = writeln!(out, "{line}");
+    let _ = writeln!(out, "{}", net::without_addresses(line));
     let _ = out.flush();
 }
 
@@ -76,6 +80,7 @@ fn w(e: windows_core::Error) -> String {
 }
 
 fn run() -> R<()> {
+    net::tally()?;
     // Its screen comes by handle; what's secret (the stream's address, with Twitch's token in it, and the proxy, which can
     // carry a password) comes down stdin, first: `proxy <address>` if there's one, then `play <address>`.
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -156,6 +161,10 @@ fn recording() {
 }
 
 fn main() {
+    // Tried by a version about to be switched to (pms's rehearsal.rs): it's here, and that's all.
+    if std::env::args_os().nth(1).is_some_and(|a| a == "--rehearse") {
+        std::process::exit(61);
+    }
     pms_screen::started();
     #[cfg(pms_pgo)]
     recording();

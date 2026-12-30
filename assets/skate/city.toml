@@ -226,7 +226,10 @@ mirror = 0.06
 tilt = 0.02
 # How blurred the Sun is in the corporations' brushed metal (radians), and how much of it the metal gives back as its sheen.
 brushed = 0.07
-sheen = 0.2
+sheen = 0.01
+# How bright the Sun is in a pane that shows it, in times as bright as white: a camera would see no more of it. Far off, where a
+# pane's less than a pixel, it's that for the few that are tipped its way and nothing for the rest.
+glare = 100.0
 # How much of the light that isn't the Sun's reaches a building's foot down in the streets, as against its top.
 canyon = 0.55
 # What's round a building is made up a square this big at a time; the buildings that shade it are looked for this far off the

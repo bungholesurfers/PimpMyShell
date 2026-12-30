@@ -253,6 +253,7 @@ fn recompute(ctx: &Ctx) -> R<()> {
     crate::meters::place(&snapshot);
     crate::toast::place(&snapshot);
     crate::glow::on_layout(ctx);
+    crate::pixel::follow(ctx);
     let mut stats = STATS.get();
     stats.changed += 1;
     stats.listeners += cycles() - began;

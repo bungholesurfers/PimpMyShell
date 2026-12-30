@@ -30,20 +30,29 @@ impl Body {
     }
 }
 
-/// How many lights each body casts a shadow from, at the most, and each rail (so that the skaters' have room); and how much of the
-/// light round it one has to be to cast one.
-const EACH: usize = 3;
+/// How many lights each body casts a shadow from, at the most, the nearest first (whoever's past these, one); and how many shadows
+/// they've all together, so that the rails' have room. How many lights each rail does; and how much of the light round it one has to
+/// be to cast one.
+const EACH: [usize; 5] = [3, 3, 3, 2, 2];
+const BODIES: usize = 18;
 const RAIL_EACH: usize = 2;
 const LEAST: f32 = 0.08;
 /// How dark a shadow gets at its darkest, of what was there: where the lights' shares come to all of it, overlapping.
-const FLOOR: f32 = 0.12;
+const FLOOR: f32 = 0.2;
+
+/// How much of the lamps' light round a place is off something else, at the least.
+const BOUNCED: f32 = 0.2;
+/// How far round the middle of a shadow it's looked at whether its light gets there (m).
+const ROUND: f32 = 0.9;
 
 /// A picture's numbers of light (as the park's drawn, or its probes have it) as light.
 fn light_of(x: f32) -> f32 {
     x.max(0.0).powf(SHADE_GAMMA)
 }
-/// How far past them a shadow goes, at the most; a floodlight's mast's, 18 m tall.
+/// How far past whoever casts it a shadow goes, at the most: a lamp's; the Sun's and Earth's, which are low over the park and throw it a
+/// long way; a floodlight's mast's, 18 m tall.
 const REACH: f32 = 30.0;
+const LOW_REACH: f32 = 90.0;
 const MAST_REACH: f32 = 80.0;
 /// How far a look from a floodlight's mast starts out from its middle: past the corners of the game's pillar for it.
 const MAST_CLEAR: f32 = 0.5;
@@ -58,13 +67,16 @@ pub(super) fn shades(cam: &Cam, light: &Light, baked: Option<&Lightmaps>, bodies
     let (eye, r, u, f, big_f) = cam.basis();
     let mut s = Shades { eye, r, u, f, big_f, floor: FLOOR, block: 2, casts: [Cast::default(); CASTS], n: 0, limbs: [Limb::default(); LIMBS], nl: 0 };
     'all: {
-        for b in bodies {
+        for (k, b) in bodies.iter().enumerate() {
             let mut ons = lights(light, baked, b.mid);
             ons.sort_by(|x, y| y.share.total_cmp(&x.share));
-            for on in ons.iter().take(EACH) {
-                if !put(&mut s, &b.limbs, b.mid, (b.mid[1] - b.ground[1] + 2.5, REACH), on, false) {
+            // (Whether each gets to the ground there is looked at only for those it comes to: it's most of what a shadow costs.)
+            for on in ons.iter().filter_map(landed).take(EACH.get(k).copied().unwrap_or(1).min(BODIES.saturating_sub(s.n))) {
+                if s.n == CASTS {
                     break 'all;
                 }
+                // No room for all these limbs may leave room for something with fewer.
+                put(&mut s, &b.limbs, b.mid, (b.mid[1] - b.ground[1] + 2.5, farthest(on.point)), &on, false);
             }
         }
         if let Some(lm) = baked {
@@ -73,7 +85,7 @@ pub(super) fn shades(cam: &Cam, light: &Light, baked: Option<&Lightmaps>, bodies
                     let on = On { share: seen.on.share * fade, ..seen.on };
                     let t = &THIN[i];
                     let top = t.limbs.iter().map(|(a, b, _)| a[1].max(b[1])).fold(t.mid[1], f32::max);
-                    if !put(&mut s, &seen.limbs, seen.mid, (top - t.ground[1] + 2.5, reach(t)), &on, true) {
+                    if !put(&mut s, &seen.limbs, seen.mid, (top - t.ground[1] + 2.5, reach(t, on.point)), &on, true) {
                         break 'all;
                     }
                 }
@@ -103,6 +115,9 @@ struct On {
     point: bool,
     share: f32,
     size: f32,
+    /// Where the shadow of the middle of it lands and the way that faces, till it's been looked at whether the light gets there
+    /// (`landed`); with baked light, that knows of what's in its way.
+    land: Option<(V3, V3)>,
 }
 
 /// How near a lamp has to be to light them enough to cast a shadow: the floodlights light the park from across it.
@@ -130,7 +145,16 @@ fn sees(p: V3, at: V3, point: bool) -> bool {
 
 /// The lights that can see what's at `p` and cast its shadow on something, with their shares of the light where its shadow lands.
 fn lights(light: &Light, baked: Option<&Lightmaps>, p: V3) -> Vec<On> {
-    lighting(light, baked, p).into_iter().filter(|(at, point, ..)| sees(p, *at, *point)).filter_map(|(at, point, lamp, size)| on(light, baked, p, at, point, lamp, size, REACH)).collect()
+    lighting(light, baked, p).into_iter().filter(|(at, point, ..)| sees(p, *at, *point)).filter_map(|(at, point, lamp, size)| on(light, baked, p, at, point, lamp, size, farthest(point))).collect()
+}
+
+/// How much of the ground round `q` (facing `n`) the light at `at` gets to, of its middle and four points round it: where a ramp's in
+/// its way already, a shadow of it more would be a shadow twice over.
+fn lands(q: V3, n: V3, at: V3, point: bool) -> f32 {
+    let along = norm(cross(n, if n[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 0.0, 1.0] }));
+    let other = cross(n, along);
+    let round = [(0.0, 0.0), (ROUND, 0.0), (-ROUND, 0.0), (0.0, ROUND), (0.0, -ROUND)];
+    round.iter().filter(|(a, b)| sees(add(q, add(mul(along, *a), mul(other, *b))), at, point)).count() as f32 / round.len() as f32
 }
 
 /// The light at `at` casting the shadow of what's at `p`: how much of the light where that lands (`reach` past it at the most; as
@@ -143,16 +167,25 @@ fn on(light: &Light, baked: Option<&Lightmaps>, p: V3, at: V3, point: bool, lamp
     let (q, n) = (add(land.at, mul(land.n, 0.05)), norm(land.n));
     let share = match baked {
         Some(lm) => {
-            let heaven = |way: V3, much: f32, k: f32| light_of(k * much * dot(n, way).max(0.0));
-            let probe = lm.probe_at(add(q, mul(n, 0.25)));
-            let around: f32 = (0..3).map(|k| n[k] * n[k] * probe[2 * k + usize::from(n[k] < 0.0)].iter().map(|c| light_of(*c)).sum::<f32>() / 3.0).sum();
-            let all = around + heaven(light.sun.0, light.sun.1, SUN) + heaven(light.earth.0, light.earth.1, EARTH);
+            // As a bake adds it up: what's straight from the lights as a picture's numbers, and as light with what's bounced. The probe
+            // has all but the Sun's and Earth's: the lamps' there as much as they'd come to with nothing in their way, but for some of
+            // it that's always bounced.
+            let heaven = |way: V3, much: f32, k: f32| k * much * gi::slant(dot(n, way).max(0.0));
+            let of_lamp = |i: usize| gi::lamp_on(i, q, n, light).iter().sum::<f32>() / 3.0;
             let this = match lamp {
-                Some(i) => gi::lamp_on(i, q, n, light).iter().map(|c| light_of(*c)).sum::<f32>() / 3.0,
-                None if at == light.sun.0 => heaven(at, light.sun.1, SUN),
+                Some(i) => of_lamp(i),
+                None if at == light.sun.0 => heaven(at, light.sun.1, gi::EXPOSED * SUN),
                 None => heaven(at, light.earth.1, EARTH),
             };
-            (this / all.max(1e-4)).min(1.0)
+            if this < 0.01 {
+                return None;
+            }
+            let probe = lm.probe_at(add(q, mul(n, 0.25)));
+            let around: f32 = (0..3).map(|k| n[k] * n[k] * probe[2 * k + usize::from(n[k] < 0.0)].iter().map(|c| light_of(*c)).sum::<f32>() / 3.0).sum();
+            let lamps = (0..gi::lamps().count()).map(of_lamp).sum::<f32>().min(((1.0 - BOUNCED) * around).powf(1.0 / SHADE_GAMMA));
+            let straight = lamps + heaven(light.sun.0, light.sun.1, gi::EXPOSED * SUN) + heaven(light.earth.0, light.earth.1, EARTH);
+            let all = around - light_of(lamps) + light_of(straight);
+            (light_of(straight) - light_of(straight - this)) / all.max(1e-4)
         }
         // Drawn by the Sun and Earth alone, as a picture's numbers: a share of those, made a share of the light.
         None => {
@@ -162,7 +195,13 @@ fn on(light: &Light, baked: Option<&Lightmaps>, p: V3, at: V3, point: bool, lamp
             1.0 - (1.0 - of).powf(SHADE_GAMMA)
         }
     };
-    (share >= LEAST).then_some(On { at, point, share, size })
+    (share >= LEAST).then_some(On { at, point, share, size, land: baked.map(|_| (q, n)) })
+}
+
+/// `on`, by how much of where its shadow lands it gets to, if that's still enough to show.
+fn landed(on: &On) -> Option<On> {
+    let share = on.share * on.land.map_or(1.0, |(q, n)| lands(q, n, on.at, on.point));
+    (share >= LEAST).then_some(On { share, land: None, ..*on })
 }
 
 /// A light a rail casts a shadow from: what of it the light sees (its limbs: the stretches of its bar, its posts), the middle of
@@ -218,7 +257,7 @@ fn rail_seen(i: usize, light: &Light, lm: &Lightmaps) -> Vec<Seen> {
             }
         }
     }
-    let mut ons: Vec<(On, Option<usize>)> = from.into_iter().filter_map(|(at, point, lamp, size)| on(light, Some(lm), past(t, t.mid, at, point, false), at, point, lamp, size, reach(t)).map(|o| (o, lamp))).collect();
+    let mut ons: Vec<(On, Option<usize>)> = from.into_iter().filter_map(|(at, point, lamp, size)| on(light, Some(lm), past(t, t.mid, at, point, false), at, point, lamp, size, reach(t, point)).and_then(|o| landed(&o)).map(|o| (o, lamp))).collect();
     ons.sort_by(|x, y| y.0.share.total_cmp(&x.0.share));
     let mut found = Vec::new();
     for (o, lamp) in ons {
@@ -238,7 +277,7 @@ fn rail_seen(i: usize, light: &Light, lm: &Lightmaps) -> Vec<Seen> {
         });
         let Some(mid) = seen.1 else { continue };
         // Its share where the shadow of what sees it lands, if that's not its middle.
-        let Some(o) = (if mid == t.mid { Some(o) } else { on(light, Some(lm), past(t, mid, o.at, o.point, false), o.at, o.point, lamp, o.size, reach(t)) }) else { continue };
+        let Some(o) = (if mid == t.mid { Some(o) } else { on(light, Some(lm), past(t, mid, o.at, o.point, false), o.at, o.point, lamp, o.size, reach(t, o.point)).and_then(|o| landed(&o)) }) else { continue };
         found.push(Seen { limbs: seen.0.clone(), mid, on: o });
     }
     found
@@ -280,9 +319,14 @@ fn rail_sees(t: &Thin, at: V3, point: bool) -> (Vec<(V3, V3, f32)>, Option<V3>) 
     (limbs, longest.1)
 }
 
+/// How far past somebody their shadow goes, at the most, from a lamp (`point`), or the Sun or Earth.
+fn farthest(point: bool) -> f32 {
+    if point { REACH } else { LOW_REACH }
+}
+
 /// How far past a thin thing its shadow goes, at the most.
-fn reach(t: &Thin) -> f32 {
-    if t.mast { MAST_REACH } else { REACH }
+fn reach(t: &Thin, point: bool) -> f32 {
+    if t.mast { MAST_REACH } else { farthest(point) }
 }
 
 /// `p`, on `t`, moved out of what the game has standing there (a floodlight's mast is a pillar 0.6 m across to him, `props`) toward
@@ -299,7 +343,7 @@ fn past(t: &Thin, p: V3, at: V3, point: bool, toward: bool) -> V3 {
 /// at the most) as the light `on` sees it (a lamp there, `size` its head's radius; or that way, as far off as the Sun, `size` a
 /// tangent), its limbs onto `out` from `first`.
 fn cast(limbs: &[(V3, V3, f32)], mid: V3, (high, most): (f32, f32), on: &On, out: &mut [Limb; LIMBS], first: usize) -> Cast {
-    let On { at, point, share, size } = *on;
+    let On { at, point, share, size, .. } = *on;
     let ez = if point { norm(sub(mid, at)) } else { at };
     let ex = norm(cross(if ez[1].abs() < 0.95 { [0.0, 1.0, 0.0] } else { [1.0, 0.0, 0.0] }, ez));
     let ey = cross(ez, ex);

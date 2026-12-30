@@ -22,6 +22,8 @@ SamplerState EarthRound : register(s1);
 
 static const float3 EARTH_SUNLIGHT = float3(255, 246, 226);
 static const float3 EARTH_AIR = float3(104, 164, 255);
+static const float3 EARTH_SUNSETS_LOW = float3(255, 172, 96);
+static const float3 EARTH_SUNSETS_HIGH = float3(196, 34, 10);
 static const float3 EARTH_CITY = float3(255, 206, 132);
 static const float3 EARTH_NIGHT = float3(2, 3, 8);
 static const float EARTH_EXPOSE = 1.25;
@@ -104,7 +106,8 @@ float3 earth_globe(float3 c, float3 d, float px, float each) {
     float erad = PaintE.w;
     float sin_r = sin(erad), cos_r = cos(erad);
     float far = 1.0 / sin_r;
-    float reach = max(0.02 * tan(erad), 3.0 * px);
+    float behind = erad > 0.1 ? 0.0 : earth_smooth(0.99977, 0.999925, dot(earth_turned(e), sun));
+    float reach = max((0.02 + 0.04 * behind) * tan(erad), 3.0 * px);
     float look = px * each, span = px * sqrt(each);
     float along = dot(d, e);
     if (along < cos(min(erad + reach + 2.0 * look, 3.14159265)))
@@ -125,6 +128,12 @@ float3 earth_globe(float3 c, float3 d, float px, float each) {
         float3 eye = earth_turned(-d);
         float foot = span * t / sqrt(max(dot(n, eye), 0.05));
         c = c + (earth_ground(n, sun, eye, foot) - c) * cover;
+    }
+    if (behind > 0.0) {
+        float thin = clamp(1.0 - max(past, 0.0) / reach, 0.0, 1.0);
+        float near = clamp(1.0 - (1.0 - dot(earth_turned(d), sun)) / (2.0 * sin_r * sin_r), 0.0, 1.0);
+        float k = behind * thin * (0.25 + 0.75 * near) * (1.0 - cover);
+        c = c * (1.0 - k) + (EARTH_SUNSETS_HIGH + (EARTH_SUNSETS_LOW - EARTH_SUNSETS_HIGH) * (thin * thin)) * k;
     }
     return c;
 }

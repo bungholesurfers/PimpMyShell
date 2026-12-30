@@ -16,7 +16,9 @@
 //! the beat or its frame is new (`Show`); a host built of boxes (`host`), and the lower third (`band`).
 
 use std::collections::VecDeque;
-use std::sync::{LazyLock, Mutex};
+use std::sync::LazyLock;
+#[cfg(not(test))]
+use std::sync::Mutex;
 
 use super::bumps::{Rows, Sc, halved, solid, sunburst};
 use super::look::{self, Scene};
@@ -59,18 +61,32 @@ const LONGEST: i64 = 12 * 3600;
 /// A news this soon after the last one counts from further back.
 const SOONEST: i64 = 20 * 60;
 
-static DESK: Mutex<Desk> = Mutex::new(Desk { rises: VecDeque::new(), falls: VecDeque::new(), last: None, began: None, aired: None });
+#[cfg(not(test))]
+static DESK: Mutex<Desk> = Mutex::new(EMPTY);
+const EMPTY: Desk = Desk { rises: VecDeque::new(), falls: VecDeque::new(), last: None, began: None, aired: None };
+
+/// The desk, for `f` to read or tell.
+fn desk<T>(f: impl FnOnce(&mut Desk) -> T) -> Option<T> {
+    #[cfg(not(test))]
+    return DESK.lock().ok().map(|mut desk| f(&mut desk));
+    // A test's own: what one's heard would be another's news, and its length.
+    #[cfg(test)]
+    {
+        thread_local! {
+            static DESK: std::cell::RefCell<Desk> = const { std::cell::RefCell::new(EMPTY) };
+        }
+        DESK.with_borrow_mut(|desk| Some(f(desk)))
+    }
+}
 
 /// The last rise in the station's night before `at`, as the desk heard it: when, and by how much (unflushed.rs's case).
 pub(super) fn last_night(at: i64) -> Option<(i64, f32)> {
-    DESK.lock().ok().and_then(|desk| desk.night_rise(at))
+    desk(|desk| desk.night_rise(at)).flatten()
 }
 
 /// A reading of the urine tank, as it comes (mod.rs's `took`): `level` at `at`, the processor as it was.
 pub(super) fn heard(at: i64, level: f32, processor: Option<u32>) {
-    if let Ok(mut desk) = DESK.lock() {
-        desk.hear(at, level, processor);
-    }
+    desk(|desk| desk.hear(at, level, processor));
 }
 
 impl Desk {
@@ -1347,19 +1363,15 @@ pub(super) fn offset() -> i64 {
 fn facts_now(now: &Now) -> Facts {
     let at = super::unix();
     let step = super::FEED.lock().ok().and_then(|f| f.step).map(|(s, _)| s);
-    let desk = DESK.lock();
-    match desk {
-        Ok(desk) => Facts::of(now, &desk, step, at, offset()),
-        Err(_) => Facts::of(now, &Desk::default(), step, at, offset()),
-    }
+    desk(|desk| Facts::of(now, desk, step, at, offset())).unwrap_or_else(|| Facts::of(now, &EMPTY, step, at, offset()))
 }
 
 /// PTV NEWS, as `now` has it: the edition the tank calls for (TANK WATCH at 90% and over, the premiere when it's nearly flushed),
 /// unless `edition` says which. It's aired: the next counts from here.
 pub(crate) fn news_as(now: &Now, edition: Option<Edition>) -> Box<dyn Bump> {
     let facts = facts_now(now);
-    if let (Ok(mut desk), Some(level)) = (DESK.lock(), facts.level) {
-        desk.aired = Some((facts.at, level));
+    if let Some(level) = facts.level {
+        desk(|desk| desk.aired = Some((facts.at, level)));
     }
     let edition = edition.unwrap_or_else(|| facts.edition());
     let when = super::When::now();

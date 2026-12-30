@@ -28,16 +28,19 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 
 use windows::Data::Xml::Dom::{XmlDocument, XmlElement};
 use windows::Foundation::Size;
 use windows::Storage::Streams::DataReader;
 use windows::UI::Notifications::Management::{UserNotificationListener, UserNotificationListenerAccessStatus};
 use windows::UI::Notifications::{KnownNotificationBindings, NotificationKinds, UserNotification};
-use windows::Win32::Foundation::{ERROR_SUCCESS, SIZE};
+use windows::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE, SIZE};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::{CLSCTX_LOCAL_SERVER, CLSIDFromString, CoCreateInstance, CoTaskMemFree};
 use windows::Win32::System::Registry::*;
+use windows::Win32::System::Threading::{CreateEventW, SetEvent};
 use windows::Win32::UI::Notifications::INotificationActivationCallback;
 use windows::Win32::UI::Shell::{
     AO_NONE, ASSOCF_NONE, ASSOCSTR_EXECUTABLE, ApplicationActivationManager, AssocQueryStringW, IApplicationActivationManager, IShellItem2, IShellItemImageFactory, QUNS_ACCEPTS_NOTIFICATIONS,
@@ -226,6 +229,8 @@ pub struct Listener {
     /// When Windows was last asked whether notifications may be read, and that the database couldn't be read has been said.
     allowed_at: Option<std::time::Instant>,
     said_unreadable: bool,
+    /// How many times `seen` was made anew.
+    looks: u64,
 }
 
 /// How many notifications have arrived since the daemon started: for what watches Windows' notification service (leaks.rs)
@@ -355,6 +360,223 @@ fn package_of(aumid: &str) -> Option<Package> {
     Some(Package { family: family.to_string(), installed: PathBuf::from(installed.to_string()) })
 }
 
+/// The listener, on a thread of its own: what it asks goes to a service of Windows', and one that doesn't answer (it's hung, or it's
+/// asking you whether notifications may be read) keeps whoever asked for as long as it likes. The main loop asks, and looks back for the
+/// answer: it never waits for one.
+pub struct Listening {
+    asks: Sender<Ask>,
+    heard: Receiver<Heard>,
+    bell: Arc<Bell>,
+    /// When the thread was asked for what it hasn't answered yet (`awake`, seconds). It's asked for one thing at a time.
+    asked: Option<u64>,
+    /// Windows lets notifications be read, and answers.
+    up: bool,
+    held: usize,
+    holds: HashSet<u32>,
+}
+
+enum Ask {
+    Look,
+    Remove(u32),
+}
+
+/// What comes back.
+pub enum Heard {
+    /// It's listening now: Windows lets it. Or again, after `Late`.
+    Up,
+    /// It can't, as it starts (it's over then), or it couldn't just now: why, and whether Windows still lets it.
+    Failed { why: String, allowed: bool },
+    New(Vec<Incoming>),
+    /// It hasn't answered for `LATE`: nothing's asked of it till it has.
+    Late,
+    /// What was in the center at a look: how many (`Listener::held`), and which, where that changed.
+    Center(usize, Option<HashSet<u32>>),
+}
+
+/// How long an answer may take, in seconds, before the banners go back to Windows, which shows them meanwhile.
+const LATE: u64 = 20;
+
+/// What wakes the main loop for something heard.
+struct Bell(HANDLE);
+
+unsafe impl Send for Bell {}
+unsafe impl Sync for Bell {}
+
+impl Drop for Bell {
+    fn drop(&mut self) {
+        let _ = unsafe { CloseHandle(self.0) };
+    }
+}
+
+impl Listening {
+    pub fn start(from_database: bool) -> Result<Listening, String> {
+        Listening::with(move || {
+            // Shell item APIs (icons) need COM on this thread.
+            let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
+            Listener::new(from_database)
+        })
+    }
+
+    fn with<E: Ear>(open: impl FnOnce() -> Result<E, String> + Send + 'static) -> Result<Listening, String> {
+        let bell = Arc::new(Bell(unsafe { CreateEventW(None, false, false, None) }.map_err(e)?));
+        let ((asks, asked), (tell, heard)) = (channel(), channel());
+        let ring = bell.clone();
+        let hear = move || {
+            let say = |what, wakes: bool| {
+                let there = tell.send(what).is_ok();
+                if wakes {
+                    let _ = unsafe { SetEvent(ring.0) };
+                }
+                there
+            };
+            let mut ear = match open() {
+                Ok(ear) => ear,
+                Err(why) => {
+                    say(Heard::Failed { why, allowed: E::allowed() }, true);
+                    return;
+                }
+            };
+            let mut looks = None;
+            say(Heard::Up, true);
+            while let Ok(ask) = asked.recv() {
+                let found = match ask {
+                    Ask::Remove(id) => {
+                        ear.remove(id);
+                        continue;
+                    }
+                    Ask::Look => ear.look(),
+                };
+                let which = (looks != Some(ear.looks())).then(|| ear.holds());
+                looks = Some(ear.looks());
+                // The loop isn't woken for a look that found nothing: it sees that at its next turn.
+                let wakes = which.is_some();
+                let there = match found {
+                    Ok(new) => say(Heard::Center(ear.held(), which), false) && say(Heard::New(new), wakes),
+                    Err(why) => say(Heard::Failed { why, allowed: E::allowed() }, true),
+                };
+                if !there {
+                    break;
+                }
+            }
+        };
+        std::thread::Builder::new().name("notifications".into()).spawn(hear).map_err(|e| e.to_string())?;
+        Ok(Listening { asks, heard, bell, asked: Some(crate::supervisor::awake().as_secs()), up: false, held: 0, holds: HashSet::new() })
+    }
+
+    /// Asks for what's new, if it's listening and isn't at that already.
+    pub fn ask(&mut self) {
+        if self.up && self.asked.is_none() && self.asks.send(Ask::Look).is_ok() {
+            self.asked = Some(crate::supervisor::awake().as_secs());
+        }
+    }
+
+    /// The next thing it's heard, if there's one.
+    pub fn next(&mut self) -> Option<Heard> {
+        self.next_at(crate::supervisor::awake().as_secs())
+    }
+
+    fn next_at(&mut self, now: u64) -> Option<Heard> {
+        loop {
+            match self.heard.try_recv() {
+                Ok(Heard::Center(held, which)) => {
+                    self.held = held;
+                    if let Some(which) = which {
+                        self.holds = which;
+                    }
+                }
+                Ok(Heard::Up) => {
+                    (self.up, self.asked) = (true, None);
+                    return Some(Heard::Up);
+                }
+                // An answer at last, after `Late`. What it found isn't shown: Windows' own banners have come back meanwhile, and there's no
+                // telling which of it they've shown already.
+                Ok(Heard::New(_)) if !self.up => {
+                    (self.up, self.asked) = (true, None);
+                    return Some(Heard::Up);
+                }
+                Ok(said) => {
+                    self.asked = None;
+                    return Some(said);
+                }
+                // Said once: it isn't listening from here on.
+                Err(TryRecvError::Disconnected) if self.up || self.asked.is_some() => {
+                    (self.up, self.asked) = (false, None);
+                    return Some(Heard::Failed { why: "the notifications' thread ended".into(), allowed: true });
+                }
+                Err(_) if self.up && self.asked.is_some_and(|at| now.saturating_sub(at) >= LATE) => {
+                    self.up = false;
+                    return Some(Heard::Late);
+                }
+                Err(_) => return None,
+            }
+        }
+    }
+
+    /// Whether it's listening: Windows lets it, and answers.
+    pub fn is_up(&self) -> bool {
+        self.up
+    }
+
+    /// Set when there's something to hear.
+    pub fn event(&self) -> HANDLE {
+        self.bell.0
+    }
+
+    /// `Listener::held`, as of the last look.
+    pub fn held(&self) -> usize {
+        self.held
+    }
+
+    /// Whether notification `id` was still there at the last look (an app takes back a call that ended).
+    pub fn holds(&self, id: u32) -> bool {
+        self.holds.contains(&id)
+    }
+
+    /// Take it out of the notification center, as Windows does after an activation.
+    pub fn remove(&self, id: u32) {
+        let _ = self.asks.send(Ask::Remove(id));
+    }
+}
+
+/// What the thread listens with: Windows' listener, or a test's.
+trait Ear {
+    fn look(&mut self) -> Result<Vec<Incoming>, String>;
+    fn held(&self) -> usize;
+    fn holds(&self) -> HashSet<u32>;
+    /// How many times what's in the center was really looked at.
+    fn looks(&self) -> u64;
+    fn remove(&self, id: u32);
+    fn allowed() -> bool;
+}
+
+impl Ear for Listener {
+    fn look(&mut self) -> Result<Vec<Incoming>, String> {
+        self.poll()
+    }
+
+    fn held(&self) -> usize {
+        Listener::held(self)
+    }
+
+    fn holds(&self) -> HashSet<u32> {
+        self.seen.clone()
+    }
+
+    fn looks(&self) -> u64 {
+        self.looks
+    }
+
+    fn remove(&self, id: u32) {
+        if let Err(err) = self.inner.RemoveNotification(id) {
+            crate::log(format!("couldn't remove notification {id}: {err}"));
+        }
+    }
+
+    fn allowed() -> bool {
+        access_allowed()
+    }
+}
+
 impl Listener {
     /// `from_database`: what's arrived is found in the notification platform's database alone, and the listener's only
     /// asked whether notifications may be read (the privacy setting is Windows' to keep, whoever does the reading).
@@ -383,6 +605,7 @@ impl Listener {
             wait_until: None,
             allowed_at: Some(now),
             said_unreadable: false,
+            looks: 0,
         };
         // Whatever is already in the notification center is old news.
         l.mark = l.db.mark();
@@ -455,6 +678,11 @@ impl Listener {
             Err(why) => {
                 self.failures += 1;
                 self.wait_until = Some(now + backoff(self.failures));
+                // The service behind it may have been restarted (leaks.rs, for one, does that), and what was got from the one
+                // before is no good then.
+                if let Ok(fresh) = UserNotificationListener::Current() {
+                    self.inner = fresh;
+                }
                 if self.failures == 1 || self.failures.is_multiple_of(20) { Err(why) } else { Ok(Vec::new()) }
             }
         }
@@ -475,6 +703,7 @@ impl Listener {
             }
         }
         self.seen = ids;
+        self.looks += 1;
         Ok(out)
     }
 
@@ -490,6 +719,7 @@ impl Listener {
             }
         }
         self.seen = ids;
+        self.looks += 1;
         Ok(out)
     }
 
@@ -539,18 +769,6 @@ impl Listener {
     /// more the more there are (see `mark`), so the daemon asks less often then.
     pub fn held(&self) -> usize {
         self.mark.map_or(self.seen.len(), |m| usize::try_from(m.1).unwrap_or(0))
-    }
-
-    /// Whether notification `id` was still there at the last poll (an app takes back a call that ended).
-    pub fn holds(&self, id: u32) -> bool {
-        self.seen.contains(&id)
-    }
-
-    /// Take it out of the notification center, as Windows does after an activation.
-    pub fn remove(&self, id: u32) {
-        if let Err(err) = self.inner.RemoveNotification(id) {
-            crate::log(format!("couldn't remove notification {id}: {err}"));
-        }
     }
 
     fn describe(&mut self, n: &UserNotification, id: u32) -> Option<Incoming> {
@@ -734,7 +952,7 @@ impl Incoming {
     }
 
     /// An image src as a local file: file:///, plain paths, and a packaged app's ms-appx:/// and
-    /// ms-appdata:///local/. Remote images are skipped.
+    /// ms-appdata:///local/. Remote images are skipped, those on another PC's share with them: only looking for one goes to that PC.
     fn resolve(&self, src: &str) -> Option<PathBuf> {
         let lower = src.to_ascii_lowercase();
         let path = if lower.starts_with("file:///") {
@@ -749,7 +967,16 @@ impl Incoming {
         } else {
             PathBuf::from(src)
         };
-        path.is_file().then_some(path)
+        (!elsewhere(&path) && path.is_file()).then_some(path)
+    }
+}
+
+/// Whether a path is on another PC, or no file's at all: anything but a drive's, or one that names no drive.
+fn elsewhere(path: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    match path.components().next() {
+        Some(Component::Prefix(p)) => !matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)),
+        _ => false,
     }
 }
 
@@ -802,7 +1029,18 @@ fn start_name(aumid: &str) -> Option<String> {
     }
 }
 
-fn identity(aumid: &str, display: Option<windows::ApplicationModel::AppDisplayInfo>) -> (String, Option<PathBuf>) {
+/// The name of the app that goes by `aumid`, as people know it.
+pub(crate) fn app_name(aumid: &str) -> String {
+    let display = windows::ApplicationModel::AppInfo::GetFromAppUserModelId(&HSTRING::from(aumid)).and_then(|i| i.DisplayInfo()).ok();
+    let name = name_of(aumid, display.as_ref());
+    // One with no name anywhere goes by its program's: "player.exe" is Player.
+    match name.strip_suffix(".exe") {
+        Some(program) => program.char_indices().map(|(i, c)| if i == 0 { c.to_ascii_uppercase() } else { c }).collect(),
+        None => name,
+    }
+}
+
+fn name_of(aumid: &str, display: Option<&windows::ApplicationModel::AppDisplayInfo>) -> String {
     let registered = aumid_value(aumid, "DisplayName").map(|n| {
         if !n.starts_with('@') {
             return n;
@@ -814,13 +1052,17 @@ fn identity(aumid: &str, display: Option<windows::ApplicationModel::AppDisplayIn
             Err(_) => n,
         }
     });
-    let name = registered
+    registered
         .filter(|n| !n.is_empty())
-        .or_else(|| display.as_ref().and_then(|d| d.DisplayName().ok()).map(|s| s.to_string()))
+        .or_else(|| display.and_then(|d| d.DisplayName().ok()).map(|s| s.to_string()))
         .filter(|n| !n.is_empty())
         .or_else(|| start_name(aumid))
         .filter(|n| !n.is_empty())
-        .unwrap_or_else(|| aumid.to_string());
+        .unwrap_or_else(|| aumid.to_string())
+}
+
+fn identity(aumid: &str, display: Option<windows::ApplicationModel::AppDisplayInfo>) -> (String, Option<PathBuf>) {
+    let name = name_of(aumid, display.as_ref());
     let icon = aumid_value(aumid, "IconUri")
         .map(PathBuf::from)
         .filter(|p| p.is_file())
@@ -1369,6 +1611,124 @@ fn collect_apps(key: HKEY, prefix: &str, out: &mut Vec<String>) {
 
 #[cfg(test)]
 mod tests {
+    use super::{Ear, Heard, Incoming, LATE, Listening};
+    use std::collections::HashSet;
+    use std::sync::mpsc::{Receiver, channel};
+    use std::time::{Duration, Instant};
+
+    /// Answers a look only when it's let: a service that's hung, for as long as the test likes.
+    struct Slow(Receiver<Result<(), String>>, u64);
+
+    impl Ear for Slow {
+        fn look(&mut self) -> Result<Vec<Incoming>, String> {
+            self.0.recv().map_err(|_| "gone".to_string())??;
+            self.1 += 1;
+            Ok(Vec::new())
+        }
+        fn held(&self) -> usize {
+            3
+        }
+        fn holds(&self) -> HashSet<u32> {
+            HashSet::from([7])
+        }
+        fn looks(&self) -> u64 {
+            self.1
+        }
+        fn remove(&self, _: u32) {}
+        fn allowed() -> bool {
+            true
+        }
+    }
+
+    fn heard(l: &mut Listening, now: u64) -> Heard {
+        let began = Instant::now();
+        loop {
+            match l.next_at(now) {
+                Some(heard) => return heard,
+                None if began.elapsed() > Duration::from_secs(10) => panic!("nothing heard"),
+                None => std::thread::sleep(Duration::from_millis(5)),
+            }
+        }
+    }
+
+    #[test]
+    fn a_notification_service_that_doesnt_answer_holds_nobody_up() {
+        let (answer, answers) = channel();
+        let mut l = Listening::with(move || Ok(Slow(answers, 0))).unwrap();
+        assert!(!l.is_up());
+        assert!(matches!(heard(&mut l, 0), Heard::Up) && l.is_up());
+        // One that answers.
+        answer.send(Ok(())).unwrap();
+        l.ask();
+        assert!(matches!(heard(&mut l, 0), Heard::New(new) if new.is_empty()));
+        assert!(l.held() == 3 && l.holds(7) && !l.holds(8));
+        // One that doesn't: nothing's waited for, and it's asked for nothing more; then it's said, once.
+        let began = Instant::now();
+        l.ask();
+        l.ask();
+        let asked = l.asked.unwrap();
+        assert!(l.next_at(asked + LATE - 1).is_none() && l.is_up());
+        assert!(matches!(l.next_at(asked + LATE), Some(Heard::Late)) && !l.is_up());
+        l.ask();
+        assert!(l.next_at(asked + LATE * 9).is_none());
+        assert!(began.elapsed() < Duration::from_secs(5));
+        // It answers after all: it's listening again, and what it found isn't shown a second time.
+        answer.send(Ok(())).unwrap();
+        assert!(matches!(heard(&mut l, asked + LATE * 9), Heard::Up) && l.is_up());
+        // And a failure is one, whether it was late or not.
+        answer.send(Err("no".into())).unwrap();
+        l.ask();
+        assert!(matches!(heard(&mut l, 0), Heard::Failed { why, allowed: true } if why == "no") && l.is_up());
+    }
+
+    /// One whose thread ends in the middle of a look.
+    struct Broken;
+
+    impl Ear for Broken {
+        fn look(&mut self) -> Result<Vec<Incoming>, String> {
+            panic!("as the test has it")
+        }
+        fn held(&self) -> usize {
+            0
+        }
+        fn holds(&self) -> HashSet<u32> {
+            HashSet::new()
+        }
+        fn looks(&self) -> u64 {
+            0
+        }
+        fn remove(&self, _: u32) {}
+        fn allowed() -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn a_listener_whose_thread_has_ended_isnt_listening() {
+        let mut l = Listening::with(|| Ok(Broken)).unwrap();
+        assert!(matches!(heard(&mut l, 0), Heard::Up) && l.is_up());
+        l.ask();
+        assert!(matches!(heard(&mut l, 0), Heard::Failed { allowed: true, .. }) && !l.is_up());
+        assert!(l.next_at(LATE * 9).is_none(), "it's said once");
+    }
+
+    #[test]
+    fn a_listener_that_cant_start_says_why() {
+        let mut l = Listening::with(|| Err::<Slow, _>("denied".to_string())).unwrap();
+        assert!(matches!(heard(&mut l, 0), Heard::Failed { why, .. } if why == "denied") && !l.is_up());
+    }
+
+    #[test]
+    fn a_picture_on_another_pc_is_never_looked_for() {
+        let there = |p: &str| super::elsewhere(std::path::Path::new(p));
+        for p in [r"\\server\share\logo.png", "//server/share/logo.png", r"\\?\UNC\server\share\logo.png", r"\\.\pipe\logo"] {
+            assert!(there(p), "{p}");
+        }
+        for p in [r"C:\Users\U\logo.png", r"\\?\C:\logo.png", "C:/logo.png", r"\logo.png", "logo.png"] {
+            assert!(!there(p), "{p}");
+        }
+    }
+
     /// What a sample card tells the TAP: its own style whatever the settings', the rings only where they aren't the TAP's own,
     /// PTV's name on PTV's, and an id of its kind's own.
     #[test]

@@ -32,6 +32,33 @@ const PHASE: f64 = 0.6;
 /// in twenty dropped on P&D, one in three on THC).
 pub(crate) const LEAST_US: u64 = 8_000;
 
+/// Whether a channel that draws all of its screen on each of the clock's ticks keeps up with them: sixty pictures a second, or an even thirty
+/// for as long as they take too long to draw, or something else wants all of the PC (others.rs).
+#[derive(Default)]
+pub(crate) struct Keeping {
+    /// How long its pictures have taken lately, in ms.
+    took: f32,
+    slow: bool,
+}
+
+impl Keeping {
+    /// How long a picture may take, on average, for there to be sixty a second, in ms; and to be back to that once there weren't: there are
+    /// 16.7 from one to the next, and the signal it goes through takes its own (analog.rs).
+    const SLOW: f32 = 13.5;
+    const QUICK: f32 = 10.0;
+
+    /// Another's been drawn, in `ms`.
+    pub(crate) fn drew(&mut self, ms: f32) {
+        self.took += (ms - self.took) * 0.03;
+        self.slow = self.took > if self.slow { Self::QUICK } else { Self::SLOW };
+    }
+
+    /// Whether there's to be one on the clock's tick `k`.
+    pub(crate) fn on(&self, k: u64) -> bool {
+        !self.slow && crate::pressure::way() < crate::others::Way::Small || k.is_multiple_of(2)
+    }
+}
+
 /// The compositor's frames as its statistics have them: a refresh's start (in the performance counter's counts) and how long one is.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Grid {
@@ -129,6 +156,21 @@ pub(crate) fn until(at: i64, sleep: impl Fn(u64)) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A picture that's slow now and then costs nothing; a while of them, and it's every other tick, until they've been quick for as long.
+    #[test]
+    fn a_channel_that_cant_keep_up_goes_at_an_even_thirty_until_it_can() {
+        let mut k = Keeping::default();
+        let rate = |k: &Keeping| (0..60).filter(|t| k.on(*t)).count();
+        (0..600).for_each(|i| k.drew(if i % 60 == 0 { 40.0 } else { 7.0 }));
+        assert_eq!(rate(&k), 60);
+        (0..200).for_each(|_| k.drew(18.0));
+        assert_eq!(rate(&k), 30);
+        (0..200).for_each(|_| k.drew(11.5));
+        assert_eq!(rate(&k), 30, "not back and forth");
+        (0..200).for_each(|_| k.drew(8.0));
+        assert_eq!(rate(&k), 60);
+    }
 
     /// What pacing a picture costs the feeds' thread, in its own cycles: asking the compositor where its frames are, and the thread
     /// put above the sets and back for the wait. (The wait itself is the timer's, and costs a wake.)
